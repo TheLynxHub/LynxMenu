@@ -11,8 +11,8 @@ use windows::Win32::Graphics::Gdi::{
     HBITMAP, HGDIOBJ, ReleaseDC,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-    CoTaskMemFree, CoUninitialize, IServiceProvider,
+    CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+    CoInitializeEx, CoTaskMemFree, CoUninitialize, IServiceProvider,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
@@ -24,11 +24,10 @@ use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_NORMAL, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX,
     CSIDL_DESKTOP, IContextMenu, IContextMenu2, IContextMenu3, IFolderView2, IPersistFolder2,
-    IShellBrowser,
-    IShellFolder, IShellItem, IShellItemArray, IShellWindows, SEE_MASK_UNICODE, SHBindToObject,
-    SHCNE_CREATE, SHCNE_MKDIR, SHCNF_PATHW, SHChangeNotify, SHCreateItemFromIDList,
-    SHParseDisplayName, SID_STopLevelBrowser, SIGDN_FILESYSPATH, SVGIO_SELECTION, SWC_DESKTOP,
-    SWFO_NEEDDISPATCH, ShellExecuteW, ShellWindows,
+    IShellBrowser, IShellFolder, IShellItem, IShellItemArray, IShellWindows, SEE_MASK_UNICODE,
+    SHBindToObject, SHCreateItemFromIDList, SHParseDisplayName, SID_STopLevelBrowser,
+    SIGDN_FILESYSPATH, SVGIO_SELECTION, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellExecuteW,
+    ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
@@ -52,8 +51,6 @@ pub const CMD_RENAME: u32 = 8;
 pub const CMD_DELETE: u32 = 9;
 pub const CMD_REFRESH: u32 = 10;
 pub const CMD_PROPERTIES: u32 = 11;
-pub const CMD_NEW_FOLDER: u32 = 12;
-pub const CMD_NEW_TEXT_FILE: u32 = 13;
 pub const CMD_DISPLAY_SETTINGS: u32 = 14;
 pub const CMD_PERSONALIZE: u32 = 15;
 
@@ -61,6 +58,8 @@ pub const CMD_PERSONALIZE: u32 = 15;
 /// (`win32_id = id - CMD_SHELL_EXT_BASE`) held by the background STA thread.
 pub const CMD_SHELL_EXT_BASE: u32 = 0x10000;
 
+/// Label of the asynchronously populated native Windows `"New"` submenu.
+pub const NEW_MENU_LABEL: &str = "New";
 /// Label of the asynchronously populated Windows shell extensions submenu.
 pub const MORE_OPTIONS_LABEL: &str = "More options";
 
@@ -92,6 +91,7 @@ pub struct ExplorerTarget {
 pub struct MoreOptionsUpdate {
     pub seq: u64,
     pub entries: Vec<MenuEntry>,
+    pub new_entries: Option<Vec<MenuEntry>>,
 }
 
 struct ResolveJob {
@@ -217,32 +217,33 @@ fn fallback_msg_id() -> u32 {
     id
 }
 
-/// Builds the instant core menu in < 0.05 ms with real clickable items and an async
-/// `"More options ›"` submenu that fills in from Windows `IContextMenu` in the background.
+fn loading_placeholder() -> MenuEntry {
+    MenuEntry::Item {
+        id: 0,
+        label: "Loading…".into(),
+        shortcut: None,
+        disabled: true,
+        checked: false,
+        icon: None,
+    }
+}
+
+/// Builds the instant core menu in < 0.05 ms with real clickable items and async `"New ›"` /
+/// `"More options ›"` submenus that fill in from Windows `IContextMenu` in the background.
 pub fn build_instant_entries(target: &ExplorerTarget, can_paste: bool) -> Vec<MenuEntry> {
     let more_options = MenuEntry::Submenu {
         label: MORE_OPTIONS_LABEL.into(),
         disabled: false,
         icon: Some(MenuIcon::Named("ellipsis".into())),
-        children: vec![MenuEntry::Item {
-            id: 0,
-            label: "Loading…".into(),
-            shortcut: None,
-            disabled: true,
-            checked: false,
-            icon: None,
-        }],
+        children: vec![loading_placeholder()],
     };
 
     if target.selected.is_empty() {
         let new_sub = MenuEntry::Submenu {
-            label: "New".into(),
+            label: NEW_MENU_LABEL.into(),
             disabled: false,
             icon: Some(MenuIcon::Named("plus".into())),
-            children: vec![
-                item(CMD_NEW_FOLDER, "Folder", None, false, "folder-plus"),
-                item(CMD_NEW_TEXT_FILE, "Text Document", None, false, "file-text"),
-            ],
+            children: vec![loading_placeholder()],
         };
 
         let mut entries = vec![
@@ -404,8 +405,6 @@ pub fn execute_action(id: u32, seq: u64, target: &ExplorerTarget, backend: &Shel
         CMD_DELETE => send_defview_cmd(target, FCIDM_SHVIEW_DELETE),
         CMD_REFRESH => send_defview_cmd(target, FCIDM_SHVIEW_REFRESH),
         CMD_PROPERTIES => send_defview_cmd(target, FCIDM_SHVIEW_PROPERTIES),
-        CMD_NEW_FOLDER => create_new_folder(&target.folder),
-        CMD_NEW_TEXT_FILE => create_new_text_file(&target.folder),
         CMD_DISPLAY_SETTINGS => shell_open_str("ms-settings:display", None),
         CMD_PERSONALIZE => shell_open_str("ms-settings:personalization", None),
         _ => {}
@@ -430,6 +429,15 @@ fn send_defview_cmd(target: &ExplorerTarget, cmd: usize) {
     }
 }
 
+fn with_com_sta<T>(f: impl FnOnce() -> T) -> T {
+    let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    let out = f();
+    if init.is_ok() {
+        unsafe { CoUninitialize() };
+    }
+    out
+}
+
 fn shell_open(path: &Path, args: Option<&str>) {
     shell_open_str(&path.to_string_lossy(), args);
 }
@@ -440,7 +448,7 @@ fn shell_open_str(target: &str, args: Option<&str>) {
     let args_ptr = args_w
         .as_ref()
         .map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr()));
-    unsafe {
+    with_com_sta(|| unsafe {
         let _ = ShellExecuteW(
             None,
             w!("open"),
@@ -449,37 +457,20 @@ fn shell_open_str(target: &str, args: Option<&str>) {
             PCWSTR::null(),
             SW_SHOWNORMAL,
         );
-    }
+    });
 }
 
 fn open_terminal_in(dir: &Path) {
-    let dir_str = dir.to_string_lossy();
-    let wt_args = format!("-d \"{dir_str}\"");
-    let wt_w = wide_null("wt.exe");
-    let wt_args_w = wide_null(&wt_args);
-    let res = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            PCWSTR(wt_w.as_ptr()),
-            PCWSTR(wt_args_w.as_ptr()),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if (res.0 as isize) <= 32 {
-        let ps_w = wide_null("powershell.exe");
-        let dir_w = wide_null(&dir_str);
-        unsafe {
-            let _ = ShellExecuteW(
-                None,
-                w!("open"),
-                PCWSTR(ps_w.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR(dir_w.as_ptr()),
-                SW_SHOWNORMAL,
-            );
-        }
+    // Direct CreateProcessW avoids ShellExecuteW's file-association/COM overhead.
+    if std::process::Command::new("wt.exe")
+        .arg("-d")
+        .arg(dir)
+        .spawn()
+        .is_err()
+    {
+        let _ = std::process::Command::new("powershell.exe")
+            .current_dir(dir)
+            .spawn();
     }
 }
 
@@ -514,47 +505,6 @@ fn set_clipboard_text(text: &str) {
             }
         }
         let _ = CloseClipboard();
-    }
-}
-
-fn unique_child_path(dir: &Path, stem: &str, ext: Option<&str>) -> PathBuf {
-    let make = |n: usize| match (n, ext) {
-        (0, None) => dir.join(stem),
-        (0, Some(e)) => dir.join(format!("{stem}.{e}")),
-        (i, None) => dir.join(format!("{stem} ({i})")),
-        (i, Some(e)) => dir.join(format!("{stem} ({i}).{e}")),
-    };
-    for i in 0..10_000 {
-        let candidate = make(i);
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-    make(10_000)
-}
-
-fn create_new_folder(dir: &Path) {
-    let path = unique_child_path(dir, "New folder", None);
-    if std::fs::create_dir(&path).is_ok() {
-        let wide = wide_null(&path.to_string_lossy());
-        unsafe {
-            SHChangeNotify(SHCNE_MKDIR, SHCNF_PATHW, Some(wide.as_ptr().cast()), None);
-        }
-    }
-}
-
-fn create_new_text_file(dir: &Path) {
-    let path = unique_child_path(dir, "New Text Document", Some("txt"));
-    if std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .is_ok()
-    {
-        let wide = wide_null(&path.to_string_lossy());
-        unsafe {
-            SHChangeNotify(SHCNE_CREATE, SHCNF_PATHW, Some(wide.as_ptr().cast()), None);
-        }
     }
 }
 
@@ -813,11 +763,22 @@ fn handle_ext_job(
                 }
                 None => Vec::new(),
             };
-            let _ = more_tx.send_blocking(MoreOptionsUpdate { seq, entries });
+            let (entries, new_entries) = if target.selected.is_empty() {
+                let (rest, new_children) = extract_new_submenu(entries);
+                (rest, Some(new_children))
+            } else {
+                (entries, None)
+            };
+            let _ = more_tx.send_blocking(MoreOptionsUpdate {
+                seq,
+                entries,
+                new_entries,
+            });
         }
         ExtJob::Invoke { seq, win32_id } => {
             if let Some(session) = active.as_ref().filter(|s| s.seq == seq) {
                 invoke_ext_command(session, win32_id);
+                pump_sta_messages();
             }
             *active = None;
         }
@@ -1083,9 +1044,35 @@ unsafe fn read_ext_hmenu(
     out
 }
 
+/// Hoists Windows' native `"New"` submenu out of `"More options"` so it lives at the top level
+/// (with all registered `ShellNew` templates and native Explorer inline rename) without duplication.
+// shortcut: matches English "New" label; non-English Windows locales fall back to keeping it in More options.
+fn extract_new_submenu(entries: Vec<MenuEntry>) -> (Vec<MenuEntry>, Vec<MenuEntry>) {
+    let mut new_children = Vec::new();
+    let mut rest = Vec::with_capacity(entries.len());
+    for entry in entries {
+        match entry {
+            MenuEntry::Submenu {
+                ref label,
+                children,
+                ..
+            } if new_children.is_empty() && label.eq_ignore_ascii_case(NEW_MENU_LABEL) => {
+                new_children = children;
+            }
+            other => rest.push(other),
+        }
+    }
+    (tidy_entries(rest), new_children)
+}
+
 fn invoke_ext_command(session: &ExtSession, win32_id: u32) {
     if win32_id == 0 {
         return;
+    }
+    if !session.top_hwnd.is_invalid() {
+        unsafe {
+            let _ = SetForegroundWindow(session.top_hwnd);
+        }
     }
     // QueryContextMenu was called with idCmdFirst = 1, so verb offset is (win32_id - 1).
     let offset = (win32_id - 1) as usize;
@@ -1146,12 +1133,15 @@ fn init_ext_submenu(
     if submenu_has_text(submenu) {
         return false;
     }
+    if before == 0 && unsafe { GetMenuItemCount(Some(submenu)) } <= 0 {
+        return false;
+    }
 
     // Some extensions (e.g. PowerToys New+, Send to) delete a placeholder and populate
     // asynchronously on the STA message loop; pump briefly before deciding it is empty.
-    for _ in 0..5 {
+    for delay_ms in [5u64, 10, 15, 20] {
         pump_sta_messages();
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
         send_init();
         if submenu_has_text(submenu) {
             return false;
@@ -1361,5 +1351,32 @@ mod tests {
         assert!(!is_valid_menu_bitmap(11));
         assert!(is_valid_menu_bitmap(0x0505_18e7));
         assert!(is_valid_menu_bitmap(0xffff_ffff_8b05_12f2_u64 as isize));
+    }
+
+    #[test]
+    fn hoists_native_new_submenu_out_of_more_options() {
+        let raw = vec![
+            item(CMD_SHELL_EXT_BASE + 1, "Open with Zed", None, false, "file"),
+            MenuEntry::Separator,
+            MenuEntry::Submenu {
+                label: "New".into(),
+                disabled: false,
+                icon: None,
+                children: vec![
+                    item(CMD_SHELL_EXT_BASE + 10, "Folder", None, false, "folder-plus"),
+                    item(CMD_SHELL_EXT_BASE + 11, "Text Document", None, false, "file-text"),
+                ],
+            },
+            MenuEntry::Separator,
+            item(CMD_SHELL_EXT_BASE + 2, "Properties", None, false, "settings"),
+        ];
+        let (more, new_items) = extract_new_submenu(raw);
+        assert_eq!(new_items.len(), 2);
+        assert!(!more.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "New")));
+        // Adjacent separators collapsed to one.
+        assert_eq!(
+            more.iter().filter(|e| matches!(e, MenuEntry::Separator)).count(),
+            1
+        );
     }
 }

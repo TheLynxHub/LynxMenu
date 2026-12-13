@@ -1037,10 +1037,48 @@ impl PopupCoordinator {
     }
 
     fn finish(&mut self, id: u32, cx: &mut Context<Self>) {
-        if let Some(reply) = self.reply.take() {
-            let _ = reply.send(id);
+        let reply = self.reply.take();
+        self._watchdog = None;
+        self._hover_task = None;
+        self._blur_task = None;
+        self.mode = SessionMode::Hidden;
+        cx.notify();
+
+        let panels: Vec<(isize, Arc<AtomicU64>, u64)> = self
+            .panels
+            .iter()
+            .flatten()
+            .filter(|slot| slot.hwnd_raw != 0)
+            .map(|slot| {
+                let generation = slot.win_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                (slot.hwnd_raw, Arc::clone(&slot.win_gen), generation)
+            })
+            .collect();
+
+        // Hide all popup windows BEFORE firing `reply` so Explorer regains foreground focus
+        // cleanly without our hiding popup cancelling inline rename or stealing activation.
+        struct ReplyOnDrop(Option<(mpsc::SyncSender<u32>, u32)>);
+        impl Drop for ReplyOnDrop {
+            fn drop(&mut self) {
+                if let Some((tx, id)) = self.0.take() {
+                    let _ = tx.send(id);
+                }
+            }
         }
-        self.hide_all(cx);
+        let guard = ReplyOnDrop(reply.map(|tx| (tx, id)));
+
+        cx.foreground_executor()
+            .spawn(async move {
+                for (hwnd_raw, win_gen, generation) in panels {
+                    if win_gen.load(Ordering::Acquire) == generation {
+                        unsafe {
+                            let _ = ShowWindow(HWND(hwnd_raw as *mut _), SW_HIDE);
+                        }
+                    }
+                }
+                drop(guard);
+            })
+            .detach();
     }
 
     fn hide_all(&mut self, cx: &mut Context<Self>) {

@@ -137,6 +137,15 @@ impl RustClickApp {
                             update.entries,
                             cx,
                         );
+                        if let Some(new_entries) = update.new_entries {
+                            popup_menu::update_submenu_items(
+                                handle,
+                                update.seq,
+                                shell_menu::NEW_MENU_LABEL,
+                                new_entries,
+                                cx,
+                            );
+                        }
                     }
                 });
             }
@@ -217,6 +226,7 @@ impl RustClickApp {
         cx: &mut Context<Self>,
     ) {
         let backend = Arc::clone(&self.shell_backend);
+        let backend_exec = Arc::clone(&backend);
         let weak = cx.weak_entity();
         cx.spawn(async move |_this, cx| {
             let resolved = cx
@@ -265,21 +275,16 @@ impl RustClickApp {
                 return;
             }
 
+            // Execute immediately on the background thread once the user clicks, avoiding
+            // an extra GPUI main-thread round-trip before dispatching the shell action.
             let selected = cx
                 .background_executor()
-                .spawn(async move { ui_reply_rx.recv().unwrap_or(0) })
+                .spawn(async move {
+                    let selected = ui_reply_rx.recv().unwrap_or(0);
+                    shell_menu::execute_action(selected, seq, &target, &backend_exec);
+                    selected
+                })
                 .await;
-
-            let backend_exec = weak
-                .update(cx, |app, _| Arc::clone(&app.shell_backend))
-                .ok();
-            if let Some(backend_exec) = backend_exec {
-                cx.background_executor()
-                    .spawn(async move {
-                        shell_menu::execute_action(selected, seq, &target, &backend_exec);
-                    })
-                    .detach();
-            }
 
             let _ = weak.update(cx, |app, cx| {
                 app.last_event = if selected == 0 {
