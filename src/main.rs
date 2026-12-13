@@ -665,7 +665,7 @@ fn main() {
     let pipe_rx = pipe_server::start();
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
 

@@ -25,8 +25,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SetForegroundWindow, SetWindowPos, ShowWindow,
+    GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect, HWND_TOPMOST, SW_HIDE,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
 };
 use windows::core::BOOL;
 
@@ -36,7 +36,7 @@ const ROW_HEIGHT: f32 = 30.0;
 const SEP_HEIGHT: f32 = 9.0;
 const ROW_GAP: f32 = 1.0;
 const MENU_PAD: f32 = 5.0;
-const MENU_PADDING: f32 = 16.0;
+const MENU_BORDER: f32 = 2.0; // 1px top + 1px bottom border_1
 const MAX_MENU_HEIGHT: f32 = 520.0;
 const DEFAULT_LOADING_HEIGHT: f32 = 264.0;
 const SUBMENU_OVERLAP: f32 = 2.0;
@@ -182,7 +182,7 @@ fn configure_persistent_dwm(hwnd: HWND) {
     }
 }
 
-fn estimate_height(entries: &[MenuEntry]) -> f32 {
+fn content_height(entries: &[MenuEntry]) -> f32 {
     let inner: f32 = entries
         .iter()
         .map(|e| match e {
@@ -191,7 +191,12 @@ fn estimate_height(entries: &[MenuEntry]) -> f32 {
         })
         .sum();
     let gaps = entries.len().saturating_sub(1) as f32 * ROW_GAP;
-    (inner + gaps + MENU_PADDING).clamp(48.0, MAX_MENU_HEIGHT)
+    inner + gaps + MENU_PAD * 2.0 + MENU_BORDER
+}
+
+fn estimate_height(entries: &[MenuEntry]) -> f32 {
+    // Add 2px rounding cushion for fractional DPI scales (e.g. 125% / 150%) so the bottom border never clips.
+    (content_height(entries) + 2.0).clamp(48.0, MAX_MENU_HEIGHT)
 }
 
 fn row_logical_y(entries: &[MenuEntry], row_idx: usize) -> f32 {
@@ -387,7 +392,7 @@ fn fallback_icon_for_label(label: &str) -> Option<IconName> {
         "edit" | "rename" => IconName::Pencil,
         "cut" => IconName::Scissors,
         "copy" => IconName::Copy,
-        "copy as path" | "copy folder path" | "create shortcut" => IconName::Link,
+        "copy as path" | "copy folder path" | "create shortcut" | "shortcut" => IconName::Link,
         "paste" | "paste shortcut" => IconName::ClipboardPaste,
         "undo" | "undo delete" | "undo rename" | "undo move" | "undo copy" => IconName::Undo2,
         "delete" | "empty recycle bin" => IconName::Trash,
@@ -1042,13 +1047,36 @@ impl PopupCoordinator {
                     return;
                 }
                 let hwnd = HWND(hwnd_raw as *mut _);
+                // Add Win32 non-client frame delta so client area matches (width_px, height_px)
+                // exactly and short menus never clip or trigger spurious scrolling.
+                let mut wr = RECT::default();
+                let mut cr = RECT::default();
+                let (nc_w, nc_h) = if unsafe {
+                    GetWindowRect(hwnd, &raw mut wr).is_ok()
+                        && GetClientRect(hwnd, &raw mut cr).is_ok()
+                } {
+                    (
+                        ((wr.right - wr.left) - (cr.right - cr.left)).max(0),
+                        ((wr.bottom - wr.top) - (cr.bottom - cr.top)).max(0),
+                    )
+                } else {
+                    (0, 0)
+                };
                 let flags = if activate {
                     SWP_SHOWWINDOW
                 } else {
                     SWP_SHOWWINDOW | SWP_NOACTIVATE
                 };
                 unsafe {
-                    let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, width_px, height_px, flags);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        Some(HWND_TOPMOST),
+                        x,
+                        y,
+                        width_px + nc_w,
+                        height_px + nc_h,
+                        flags,
+                    );
                     if activate {
                         let _ = SetForegroundWindow(hwnd);
                     }
@@ -1329,6 +1357,11 @@ impl Render for MenuPanelView {
             },
         };
 
+        let needs_scroll = match &snapshot {
+            PanelSnapshot::Ready { items, .. } => content_height(items) > MAX_MENU_HEIGHT,
+            _ => false,
+        };
+
         let body = match snapshot {
             PanelSnapshot::Hidden => div().size_full().bg(theme.popover).into_any_element(),
             PanelSnapshot::Loading => self.render_loading(cx).into_any_element(),
@@ -1520,16 +1553,21 @@ impl Render for MenuPanelView {
             }
         };
 
-        div()
+        let root = div()
             .id(("rustclick-popup-root", level))
             .size_full()
             .bg(theme.popover)
             .border_1()
             .border_color(theme.border)
-            .rounded(px(8.))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .track_focus(&self.focus)
+            .rounded(px(8.));
+
+        let root = if needs_scroll {
+            root.overflow_y_scroll().track_scroll(&self.scroll)
+        } else {
+            root.overflow_hidden()
+        };
+
+        root.track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
             .child(body)
     }

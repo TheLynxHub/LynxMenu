@@ -18,7 +18,7 @@ use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows::Win32::System::Ole::CF_HDROP;
+use windows::Win32::System::Ole::{CF_HDROP, IObjectWithSite, OleInitialize, OleUninitialize};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
@@ -31,10 +31,12 @@ use windows::Win32::UI::Shell::{
     SWFO_NEEDDISPATCH, ShellExecuteW, ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreatePopupMenu, DestroyMenu, GetMenuItemCount, GetMenuItemInfoW, HMENU, MENUITEMINFOW,
-    MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_SEPARATOR, MIIM_BITMAP, MIIM_FTYPE, MIIM_ID,
-    MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, PostMessageW, RegisterWindowMessageW, SW_SHOWNORMAL,
-    SetForegroundWindow, WM_COMMAND, WM_INITMENUPOPUP,
+    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
+    GetMenuItemCount, GetMenuItemInfoW, HMENU, MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED,
+    MFS_GRAYED, MFT_SEPARATOR, MIIM_BITMAP, MIIM_CHECKMARKS, MIIM_FTYPE, MIIM_ID, MIIM_STATE,
+    MIIM_STRING, MIIM_SUBMENU, MSG, PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassW,
+    RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow, TranslateMessage, WINDOW_EX_STYLE,
+    WM_COMMAND, WM_INITMENUPOPUP, WNDCLASSW, WS_POPUP,
 };
 use windows::core::{Interface as _, PCSTR, PCWSTR, PWSTR, w};
 
@@ -626,7 +628,7 @@ fn resolve_via_shell_windows(sw: &IShellWindows, job: &ResolveJob) -> Option<Exp
     })
 }
 
-fn find_desktop_folder_view(sw: &IShellWindows) -> Option<IFolderView2> {
+fn find_desktop_shell_view(sw: &IShellWindows) -> Option<windows::Win32::UI::Shell::IShellView> {
     let mut hwnd = 0i32;
     let loc = VARIANT::from(CSIDL_DESKTOP as i32);
     let empty = VARIANT::default();
@@ -642,11 +644,17 @@ fn find_desktop_folder_view(sw: &IShellWindows) -> Option<IFolderView2> {
     .ok()?;
     let sp: IServiceProvider = disp.cast().ok()?;
     let browser: IShellBrowser = unsafe { sp.QueryService(&SID_STopLevelBrowser) }.ok()?;
-    let shell_view = unsafe { browser.QueryActiveShellView() }.ok()?;
-    shell_view.cast::<IFolderView2>().ok()
+    unsafe { browser.QueryActiveShellView() }.ok()
 }
 
-fn find_tab_folder_view(sw: &IShellWindows, target_defview: HWND) -> Option<IFolderView2> {
+fn find_desktop_folder_view(sw: &IShellWindows) -> Option<IFolderView2> {
+    find_desktop_shell_view(sw)?.cast::<IFolderView2>().ok()
+}
+
+fn find_tab_shell_view(
+    sw: &IShellWindows,
+    target_defview: HWND,
+) -> Option<windows::Win32::UI::Shell::IShellView> {
     let count = unsafe { sw.Count() }.ok()?;
     for i in 0..count {
         let Ok(disp) = (unsafe { sw.Item(&VARIANT::from(i)) }) else {
@@ -665,10 +673,16 @@ fn find_tab_folder_view(sw: &IShellWindows, target_defview: HWND) -> Option<IFol
         if let Ok(view_hwnd) = unsafe { shell_view.GetWindow() }
             && view_hwnd == target_defview
         {
-            return shell_view.cast::<IFolderView2>().ok();
+            return Some(shell_view);
         }
     }
     None
+}
+
+fn find_tab_folder_view(sw: &IShellWindows, target_defview: HWND) -> Option<IFolderView2> {
+    find_tab_shell_view(sw, target_defview)?
+        .cast::<IFolderView2>()
+        .ok()
 }
 
 fn pidl_to_fs_path(pidl: *const ITEMIDLIST) -> Option<PathBuf> {
@@ -704,29 +718,83 @@ impl Drop for ExtSession {
 }
 
 fn ext_sta_loop(rx: mpsc::Receiver<ExtJob>, more_tx: async_channel::Sender<MoreOptionsUpdate>) {
-    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let _ = unsafe { OleInitialize(None) };
+    let owner_hwnd = create_ext_owner_window();
+    let mut shell_windows = create_shell_windows();
     let mut active: Option<ExtSession> = None;
 
     while let Ok(mut job) = rx.recv() {
+        pump_sta_messages();
         // Drain superseded queued Load jobs so we only build the latest right-click's extensions.
         while let Ok(next) = rx.try_recv() {
             match (&job, &next) {
                 (ExtJob::Load { .. }, ExtJob::Load { .. }) => job = next,
                 _ => {
-                    handle_ext_job(job, &mut active, &more_tx);
+                    handle_ext_job(job, owner_hwnd, &mut shell_windows, &mut active, &more_tx);
                     job = next;
                 }
             }
         }
-        handle_ext_job(job, &mut active, &more_tx);
+        handle_ext_job(job, owner_hwnd, &mut shell_windows, &mut active, &more_tx);
+        pump_sta_messages();
     }
 
     drop(active);
-    unsafe { CoUninitialize() };
+    drop(shell_windows);
+    if !owner_hwnd.is_invalid() {
+        let _ = unsafe { DestroyWindow(owner_hwnd) };
+    }
+    unsafe { OleUninitialize() };
+}
+
+unsafe extern "system" fn ext_owner_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+fn create_ext_owner_window() -> HWND {
+    let class = w!("RustClickExtMenuOwner");
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(ext_owner_wndproc),
+        lpszClassName: class,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = RegisterClassW(&raw const wc);
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap_or(HWND::default())
+    }
+}
+
+fn pump_sta_messages() {
+    let mut msg = MSG::default();
+    while unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+        let _ = unsafe { TranslateMessage(&raw const msg) };
+        unsafe { DispatchMessageW(&raw const msg) };
+    }
 }
 
 fn handle_ext_job(
     job: ExtJob,
+    owner_hwnd: HWND,
+    shell_windows: &mut Option<IShellWindows>,
     active: &mut Option<ExtSession>,
     more_tx: &async_channel::Sender<MoreOptionsUpdate>,
 ) {
@@ -737,7 +805,8 @@ fn handle_ext_job(
             extended,
         } => {
             *active = None;
-            let entries = match build_ext_session(seq, &target, extended) {
+            let entries = match build_ext_session(seq, &target, extended, owner_hwnd, shell_windows)
+            {
                 Some((session, entries)) => {
                     *active = Some(session);
                     entries
@@ -760,13 +829,52 @@ fn handle_ext_job(
     }
 }
 
+fn attach_explorer_view_site(
+    cm: &IContextMenu,
+    target: &ExplorerTarget,
+    shell_windows: &mut Option<IShellWindows>,
+) {
+    let Ok(with_site) = cm.cast::<IObjectWithSite>() else {
+        return;
+    };
+    let find_view = |sw: &IShellWindows| {
+        if target.is_desktop {
+            find_desktop_shell_view(sw)
+        } else if target.defview_hwnd != 0 {
+            find_tab_shell_view(sw, HWND(target.defview_hwnd as *mut _))
+        } else {
+            None
+        }
+    };
+    let mut view = shell_windows.as_ref().and_then(find_view);
+    if view.is_none() {
+        *shell_windows = create_shell_windows();
+        view = shell_windows.as_ref().and_then(find_view);
+    }
+    if let Some(view) = view {
+        // Explorer's ShellView provides IServiceProvider / IFolderView so background shell
+        // extensions (PowerToys New+, Sharing/"Give access to", etc.) resolve the target folder.
+        let _ = unsafe { with_site.SetSite(&view) };
+    }
+}
+
 fn build_ext_session(
     seq: u64,
     target: &ExplorerTarget,
     extended: bool,
+    owner_hwnd: HWND,
+    shell_windows: &mut Option<IShellWindows>,
 ) -> Option<(ExtSession, Vec<MenuEntry>)> {
     let top_hwnd = HWND(target.top_hwnd as *mut _);
-    let cm = query_context_menu_interface(target, top_hwnd)?;
+    let query_hwnd = if owner_hwnd.is_invalid() {
+        top_hwnd
+    } else {
+        owner_hwnd
+    };
+    let cm = query_context_menu_interface(target, query_hwnd)?;
+    if target.selected.is_empty() {
+        attach_explorer_view_site(&cm, target, shell_windows);
+    }
     let hmenu = unsafe { CreatePopupMenu() }.ok()?;
 
     let mut flags = CMF_NORMAL | CMF_EXPLORE;
@@ -888,7 +996,13 @@ unsafe fn read_ext_hmenu(
         }
         let mut info = MENUITEMINFOW {
             cbSize: size_of::<MENUITEMINFOW>() as u32,
-            fMask: MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_STRING | MIIM_BITMAP,
+            fMask: MIIM_FTYPE
+                | MIIM_STATE
+                | MIIM_ID
+                | MIIM_SUBMENU
+                | MIIM_STRING
+                | MIIM_BITMAP
+                | MIIM_CHECKMARKS,
             dwTypeData: PWSTR(stack_buf.as_mut_ptr()),
             cch: stack_buf.len() as u32,
             ..Default::default()
@@ -933,22 +1047,20 @@ unsafe fn read_ext_hmenu(
 
         let disabled = (info.fState & (MFS_DISABLED | MFS_GRAYED)).0 != 0;
         let checked = (info.fState & MFS_CHECKED) == MFS_CHECKED;
-        let icon = hbitmap_to_ico(info.hbmpItem).map(MenuIcon::Ico);
+        let icon = hbitmap_to_ico(info.hbmpItem)
+            .or_else(|| hbitmap_to_ico(info.hbmpUnchecked))
+            .map(MenuIcon::Ico);
         *budget -= 1;
 
         if !info.hSubMenu.is_invalid() {
-            // Initialize lazy submenus (Open with, Send to, New, WinRAR) once on this STA thread.
-            if depth < MAX_EXT_DEPTH && unsafe { GetMenuItemCount(Some(info.hSubMenu)) } <= 1 {
-                let wparam = WPARAM(info.hSubMenu.0 as usize);
-                let lparam = LPARAM(pos as isize);
-                if let Some(cm3) = cm3 {
-                    let mut lres = windows::Win32::Foundation::LRESULT(0);
-                    let _ = unsafe {
-                        cm3.HandleMenuMsg2(WM_INITMENUPOPUP, wparam, lparam, Some(&raw mut lres))
-                    };
-                } else if let Some(cm2) = cm2 {
-                    let _ = unsafe { cm2.HandleMenuMsg(WM_INITMENUPOPUP, wparam, lparam) };
-                }
+            // Always send WM_INITMENUPOPUP before reading submenus: Windows' "New", "Send to",
+            // "Open with", "New+", and "WinRAR" may start empty or with a dummy placeholder item.
+            let mut self_emptied = false;
+            if depth < MAX_EXT_DEPTH {
+                self_emptied = init_ext_submenu(cm2, cm3, info.hSubMenu, pos);
+            }
+            if self_emptied {
+                continue;
             }
             let children = unsafe { read_ext_hmenu(info.hSubMenu, cm2, cm3, depth + 1, budget) };
             out.push(MenuEntry::Submenu {
@@ -993,13 +1105,74 @@ fn invoke_ext_command(session: &ExtSession, win32_id: u32) {
     };
 }
 
+fn submenu_has_text(hmenu: HMENU) -> bool {
+    let count = unsafe { GetMenuItemCount(Some(hmenu)) };
+    (0..count.max(0) as u32).any(|pos| {
+        let mut info = MENUITEMINFOW {
+            cbSize: size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_FTYPE | MIIM_STRING | MIIM_SUBMENU,
+            ..Default::default()
+        };
+        unsafe { GetMenuItemInfoW(hmenu, pos, true, &raw mut info) }.is_ok()
+            && (info.fType & MFT_SEPARATOR) != MFT_SEPARATOR
+            && (info.cch > 0 || !info.hSubMenu.is_invalid())
+    })
+}
+
+/// Sends `WM_INITMENUPOPUP` and pumps STA messages briefly if the submenu populates
+/// asynchronously. Returns `true` only if the extension explicitly removed its placeholder
+/// (`before > 0 && after <= 0`) and still has 0 items after pumping.
+fn init_ext_submenu(
+    cm2: Option<&IContextMenu2>,
+    cm3: Option<&IContextMenu3>,
+    submenu: HMENU,
+    pos: u32,
+) -> bool {
+    let before = unsafe { GetMenuItemCount(Some(submenu)) };
+    let wparam = WPARAM(submenu.0 as usize);
+    let lparam = LPARAM(pos as isize);
+    let send_init = || {
+        if let Some(cm3) = cm3 {
+            let mut lres = windows::Win32::Foundation::LRESULT(0);
+            let _ = unsafe {
+                cm3.HandleMenuMsg2(WM_INITMENUPOPUP, wparam, lparam, Some(&raw mut lres))
+            };
+        } else if let Some(cm2) = cm2 {
+            let _ = unsafe { cm2.HandleMenuMsg(WM_INITMENUPOPUP, wparam, lparam) };
+        }
+    };
+
+    send_init();
+    if submenu_has_text(submenu) {
+        return false;
+    }
+
+    // Some extensions (e.g. PowerToys New+, Send to) delete a placeholder and populate
+    // asynchronously on the STA message loop; pump briefly before deciding it is empty.
+    for _ in 0..5 {
+        pump_sta_messages();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        send_init();
+        if submenu_has_text(submenu) {
+            return false;
+        }
+    }
+
+    let after = unsafe { GetMenuItemCount(Some(submenu)) };
+    before > 0 && after <= 0
+}
+
+fn is_valid_menu_bitmap(raw: isize) -> bool {
+    !(-1..=11).contains(&raw)
+}
+
 /// Extracts a shell extension menu item's `HBITMAP` (e.g. WinRAR, Notepad++, Zed, PowerRename)
 /// into a 32-bit BGRA `.ico` byte buffer that GPUI's `Image::from_bytes(ImageFormat::Ico, ...)`
 /// renders with full alpha transparency.
 fn hbitmap_to_ico(hbmp: HBITMAP) -> Option<Vec<u8>> {
     // Skip NULL, HBMMENU_CALLBACK (-1), and system pseudo-bitmap sentinels (1..=11).
-    let raw = hbmp.0 as isize;
-    if raw <= 11 {
+    // Note: 64-bit HBITMAP handles frequently have bit 63 set (negative isize < -1), so never use `<= 11`.
+    if !is_valid_menu_bitmap(hbmp.0 as isize) {
         return None;
     }
 
@@ -1181,5 +1354,12 @@ mod tests {
         let mut legacy = vec![10, 20, 30, 0];
         let legacy_ico = encode_bgra_as_ico(1, 1, &mut legacy).expect("legacy ico");
         assert_eq!(&legacy_ico[62..66], &[10, 20, 30, 255]);
+
+        // Sentinel HBITMAP values (-1..=11) are rejected, while negative 64-bit GDI handles pass.
+        assert!(!is_valid_menu_bitmap(0));
+        assert!(!is_valid_menu_bitmap(-1));
+        assert!(!is_valid_menu_bitmap(11));
+        assert!(is_valid_menu_bitmap(0x0505_18e7));
+        assert!(is_valid_menu_bitmap(0xffff_ffff_8b05_12f2_u64 as isize));
     }
 }
