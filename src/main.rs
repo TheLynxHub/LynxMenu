@@ -78,7 +78,7 @@ impl RustClickApp {
         let more_task = cx.spawn(async move |this, cx| {
             while let Ok(update) = more_rx.recv().await {
                 let _ = this.update(cx, |app, cx| {
-                    if let Some(handle) = app.popup_window {
+                    if let Some(handle) = app.popup_window.as_ref() {
                         popup_menu::update_submenu_items(
                             handle,
                             update.seq,
@@ -184,13 +184,13 @@ impl RustClickApp {
 
             let mut started_ok = false;
             let _ = weak.update(cx, |app, cx| {
-                let Some(handle) = app.popup_window else {
+                let Some(handle) = app.popup_window.clone() else {
                     return;
                 };
                 app.shell_backend
                     .load_more_options(seq, target.clone(), extended);
                 popup_menu::show_menu_popup(
-                    handle,
+                    &handle,
                     seq,
                     MenuRequest { x, y, items },
                     ui_reply_tx,
@@ -257,7 +257,7 @@ impl RustClickApp {
         cx: &mut Context<Self>,
     ) {
         self.last_preshow = Some((seq, received_at));
-        if let Some(handle) = self.popup_window {
+        if let Some(handle) = self.popup_window.as_ref() {
             popup_menu::pre_show_popup(handle, seq, x, y, cx);
         }
     }
@@ -270,14 +270,14 @@ impl RustClickApp {
         received_at: Instant,
         cx: &mut Context<Self>,
     ) {
-        let Some(handle) = self.popup_window else {
+        let Some(handle) = self.popup_window.clone() else {
             let _ = pipe_reply.send(0);
             return;
         };
 
         let item_count = request.items.len();
         let (ui_reply_tx, ui_reply_rx) = mpsc::sync_channel::<u32>(1);
-        popup_menu::show_menu_popup(handle, seq, request, ui_reply_tx, cx);
+        popup_menu::show_menu_popup(&handle, seq, request, ui_reply_tx, cx);
 
         let ui_ms = received_at.elapsed().as_millis();
         let explorer_ms = self
@@ -398,7 +398,7 @@ impl RustClickApp {
     }
 
     fn open_preview(&mut self, cx: &mut Context<Self>) {
-        let Some(handle) = self.popup_window else {
+        let Some(handle) = self.popup_window.clone() else {
             self.last_event = "Popup window still warming up…".into();
             cx.notify();
             return;
@@ -477,7 +477,7 @@ impl RustClickApp {
         };
 
         let (tx, rx) = mpsc::sync_channel::<u32>(1);
-        popup_menu::show_menu_popup(handle, 0, sample, tx, cx);
+        popup_menu::show_menu_popup(&handle, 0, sample, tx, cx);
         let weak = cx.weak_entity();
         cx.spawn(async move |_this, cx| {
             let selected = cx

@@ -5,10 +5,11 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext as _, Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, div, point, px, size,
+    App, AppContext as _, Bounds, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
+    px, size,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rustclick_protocol::{MenuEntry, MenuRequest};
@@ -22,94 +23,123 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow,
-    SetWindowPos, ShowWindow,
+    GetCursorPos, GetForegroundWindow, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetWindowPos, ShowWindow,
 };
 use windows::core::BOOL;
 
+const MAX_LEVELS: usize = 4;
 const MENU_WIDTH: f32 = 256.0;
 const ROW_HEIGHT: f32 = 30.0;
 const SEP_HEIGHT: f32 = 9.0;
 const ROW_GAP: f32 = 1.0;
+const MENU_PAD: f32 = 5.0;
 const MENU_PADDING: f32 = 16.0;
 const MAX_MENU_HEIGHT: f32 = 520.0;
 const DEFAULT_LOADING_HEIGHT: f32 = 264.0;
+const SUBMENU_OVERLAP: f32 = 2.0;
 const PRESHOW_WATCHDOG_MS: u64 = 900;
+const SUBMENU_OPEN_DELAY_MS: u64 = 120;
+const SUBMENU_CLOSE_DELAY_MS: u64 = 160;
 
-/// Persistent handle to the single pre-warmed GPUI popup window.
-pub type PopupWindow = WindowHandle<ContextPopupView>;
+/// Handle to the pre-warmed cascading popup window pool (root + up to 3 nested submenu levels).
+pub type PopupWindow = Entity<PopupCoordinator>;
 
-/// Opens one hidden `WindowKind::PopUp` window at startup so its Win32 HWND, Direct3D11 swapchain,
-/// DirectComposition visual, and DWM attributes are already hot before the first right-click.
+/// Opens a small pool of hidden `WindowKind::PopUp` windows at startup so root and cascading
+/// submenu windows already have hot HWNDs, Direct3D11 swapchains, and DWM attributes.
 pub fn warm_up_popup(
     on_ready: impl FnOnce(PopupWindow, &mut App) + 'static,
     cx: &mut App,
 ) {
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds {
-            origin: point(px(-10000.), px(-10000.)),
-            size: size(px(MENU_WIDTH), px(DEFAULT_LOADING_HEIGHT)),
-        })),
-        titlebar: None,
-        focus: false,
-        show: false,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Opaque,
-        ..Default::default()
-    };
+    let coordinator = cx.new(|_| PopupCoordinator::new());
 
-    let open_task = cx.open_window(options, |window, cx| {
-        let hwnd_raw = extract_hwnd_raw(window);
-        if hwnd_raw != 0 {
-            configure_persistent_dwm(HWND(hwnd_raw as *mut _));
-        }
-        cx.new(|cx| ContextPopupView::new(hwnd_raw, window, cx))
-    });
+    let mut open_tasks = Vec::with_capacity(MAX_LEVELS);
+    for level in 0..MAX_LEVELS {
+        let weak_coord = coordinator.downgrade();
+        let coord_for_view = coordinator.clone();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(-10000.), px(-10000.)),
+                size: size(px(MENU_WIDTH), px(DEFAULT_LOADING_HEIGHT)),
+            })),
+            titlebar: None,
+            focus: false,
+            show: false,
+            kind: WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: WindowBackgroundAppearance::Opaque,
+            ..Default::default()
+        };
+
+        let task = cx.open_window(options, move |window, cx| {
+            let hwnd_raw = extract_hwnd_raw(window);
+            if hwnd_raw != 0 {
+                configure_persistent_dwm(HWND(hwnd_raw as *mut _));
+            }
+            cx.new(|cx| MenuPanelView::new(level, hwnd_raw, coord_for_view, weak_coord, window, cx))
+        });
+        open_tasks.push((level, task));
+    }
 
     cx.spawn(async move |cx| {
-        if let Ok(handle) = open_task.await {
-            let _ = cx.update(|cx| on_ready(handle, cx));
+        for (level, task) in open_tasks {
+            if let Ok(handle) = task.await {
+                let _ = cx.update(|cx| {
+                    let hwnd_raw = handle
+                        .read_with(cx, |view, _| view.hwnd_raw)
+                        .unwrap_or(0);
+                    let scroll = handle
+                        .read_with(cx, |view, _| view.scroll.clone())
+                        .ok();
+                    coordinator.update(cx, |coord, _| {
+                        coord.register_panel(level, handle, hwnd_raw, scroll);
+                    });
+                });
+            }
         }
+        let _ = cx.update(|cx| on_ready(coordinator, cx));
     })
     .detach();
 }
 
-/// Immediately reveals the pre-warmed popup in a clean loading state at `t = 0 ms`
+/// Immediately reveals the pre-warmed root popup in a clean loading state at `t = 0 ms`
 /// (without stealing foreground focus while Explorer finishes `QueryContextMenu`).
-pub fn pre_show_popup(handle: PopupWindow, seq: u64, x: i32, y: i32, cx: &mut App) {
-    let _ = handle.update(cx, |view, window, cx| {
-        view.begin_pre_show(seq, x, y, window, cx);
+pub fn pre_show_popup(handle: &PopupWindow, seq: u64, x: i32, y: i32, cx: &mut App) {
+    handle.update(cx, |coord, cx| {
+        coord.begin_pre_show(seq, x, y, cx);
     });
 }
 
-/// Populates (or hydrates in-place) the pre-warmed popup with real Explorer menu items and takes
-/// foreground keyboard focus.
+/// Populates (or hydrates in-place) the pre-warmed root popup with real Explorer menu items
+/// and takes foreground keyboard focus.
 pub fn show_menu_popup(
-    handle: PopupWindow,
+    handle: &PopupWindow,
     seq: u64,
     req: MenuRequest,
     reply: mpsc::SyncSender<u32>,
     cx: &mut App,
 ) {
-    let _ = handle.update(cx, |view, window, cx| {
-        view.show_menu(seq, req, reply, window, cx);
-    });
+    let root_handle = handle.update(cx, |coord, cx| coord.show_menu(seq, req, reply, cx));
+    if let Some(root) = root_handle {
+        let _ = root.update(cx, |view, window, cx| {
+            window.focus(&view.focus, cx);
+        });
+    }
 }
 
 /// Live-updates a named submenu (such as `"More options"`) once asynchronous Windows shell
 /// extensions finish loading in the background.
 pub fn update_submenu_items(
-    handle: PopupWindow,
+    handle: &PopupWindow,
     seq: u64,
     submenu_label: &'static str,
     children: Vec<MenuEntry>,
     cx: &mut App,
 ) {
-    let _ = handle.update(cx, |view, _window, cx| {
-        view.update_submenu(seq, submenu_label, children, cx);
+    handle.update(cx, |coord, cx| {
+        coord.update_submenu(seq, submenu_label, children, cx);
     });
 }
 
@@ -162,7 +192,22 @@ fn estimate_height(entries: &[MenuEntry]) -> f32 {
     (inner + gaps + MENU_PADDING).clamp(48.0, MAX_MENU_HEIGHT)
 }
 
-fn monitor_work_and_scale(anchor_x: i32, anchor_y: i32, fallback_scale: f32) -> (RECT, f32) {
+fn row_logical_y(entries: &[MenuEntry], row_idx: usize) -> f32 {
+    let mut y = MENU_PAD;
+    for (i, entry) in entries.iter().enumerate() {
+        if i == row_idx {
+            break;
+        }
+        y += match entry {
+            MenuEntry::Separator => SEP_HEIGHT,
+            MenuEntry::Item { .. } | MenuEntry::Submenu { .. } => ROW_HEIGHT,
+        };
+        y += ROW_GAP;
+    }
+    y
+}
+
+fn monitor_work_and_scale(anchor_x: i32, anchor_y: i32) -> (RECT, f32) {
     let pt = POINT {
         x: anchor_x,
         y: anchor_y,
@@ -190,7 +235,7 @@ fn monitor_work_and_scale(anchor_x: i32, anchor_y: i32, fallback_scale: f32) -> 
     {
         dpi_x as f32 / 96.0
     } else {
-        fallback_scale.max(1.0)
+        1.0
     };
     (work, scale)
 }
@@ -225,12 +270,68 @@ fn place_rect(
     (x, y, FlipLock { flip_x, flip_y })
 }
 
-struct SubmenuFrame {
-    title: String,
-    items: Vec<MenuEntry>,
+fn place_submenu_rect(
+    parent_rect: (i32, i32, i32, i32),
+    row_top_px: i32,
+    child_w: i32,
+    child_h: i32,
+    overlap_px: i32,
+    pad_top_px: i32,
+    work: RECT,
+) -> (i32, i32) {
+    let (px, _py, pw, _ph) = parent_rect;
+    let right_x = px + pw - overlap_px;
+    let left_x = px - child_w + overlap_px;
+    let x = if right_x + child_w <= work.right {
+        right_x
+    } else if left_x >= work.left {
+        left_x
+    } else {
+        let max_x = (work.right - child_w).max(work.left);
+        if (work.right - (px + pw)) >= (px - work.left) {
+            right_x.clamp(work.left, max_x)
+        } else {
+            left_x.clamp(work.left, max_x)
+        }
+    };
+    let max_y = (work.bottom - child_h).max(work.top);
+    let y = (row_top_px - pad_top_px).clamp(work.top, max_y);
+    (x, y)
 }
 
-enum PopupMode {
+fn first_selectable(items: &[MenuEntry]) -> Option<usize> {
+    items.iter().position(|e| match e {
+        MenuEntry::Item {
+            disabled: false, ..
+        } => true,
+        MenuEntry::Submenu {
+            disabled: false,
+            children,
+            ..
+        } => !children.is_empty(),
+        _ => false,
+    })
+}
+
+struct PanelSlot {
+    handle: WindowHandle<MenuPanelView>,
+    hwnd_raw: isize,
+    win_gen: Arc<AtomicU64>,
+    scroll: Option<ScrollHandle>,
+}
+
+struct OpenLevel {
+    parent_row: Option<usize>,
+    submenu_label: Option<String>,
+    items: Vec<MenuEntry>,
+    highlighted: Option<usize>,
+    rect: (i32, i32, i32, i32),
+    scale: f32,
+    work: RECT,
+    version: u64,
+}
+
+enum SessionMode {
     Hidden,
     Loading {
         seq: u64,
@@ -239,68 +340,91 @@ enum PopupMode {
     },
     Ready {
         seq: u64,
-        stack: Vec<SubmenuFrame>,
-        highlighted: Option<usize>,
+        levels: Vec<OpenLevel>,
+        active_level: usize,
         opened_at: Instant,
         was_active: bool,
     },
 }
 
-pub struct ContextPopupView {
-    hwnd_raw: isize,
-    win_gen: Arc<AtomicU64>,
-    mode: PopupMode,
+pub struct PopupCoordinator {
+    panels: [Option<PanelSlot>; MAX_LEVELS],
+    mode: SessionMode,
     reply: Option<mpsc::SyncSender<u32>>,
     last_logical_height: f32,
-    focus: FocusHandle,
+    next_version: u64,
     _watchdog: Option<Task<()>>,
-    _subscriptions: Vec<Subscription>,
+    _hover_task: Option<Task<()>>,
+    _blur_task: Option<Task<()>>,
 }
 
-impl Drop for ContextPopupView {
+impl Drop for PopupCoordinator {
     fn drop(&mut self) {
-        // Safety net: always unblock Explorer even if the app exits while a menu is open.
         if let Some(reply) = self.reply.take() {
             let _ = reply.send(0);
         }
     }
 }
 
-impl ContextPopupView {
-    fn new(hwnd_raw: isize, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let focus = cx.focus_handle();
-
-        let sub = cx.observe_window_activation(window, |this, window, cx| {
-            let should_dismiss = match &mut this.mode {
-                PopupMode::Ready {
-                    was_active,
-                    opened_at,
-                    ..
-                } => {
-                    if window.is_window_active() {
-                        *was_active = true;
-                        false
-                    } else {
-                        *was_active || opened_at.elapsed() > Duration::from_millis(180)
-                    }
-                }
-                PopupMode::Hidden | PopupMode::Loading { .. } => false,
-            };
-            if should_dismiss {
-                this.finish(0, window, cx);
-            }
-        });
-
+impl PopupCoordinator {
+    fn new() -> Self {
         Self {
-            hwnd_raw,
-            win_gen: Arc::new(AtomicU64::new(0)),
-            mode: PopupMode::Hidden,
+            panels: std::array::from_fn(|_| None),
+            mode: SessionMode::Hidden,
             reply: None,
             last_logical_height: DEFAULT_LOADING_HEIGHT,
-            focus,
+            next_version: 1,
             _watchdog: None,
-            _subscriptions: vec![sub],
+            _hover_task: None,
+            _blur_task: None,
         }
+    }
+
+    fn register_panel(
+        &mut self,
+        level: usize,
+        handle: WindowHandle<MenuPanelView>,
+        hwnd_raw: isize,
+        scroll: Option<ScrollHandle>,
+    ) {
+        if level < MAX_LEVELS {
+            self.panels[level] = Some(PanelSlot {
+                handle,
+                hwnd_raw,
+                win_gen: Arc::new(AtomicU64::new(0)),
+                scroll,
+            });
+        }
+    }
+
+    fn next_panel_version(&mut self) -> u64 {
+        let v = self.next_version;
+        self.next_version = self.next_version.wrapping_add(1).max(1);
+        v
+    }
+
+    fn is_level_visible(&self, level: usize) -> bool {
+        match &self.mode {
+            SessionMode::Hidden => false,
+            SessionMode::Loading { .. } => level == 0,
+            SessionMode::Ready { levels, .. } => level < levels.len(),
+        }
+    }
+
+    fn panel_version(&self, level: usize) -> u64 {
+        match &self.mode {
+            SessionMode::Ready { levels, .. } => levels.get(level).map_or(0, |l| l.version),
+            _ => 0,
+        }
+    }
+
+    fn is_own_hwnd(&self, hwnd_raw: isize) -> bool {
+        hwnd_raw != 0
+            && self
+                .panels
+                .iter()
+                .flatten()
+                .any(|slot| slot.hwnd_raw == hwnd_raw)
     }
 
     fn cancel_pending_reply(&mut self) {
@@ -309,23 +433,19 @@ impl ContextPopupView {
         }
     }
 
-    fn begin_pre_show(
-        &mut self,
-        seq: u64,
-        anchor_x: i32,
-        anchor_y: i32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn begin_pre_show(&mut self, seq: u64, anchor_x: i32, anchor_y: i32, cx: &mut Context<Self>) {
         self.cancel_pending_reply();
+        self._hover_task = None;
+        self._blur_task = None;
+        self.hide_panels_from(1, cx);
 
         let logical_height = self.last_logical_height.clamp(180.0, 360.0);
-        let (work, scale) = monitor_work_and_scale(anchor_x, anchor_y, window.scale_factor());
+        let (work, scale) = monitor_work_and_scale(anchor_x, anchor_y);
         let width_px = (MENU_WIDTH * scale).ceil() as i32;
         let height_px = (logical_height * scale).ceil() as i32;
         let (x, y, flip) = place_rect(anchor_x, anchor_y, width_px, height_px, work, None);
 
-        self.mode = PopupMode::Loading {
+        self.mode = SessionMode::Loading {
             seq,
             anchor: (anchor_x, anchor_y),
             flip,
@@ -333,16 +453,15 @@ impl ContextPopupView {
         cx.notify();
 
         // Reveal instantly without activating so Explorer finishes QueryContextMenu uninterrupted.
-        self.queue_show_native(x, y, width_px, height_px, false, cx);
+        self.queue_show_panel(0, x, y, width_px, height_px, false, cx);
 
-        // Auto-hide if Explorer aborts the menu before TrackPopupMenuEx arrives.
         self._watchdog = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(PRESHOW_WATCHDOG_MS))
                 .await;
-            let _ = this.update(cx, |view, cx| {
-                if matches!(view.mode, PopupMode::Loading { seq: s, .. } if s == seq) {
-                    view.hide_native(cx);
+            let _ = this.update(cx, |coord, cx| {
+                if matches!(coord.mode, SessionMode::Loading { seq: s, .. } if s == seq) {
+                    coord.hide_all(cx);
                 }
             });
         }));
@@ -353,15 +472,17 @@ impl ContextPopupView {
         seq: u64,
         req: MenuRequest,
         reply: mpsc::SyncSender<u32>,
-        window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<WindowHandle<MenuPanelView>> {
         self.cancel_pending_reply();
         self._watchdog = None;
+        self._hover_task = None;
+        self._blur_task = None;
+        self.hide_panels_from(1, cx);
 
         // Preserve PreShow's flip direction when hydrating the same click so the popup never jumps.
         let (anchor_x, anchor_y, lock) = match self.mode {
-            PopupMode::Loading {
+            SessionMode::Loading {
                 seq: prev_seq,
                 anchor: (px_x, px_y),
                 flip,
@@ -376,26 +497,33 @@ impl ContextPopupView {
         let logical_height = estimate_height(&req.items);
         self.last_logical_height = logical_height;
 
-        let (work, scale) = monitor_work_and_scale(anchor_x, anchor_y, window.scale_factor());
+        let (work, scale) = monitor_work_and_scale(anchor_x, anchor_y);
         let width_px = (MENU_WIDTH * scale).ceil() as i32;
         let height_px = (logical_height * scale).ceil() as i32;
         let (x, y, _) = place_rect(anchor_x, anchor_y, width_px, height_px, work, lock);
+        let version = self.next_panel_version();
 
         self.reply = Some(reply);
-        self.mode = PopupMode::Ready {
+        self.mode = SessionMode::Ready {
             seq,
-            stack: vec![SubmenuFrame {
-                title: String::new(),
+            levels: vec![OpenLevel {
+                parent_row: None,
+                submenu_label: None,
                 items: req.items,
+                highlighted: None,
+                rect: (x, y, width_px, height_px),
+                scale,
+                work,
+                version,
             }],
-            highlighted: None,
+            active_level: 0,
             opened_at: Instant::now(),
             was_active: false,
         };
-        window.focus(&self.focus, cx);
         cx.notify();
 
-        self.queue_show_native(x, y, width_px, height_px, true, cx);
+        self.queue_show_panel(0, x, y, width_px, height_px, true, cx);
+        self.panels[0].as_ref().map(|slot| slot.handle)
     }
 
     fn update_submenu(
@@ -405,18 +533,6 @@ impl ContextPopupView {
         children: Vec<MenuEntry>,
         cx: &mut Context<Self>,
     ) {
-        let PopupMode::Ready {
-            seq: current_seq,
-            stack,
-            ..
-        } = &mut self.mode
-        else {
-            return;
-        };
-        if *current_seq != seq {
-            return;
-        }
-
         let resolved = if children.is_empty() {
             vec![MenuEntry::Item {
                 id: 0,
@@ -429,29 +545,352 @@ impl ContextPopupView {
             children
         };
 
-        if let Some(root) = stack.first_mut() {
-            for entry in &mut root.items {
-                if let MenuEntry::Submenu {
-                    label,
-                    children: existing,
-                    ..
-                } = entry
-                    && label == submenu_label
-                {
-                    *existing = resolved.clone();
+        let next_ver = self.next_panel_version();
+        let scroll_y = self.panel_scroll_y(0);
+        let mut reposition_level1: Option<(i32, i32, i32, i32)> = None;
+        let mut truncated_deeper = false;
+
+        {
+            let SessionMode::Ready {
+                seq: current_seq,
+                levels,
+                active_level,
+                ..
+            } = &mut self.mode
+            else {
+                return;
+            };
+            if *current_seq != seq {
+                return;
+            }
+
+            if let Some(root) = levels.first_mut() {
+                for entry in &mut root.items {
+                    if let MenuEntry::Submenu {
+                        label,
+                        children: existing,
+                        ..
+                    } = entry
+                        && label == submenu_label
+                    {
+                        *existing = resolved.clone();
+                    }
                 }
             }
+
+            if levels.len() > 1 && levels[1].submenu_label.as_deref() == Some(submenu_label) {
+                if levels.len() > 2 {
+                    levels.truncate(2);
+                    *active_level = (*active_level).min(1);
+                    truncated_deeper = true;
+                }
+                let parent_rect = levels[0].rect;
+                let parent_scale = levels[0].scale;
+                let parent_work = levels[0].work;
+                let parent_row = levels[1].parent_row.unwrap_or(0);
+                let row_y = (row_logical_y(&levels[0].items, parent_row) + scroll_y).max(0.0);
+                let row_top_px = parent_rect.1 + (row_y * parent_scale).round() as i32;
+
+                let child_h = (estimate_height(&resolved) * parent_scale).ceil() as i32;
+                let child_w = (MENU_WIDTH * parent_scale).ceil() as i32;
+                let overlap_px = (SUBMENU_OVERLAP * parent_scale).round() as i32;
+                let pad_top_px = (MENU_PAD * parent_scale).round() as i32;
+                let (cx_pos, cy_pos) = place_submenu_rect(
+                    parent_rect,
+                    row_top_px,
+                    child_w,
+                    child_h,
+                    overlap_px,
+                    pad_top_px,
+                    parent_work,
+                );
+
+                levels[1].items = resolved;
+                levels[1].highlighted = None;
+                levels[1].rect = (cx_pos, cy_pos, child_w, child_h);
+                levels[1].version = next_ver;
+                reposition_level1 = Some((cx_pos, cy_pos, child_w, child_h));
+            }
         }
-        if stack.len() > 1 && stack[1].title == submenu_label {
-            stack[1].items = resolved;
+
+        if truncated_deeper {
+            self.hide_panels_from(2, cx);
+        }
+        if let Some((x, y, w, h)) = reposition_level1 {
+            self.queue_show_panel(1, x, y, w, h, false, cx);
         }
         cx.notify();
     }
 
+    fn panel_scroll_y(&self, level: usize) -> f32 {
+        self.panels
+            .get(level)
+            .and_then(|slot| slot.as_ref())
+            .and_then(|slot| slot.scroll.as_ref())
+            .map(|scroll| f32::from(scroll.offset().y))
+            .unwrap_or(0.0)
+    }
+
+    fn mark_active(&mut self) {
+        if let SessionMode::Ready { was_active, .. } = &mut self.mode {
+            *was_active = true;
+        }
+        self._blur_task = None;
+    }
+
+    fn on_panel_deactivated(&mut self, cx: &mut Context<Self>) {
+        let SessionMode::Ready {
+            seq,
+            was_active,
+            opened_at,
+            ..
+        } = &self.mode
+        else {
+            return;
+        };
+        if !*was_active && opened_at.elapsed() <= Duration::from_millis(180) {
+            return;
+        }
+        let seq = *seq;
+
+        // Wait one UI-loop turn so Windows finishes transferring foreground activation when
+        // clicking from a parent popup into one of our cascading submenu popup windows.
+        self._blur_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(15))
+                .await;
+            let _ = this.update(cx, |coord, cx| {
+                if !matches!(coord.mode, SessionMode::Ready { seq: s, .. } if s == seq) {
+                    return;
+                }
+                let fg = unsafe { GetForegroundWindow() }.0 as isize;
+                if !coord.is_own_hwnd(fg) {
+                    coord.finish(0, cx);
+                }
+            });
+        }));
+    }
+
+    fn on_hover_row(&mut self, level: usize, idx: usize, cx: &mut Context<Self>) {
+        let (seq, is_submenu, same_open_child, has_open_child) = match &mut self.mode {
+            SessionMode::Ready {
+                seq,
+                levels,
+                active_level,
+                ..
+            } => {
+                let Some(panel) = levels.get_mut(level) else {
+                    return;
+                };
+                let changed = panel.highlighted != Some(idx) || *active_level != level;
+                panel.highlighted = Some(idx);
+                *active_level = level;
+                let is_sub = matches!(
+                    panel.items.get(idx),
+                    Some(MenuEntry::Submenu {
+                        disabled: false,
+                        children,
+                        ..
+                    }) if !children.is_empty()
+                );
+                let has_child = levels.len() > level + 1;
+                let same_child = levels
+                    .get(level + 1)
+                    .is_some_and(|child| child.parent_row == Some(idx));
+                if !changed && ((is_sub && same_child) || (!is_sub && !has_child)) {
+                    return;
+                }
+                (*seq, is_sub, same_child, has_child)
+            }
+            _ => return,
+        };
+
+        self._hover_task = None;
+        cx.notify();
+
+        if is_submenu {
+            if !same_open_child && level + 1 < MAX_LEVELS {
+                self._hover_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(SUBMENU_OPEN_DELAY_MS))
+                        .await;
+                    let _ = this.update(cx, |coord, cx| {
+                        if matches!(coord.mode, SessionMode::Ready { seq: s, .. } if s == seq) {
+                            coord.open_submenu_at(level, idx, false, cx);
+                        }
+                    });
+                }));
+            }
+        } else if has_open_child {
+            self._hover_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(SUBMENU_CLOSE_DELAY_MS))
+                    .await;
+                let _ = this.update(cx, |coord, cx| {
+                    if matches!(coord.mode, SessionMode::Ready { seq: s, .. } if s == seq) {
+                        coord.close_levels_from(level + 1, cx);
+                    }
+                });
+            }));
+        }
+    }
+
+    fn open_submenu_at(
+        &mut self,
+        parent_level: usize,
+        row_idx: usize,
+        focus_first_child: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if parent_level + 1 >= MAX_LEVELS {
+            return;
+        }
+        self._hover_task = None;
+
+        let scroll_y = self.panel_scroll_y(parent_level);
+        let version = self.next_panel_version();
+
+        let (child_level, rect_to_show, hide_from) = {
+            let SessionMode::Ready {
+                levels,
+                active_level,
+                ..
+            } = &mut self.mode
+            else {
+                return;
+            };
+            let Some(parent) = levels.get(parent_level) else {
+                return;
+            };
+            let Some(MenuEntry::Submenu {
+                label,
+                disabled: false,
+                children,
+            }) = parent.items.get(row_idx).cloned()
+            else {
+                return;
+            };
+            if children.is_empty() {
+                return;
+            }
+
+            let parent_rect = parent.rect;
+            let parent_scale = parent.scale;
+            let parent_work = parent.work;
+            let visible_row_y = (row_logical_y(&parent.items, row_idx) + scroll_y).max(0.0);
+            let row_top_px = parent_rect.1 + (visible_row_y * parent_scale).round() as i32;
+
+            let child_w = (MENU_WIDTH * parent_scale).ceil() as i32;
+            let child_h = (estimate_height(&children) * parent_scale).ceil() as i32;
+            let overlap_px = (SUBMENU_OVERLAP * parent_scale).round() as i32;
+            let pad_top_px = (MENU_PAD * parent_scale).round() as i32;
+            let (x, y) = place_submenu_rect(
+                parent_rect,
+                row_top_px,
+                child_w,
+                child_h,
+                overlap_px,
+                pad_top_px,
+                parent_work,
+            );
+
+            let child_level = parent_level + 1;
+            let highlighted = if focus_first_child {
+                first_selectable(&children)
+            } else {
+                None
+            };
+
+            let had_deeper = levels.len() > child_level + 1;
+            levels.truncate(child_level);
+            levels.push(OpenLevel {
+                parent_row: Some(row_idx),
+                submenu_label: Some(label),
+                items: children,
+                highlighted,
+                rect: (x, y, child_w, child_h),
+                scale: parent_scale,
+                work: parent_work,
+                version,
+            });
+            if focus_first_child {
+                *active_level = child_level;
+            }
+
+            (
+                child_level,
+                (x, y, child_w, child_h),
+                if had_deeper {
+                    Some(child_level + 1)
+                } else {
+                    None
+                },
+            )
+        };
+
+        if let Some(from) = hide_from {
+            self.hide_panels_from(from, cx);
+        }
+        self.queue_show_panel(
+            child_level,
+            rect_to_show.0,
+            rect_to_show.1,
+            rect_to_show.2,
+            rect_to_show.3,
+            false,
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn close_levels_from(&mut self, from_level: usize, cx: &mut Context<Self>) {
+        if let SessionMode::Ready {
+            levels,
+            active_level,
+            ..
+        } = &mut self.mode
+        {
+            if levels.len() <= from_level {
+                return;
+            }
+            levels.truncate(from_level);
+            if !levels.is_empty() {
+                *active_level = (*active_level).min(levels.len() - 1);
+            }
+        } else {
+            return;
+        }
+        self.hide_panels_from(from_level, cx);
+        cx.notify();
+    }
+
+    fn finish(&mut self, id: u32, cx: &mut Context<Self>) {
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(id);
+        }
+        self.hide_all(cx);
+    }
+
+    fn hide_all(&mut self, cx: &mut Context<Self>) {
+        self._watchdog = None;
+        self._hover_task = None;
+        self._blur_task = None;
+        self.mode = SessionMode::Hidden;
+        cx.notify();
+        self.hide_panels_from(0, cx);
+    }
+
+    fn hide_panels_from(&self, from_level: usize, cx: &Context<Self>) {
+        for level in from_level..MAX_LEVELS {
+            self.queue_hide_panel(level, cx);
+        }
+    }
+
     /// Dispatches `SetWindowPos` / `SetForegroundWindow` on the main-thread foreground executor
     /// outside GPUI's `App`/`Window` borrow so synchronous `WM_SIZE` / `WM_ACTIVATE` never re-enter.
-    fn queue_show_native(
+    fn queue_show_panel(
         &self,
+        level: usize,
         x: i32,
         y: i32,
         width_px: i32,
@@ -459,12 +898,15 @@ impl ContextPopupView {
         activate: bool,
         cx: &Context<Self>,
     ) {
-        let hwnd_raw = self.hwnd_raw;
+        let Some(slot) = self.panels.get(level).and_then(|s| s.as_ref()) else {
+            return;
+        };
+        let hwnd_raw = slot.hwnd_raw;
         if hwnd_raw == 0 {
             return;
         }
-        let generation = self.win_gen.fetch_add(1, Ordering::AcqRel) + 1;
-        let win_gen = Arc::clone(&self.win_gen);
+        let generation = slot.win_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let win_gen = Arc::clone(&slot.win_gen);
         cx.foreground_executor()
             .spawn(async move {
                 if win_gen.load(Ordering::Acquire) != generation {
@@ -486,17 +928,16 @@ impl ContextPopupView {
             .detach();
     }
 
-    fn hide_native(&mut self, cx: &mut Context<Self>) {
-        self._watchdog = None;
-        self.mode = PopupMode::Hidden;
-        cx.notify();
-
-        let hwnd_raw = self.hwnd_raw;
+    fn queue_hide_panel(&self, level: usize, cx: &Context<Self>) {
+        let Some(slot) = self.panels.get(level).and_then(|s| s.as_ref()) else {
+            return;
+        };
+        let hwnd_raw = slot.hwnd_raw;
         if hwnd_raw == 0 {
             return;
         }
-        let generation = self.win_gen.fetch_add(1, Ordering::AcqRel) + 1;
-        let win_gen = Arc::clone(&self.win_gen);
+        let generation = slot.win_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let win_gen = Arc::clone(&slot.win_gen);
         cx.foreground_executor()
             .spawn(async move {
                 if win_gen.load(Ordering::Acquire) != generation {
@@ -509,127 +950,189 @@ impl ContextPopupView {
             .detach();
     }
 
-    fn finish(&mut self, id: u32, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(reply) = self.reply.take() {
-            let _ = reply.send(id);
-        }
-        self.hide_native(cx);
-    }
-
-    fn current_items(&self) -> &[MenuEntry] {
-        match &self.mode {
-            PopupMode::Ready { stack, .. } => stack.last().map(|f| f.items.as_slice()).unwrap_or(&[]),
-            _ => &[],
-        }
-    }
-
-    fn enter_submenu(&mut self, title: String, children: Vec<MenuEntry>, cx: &mut Context<Self>) {
-        if children.is_empty() {
-            return;
-        }
-        if let PopupMode::Ready {
-            stack, highlighted, ..
-        } = &mut self.mode
-        {
-            stack.push(SubmenuFrame {
-                title,
-                items: children,
-            });
-            *highlighted = None;
-            cx.notify();
-        }
-    }
-
-    fn go_back(&mut self, cx: &mut Context<Self>) {
-        if let PopupMode::Ready {
-            stack, highlighted, ..
-        } = &mut self.mode
-            && stack.len() > 1
-        {
-            stack.pop();
-            *highlighted = None;
-            cx.notify();
-        }
-    }
-
     fn move_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let selectable: Vec<usize> = self
-            .current_items()
+        let SessionMode::Ready {
+            levels,
+            active_level,
+            ..
+        } = &mut self.mode
+        else {
+            return;
+        };
+        let Some(panel) = levels.get_mut(*active_level) else {
+            return;
+        };
+        let selectable: Vec<usize> = panel
+            .items
             .iter()
             .enumerate()
             .filter_map(|(i, e)| match e {
-                MenuEntry::Item { disabled: false, .. }
-                | MenuEntry::Submenu {
+                MenuEntry::Item {
                     disabled: false, ..
                 } => Some(i),
+                MenuEntry::Submenu {
+                    disabled: false,
+                    children,
+                    ..
+                } if !children.is_empty() => Some(i),
                 _ => None,
             })
             .collect();
         if selectable.is_empty() {
             return;
         }
-        if let PopupMode::Ready { highlighted, .. } = &mut self.mode {
-            let next_pos = match highlighted.and_then(|h| selectable.iter().position(|&i| i == h)) {
-                Some(pos) => (pos as isize + delta).rem_euclid(selectable.len() as isize) as usize,
-                None if delta > 0 => 0,
-                None => selectable.len() - 1,
-            };
-            *highlighted = Some(selectable[next_pos]);
-            cx.notify();
-        }
-    }
-
-    fn activate_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let idx = match &self.mode {
-            PopupMode::Ready {
-                highlighted: Some(idx),
-                ..
-            } => *idx,
-            _ => return,
+        let next_pos = match panel
+            .highlighted
+            .and_then(|h| selectable.iter().position(|&i| i == h))
+        {
+            Some(pos) => (pos as isize + delta).rem_euclid(selectable.len() as isize) as usize,
+            None if delta > 0 => 0,
+            None => selectable.len() - 1,
         };
-        match self.current_items().get(idx).cloned() {
-            Some(MenuEntry::Item {
-                id,
-                disabled: false,
-                ..
-            }) => self.finish(id, window, cx),
-            Some(MenuEntry::Submenu {
-                label,
-                disabled: false,
-                children,
-            }) => self.enter_submenu(label, children, cx),
-            _ => {}
-        }
+        panel.highlighted = Some(selectable[next_pos]);
+        cx.notify();
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match event.keystroke.key.as_str() {
-            "escape" => self.finish(0, window, cx),
+    fn handle_key_down(&mut self, key: &str, cx: &mut Context<Self>) {
+        match key {
+            "escape" => self.finish(0, cx),
             "up" => self.move_highlight(-1, cx),
             "down" => self.move_highlight(1, cx),
-            "enter" => self.activate_highlighted(window, cx),
             "right" => {
-                if let PopupMode::Ready {
-                    highlighted: Some(idx),
+                if let SessionMode::Ready {
+                    levels,
+                    active_level,
                     ..
                 } = &self.mode
-                    && let Some(MenuEntry::Submenu {
-                        label,
-                        disabled: false,
-                        children,
-                    }) = self.current_items().get(*idx).cloned()
+                    && let Some(panel) = levels.get(*active_level)
+                    && let Some(idx) = panel.highlighted
+                    && matches!(
+                        panel.items.get(idx),
+                        Some(MenuEntry::Submenu {
+                            disabled: false,
+                            children,
+                            ..
+                        }) if !children.is_empty()
+                    )
                 {
-                    self.enter_submenu(label, children, cx);
+                    self.open_submenu_at(*active_level, idx, true, cx);
                 }
             }
-            "left" | "backspace" => self.go_back(cx),
+            "left" | "backspace" => {
+                if let SessionMode::Ready { active_level, .. } = &self.mode
+                    && *active_level > 0
+                {
+                    let target = *active_level;
+                    self.close_levels_from(target, cx);
+                }
+            }
+            "enter" => {
+                let action = if let SessionMode::Ready {
+                    levels,
+                    active_level,
+                    ..
+                } = &self.mode
+                    && let Some(panel) = levels.get(*active_level)
+                    && let Some(idx) = panel.highlighted
+                {
+                    match panel.items.get(idx) {
+                        Some(MenuEntry::Item {
+                            id,
+                            disabled: false,
+                            ..
+                        }) => Some((*active_level, idx, Some(*id))),
+                        Some(MenuEntry::Submenu {
+                            disabled: false,
+                            children,
+                            ..
+                        }) if !children.is_empty() => Some((*active_level, idx, None)),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+
+                if let Some((lvl, idx, maybe_id)) = action {
+                    match maybe_id {
+                        Some(id) => self.finish(id, cx),
+                        None => self.open_submenu_at(lvl, idx, true, cx),
+                    }
+                }
+            }
             _ => {}
         }
+    }
+}
+
+pub struct MenuPanelView {
+    level: usize,
+    hwnd_raw: isize,
+    coordinator: Entity<PopupCoordinator>,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    was_visible: bool,
+    last_version: u64,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl MenuPanelView {
+    fn new(
+        level: usize,
+        hwnd_raw: isize,
+        coordinator: Entity<PopupCoordinator>,
+        weak_coord: WeakEntity<PopupCoordinator>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        let scroll = ScrollHandle::new();
+
+        let observe_sub = cx.observe(&coordinator, |this, coord, cx| {
+            let coord_ref = coord.read(cx);
+            let visible = coord_ref.is_level_visible(this.level);
+            let version = coord_ref.panel_version(this.level);
+            if version != this.last_version {
+                this.last_version = version;
+                this.scroll.set_offset(point(px(0.), px(0.)));
+            }
+            if visible || this.was_visible {
+                this.was_visible = visible;
+                cx.notify();
+            }
+        });
+
+        let active_sub = cx.observe_window_activation(window, move |_this, window, cx| {
+            let is_active = window.is_window_active();
+            let _ = weak_coord.update(cx, |coord, cx| {
+                if is_active {
+                    coord.mark_active();
+                } else {
+                    coord.on_panel_deactivated(cx);
+                }
+            });
+        });
+
+        Self {
+            level,
+            hwnd_raw,
+            coordinator,
+            focus,
+            scroll,
+            was_visible: false,
+            last_version: 0,
+            _subscriptions: vec![observe_sub, active_sub],
+        }
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.clone();
+        self.coordinator.update(cx, |coord, cx| {
+            coord.handle_key_down(&key, cx);
+        });
     }
 
     fn render_loading(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        // Realistic row bar proportions matching standard Explorer menu rhythm.
         let widths: &[Option<f32>] = &[
             Some(96.0),
             Some(142.0),
@@ -641,7 +1144,7 @@ impl ContextPopupView {
             Some(104.0),
         ];
 
-        let mut list = v_flex().w_full().p(px(5.)).gap(px(1.));
+        let mut list = v_flex().w_full().p(px(MENU_PAD)).gap(px(ROW_GAP));
         for (i, width) in widths.iter().enumerate() {
             match width {
                 None => {
@@ -666,46 +1169,44 @@ impl ContextPopupView {
     }
 }
 
-impl Render for ContextPopupView {
+impl Render for MenuPanelView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let level = self.level;
 
-        let body = match &self.mode {
-            PopupMode::Hidden => div().size_full().bg(theme.popover).into_any_element(),
-            PopupMode::Loading { .. } => self.render_loading(cx).into_any_element(),
-            PopupMode::Ready {
-                stack, highlighted, ..
+        enum PanelSnapshot {
+            Hidden,
+            Loading,
+            Ready {
+                items: Vec<MenuEntry>,
+                highlighted: Option<usize>,
+                open_child_row: Option<usize>,
+            },
+        }
+
+        let snapshot = match &self.coordinator.read(cx).mode {
+            SessionMode::Hidden => PanelSnapshot::Hidden,
+            SessionMode::Loading { .. } if level == 0 => PanelSnapshot::Loading,
+            SessionMode::Loading { .. } => PanelSnapshot::Hidden,
+            SessionMode::Ready { levels, .. } => match levels.get(level) {
+                Some(panel) => PanelSnapshot::Ready {
+                    items: panel.items.clone(),
+                    highlighted: panel.highlighted,
+                    open_child_row: levels.get(level + 1).and_then(|child| child.parent_row),
+                },
+                None => PanelSnapshot::Hidden,
+            },
+        };
+
+        let body = match snapshot {
+            PanelSnapshot::Hidden => div().size_full().bg(theme.popover).into_any_element(),
+            PanelSnapshot::Loading => self.render_loading(cx).into_any_element(),
+            PanelSnapshot::Ready {
+                items,
+                highlighted,
+                open_child_row,
             } => {
-                let in_submenu = stack.len() > 1;
-                let submenu_title = stack.last().map(|f| f.title.clone()).unwrap_or_default();
-                let items: Vec<MenuEntry> = stack
-                    .last()
-                    .map(|f| f.items.clone())
-                    .unwrap_or_default();
-                let highlighted = *highlighted;
-
-                let mut list = v_flex().w_full().p(px(5.)).gap(px(1.));
-
-                if in_submenu {
-                    list = list
-                        .child(
-                            h_flex()
-                                .id("submenu-back")
-                                .w_full()
-                                .h(px(ROW_HEIGHT))
-                                .px(px(10.))
-                                .gap(px(8.))
-                                .items_center()
-                                .rounded(px(5.))
-                                .text_sm()
-                                .text_color(theme.foreground)
-                                .hover(|s| s.bg(theme.accent))
-                                .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
-                                .child(div().text_color(theme.muted_foreground).child("‹"))
-                                .child(div().truncate().min_w_0().child(submenu_title)),
-                        )
-                        .child(div().w_full().h(px(1.)).my(px(4.)).bg(theme.border));
-                }
+                let mut list = v_flex().w_full().p(px(MENU_PAD)).gap(px(ROW_GAP));
 
                 for (idx, entry) in items.into_iter().enumerate() {
                     match entry {
@@ -744,16 +1245,14 @@ impl Render for ContextPopupView {
                             let row = if !disabled {
                                 row.hover(|s| s.bg(theme.accent))
                                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                                        if let PopupMode::Ready { highlighted, .. } =
-                                            &mut this.mode
-                                            && *highlighted != Some(idx)
-                                        {
-                                            *highlighted = Some(idx);
-                                            cx.notify();
-                                        }
+                                        this.coordinator.update(cx, |coord, cx| {
+                                            coord.on_hover_row(level, idx, cx);
+                                        });
                                     }))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.finish(id, window, cx);
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.coordinator.update(cx, |coord, cx| {
+                                            coord.finish(id, cx);
+                                        });
                                     }))
                             } else {
                                 row
@@ -793,10 +1292,9 @@ impl Render for ContextPopupView {
                             disabled,
                             children,
                         } => {
-                            let is_highlighted = highlighted == Some(idx);
-                            let is_empty = children.is_empty();
-                            let can_open = !disabled && !is_empty;
-                            let title_for_click = label.clone();
+                            let is_highlighted =
+                                highlighted == Some(idx) || open_child_row == Some(idx);
+                            let can_open = !disabled && !children.is_empty();
 
                             let row = h_flex()
                                 .id(("menu-sub", idx))
@@ -822,20 +1320,14 @@ impl Render for ContextPopupView {
                             let row = if can_open {
                                 row.hover(|s| s.bg(theme.accent))
                                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                                        if let PopupMode::Ready { highlighted, .. } =
-                                            &mut this.mode
-                                            && *highlighted != Some(idx)
-                                        {
-                                            *highlighted = Some(idx);
-                                            cx.notify();
-                                        }
+                                        this.coordinator.update(cx, |coord, cx| {
+                                            coord.on_hover_row(level, idx, cx);
+                                        });
                                     }))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.enter_submenu(
-                                            title_for_click.clone(),
-                                            children.clone(),
-                                            cx,
-                                        );
+                                        this.coordinator.update(cx, |coord, cx| {
+                                            coord.open_submenu_at(level, idx, false, cx);
+                                        });
                                     }))
                             } else {
                                 row
@@ -872,13 +1364,14 @@ impl Render for ContextPopupView {
         };
 
         div()
-            .id("rustclick-popup-root")
+            .id(("rustclick-popup-root", level))
             .size_full()
             .bg(theme.popover)
             .border_1()
             .border_color(theme.border)
             .rounded(px(8.))
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
             .child(body)
@@ -897,13 +1390,30 @@ mod tests {
             right: 1920,
             bottom: 1080,
         };
-        // Near bottom edge: PreShow flips upward.
         let (x1, y1, flip) = place_rect(500, 950, 256, 260, work, None);
         assert!(!flip.flip_x && flip.flip_y);
         assert_eq!((x1, y1), (500, 690));
 
-        // Hydrating with a shorter menu keeps opening upward from the same cursor anchor.
         let (x2, y2, _) = place_rect(500, 950, 256, 120, work, Some(flip));
         assert_eq!((x2, y2), (500, 830));
+    }
+
+    #[test]
+    fn place_submenu_opens_right_or_flips_left_near_edge() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        // Normal case: opens to the right of parent with 2px overlap, aligned to row top.
+        let (x, y) = place_submenu_rect((400, 200, 256, 300), 310, 256, 180, 2, 5, work);
+        assert_eq!((x, y), (654, 305));
+
+        // Near right edge: flips to the left side of parent.
+        let (x_left, y_clamped) =
+            place_submenu_rect((1700, 800, 256, 260), 980, 256, 240, 2, 5, work);
+        assert_eq!(x_left, 1446);
+        assert_eq!(y_clamped, 840);
     }
 }

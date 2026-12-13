@@ -17,7 +17,8 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_NORMAL, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX,
-    CSIDL_DESKTOP, IContextMenu, IContextMenu2, IFolderView2, IPersistFolder2, IShellBrowser,
+    CSIDL_DESKTOP, IContextMenu, IContextMenu2, IContextMenu3, IFolderView2, IPersistFolder2,
+    IShellBrowser,
     IShellFolder, IShellItem, IShellItemArray, IShellWindows, SEE_MASK_UNICODE, SHBindToObject,
     SHCNE_CREATE, SHCNE_MKDIR, SHCNF_PATHW, SHChangeNotify, SHCreateItemFromIDList,
     SHParseDisplayName, SID_STopLevelBrowser, SIGDN_FILESYSPATH, SVGIO_SELECTION, SWC_DESKTOP,
@@ -716,8 +717,9 @@ fn build_ext_session(
     }
 
     let cm2 = cm.cast::<IContextMenu2>().ok();
+    let cm3 = cm.cast::<IContextMenu3>().ok();
     let mut budget = MAX_EXT_ITEMS;
-    let raw = unsafe { read_ext_hmenu(hmenu, cm2.as_ref(), 0, &mut budget) };
+    let raw = unsafe { read_ext_hmenu(hmenu, cm2.as_ref(), cm3.as_ref(), 0, &mut budget) };
     let entries = tidy_entries(raw);
 
     Some((
@@ -803,6 +805,7 @@ fn il_find_last_id(mut pidl: *const ITEMIDLIST) -> *const ITEMIDLIST {
 unsafe fn read_ext_hmenu(
     hmenu: HMENU,
     cm2: Option<&IContextMenu2>,
+    cm3: Option<&IContextMenu3>,
     depth: usize,
     budget: &mut usize,
 ) -> Vec<MenuEntry> {
@@ -870,20 +873,20 @@ unsafe fn read_ext_hmenu(
         *budget -= 1;
 
         if !info.hSubMenu.is_invalid() {
-            // Initialize lazy submenus (Open with, Send to, New) once on this background thread.
-            if depth == 0
-                && unsafe { GetMenuItemCount(Some(info.hSubMenu)) } <= 0
-                && let Some(cm2) = cm2
-            {
-                let _ = unsafe {
-                    cm2.HandleMenuMsg(
-                        WM_INITMENUPOPUP,
-                        WPARAM(info.hSubMenu.0 as usize),
-                        LPARAM(pos as isize),
-                    )
-                };
+            // Initialize lazy submenus (Open with, Send to, New, WinRAR) once on this STA thread.
+            if depth < MAX_EXT_DEPTH && unsafe { GetMenuItemCount(Some(info.hSubMenu)) } <= 1 {
+                let wparam = WPARAM(info.hSubMenu.0 as usize);
+                let lparam = LPARAM(pos as isize);
+                if let Some(cm3) = cm3 {
+                    let mut lres = windows::Win32::Foundation::LRESULT(0);
+                    let _ = unsafe {
+                        cm3.HandleMenuMsg2(WM_INITMENUPOPUP, wparam, lparam, Some(&raw mut lres))
+                    };
+                } else if let Some(cm2) = cm2 {
+                    let _ = unsafe { cm2.HandleMenuMsg(WM_INITMENUPOPUP, wparam, lparam) };
+                }
             }
-            let children = unsafe { read_ext_hmenu(info.hSubMenu, cm2, depth + 1, budget) };
+            let children = unsafe { read_ext_hmenu(info.hSubMenu, cm2, cm3, depth + 1, budget) };
             out.push(MenuEntry::Submenu {
                 label,
                 disabled,
