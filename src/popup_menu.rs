@@ -17,8 +17,9 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rustclick_protocol::{MenuEntry, MenuIcon, MenuRequest};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
-    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_ROUND, DwmSetWindowAttribute,
+    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_TRANSITIONS_FORCEDISABLED,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -36,7 +37,7 @@ const ROW_HEIGHT: f32 = 30.0;
 const SEP_HEIGHT: f32 = 9.0;
 const ROW_GAP: f32 = 1.0;
 const MENU_PAD: f32 = 5.0;
-const MENU_BORDER: f32 = 2.0; // 1px top + 1px bottom border_1
+const MENU_BORDER: f32 = 0.0; // Windows 11 DWM (`DWMWCP_ROUND` + `DWMWA_BORDER_COLOR`) draws the 1px border.
 const MAX_MENU_HEIGHT: f32 = 520.0;
 const DEFAULT_LOADING_HEIGHT: f32 = 264.0;
 const SUBMENU_OVERLAP: f32 = 2.0;
@@ -78,7 +79,9 @@ pub fn warm_up_popup(
         let task = cx.open_window(options, move |window, cx| {
             let hwnd_raw = extract_hwnd_raw(window);
             if hwnd_raw != 0 {
-                configure_persistent_dwm(HWND(hwnd_raw as *mut _));
+                let hwnd = HWND(hwnd_raw as *mut _);
+                configure_persistent_dwm(hwnd);
+                apply_dwm_theme(hwnd, cx.theme().is_dark(), cx.theme().border);
             }
             cx.new(|cx| MenuPanelView::new(level, hwnd_raw, coord_for_view, weak_coord, window, cx))
         });
@@ -145,6 +148,17 @@ pub fn update_submenu_items(
     });
 }
 
+/// Updates DWM dark-mode and 1px rounded border color on all pre-warmed popup windows.
+pub fn sync_popup_theme(handle: &PopupWindow, cx: &mut App) {
+    let is_dark = cx.theme().is_dark();
+    let border = cx.theme().border;
+    for slot in handle.read(cx).panels.iter().flatten() {
+        if slot.hwnd_raw != 0 {
+            apply_dwm_theme(HWND(slot.hwnd_raw as *mut _), is_dark, border);
+        }
+    }
+}
+
 /// Returns the current cursor position in physical screen pixels (used by the Preview button).
 pub fn cursor_pos() -> (i32, i32) {
     let mut pt = POINT::default();
@@ -178,6 +192,30 @@ fn configure_persistent_dwm(hwnd: HWND) {
             DWMWA_TRANSITIONS_FORCEDISABLED,
             (&raw const disable_transitions).cast(),
             size_of::<BOOL>() as u32,
+        );
+    }
+}
+
+/// Applies DWM dark mode and exact `theme.border` color to the native Windows 11 rounded border.
+fn apply_dwm_theme(hwnd: HWND, is_dark: bool, border: gpui_kit::Hsla) {
+    let use_dark = BOOL::from(is_dark);
+    let rgba = border.to_rgb();
+    let r = (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let g = (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let b = (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let colorref: u32 = r | (g << 8) | (b << 16);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const use_dark).cast(),
+            size_of::<BOOL>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&raw const colorref).cast(),
+            size_of::<u32>() as u32,
         );
     }
 }
@@ -1553,13 +1591,12 @@ impl Render for MenuPanelView {
             }
         };
 
+        // Let Windows 11 DWM (`DWMWCP_ROUND` + `DWMWA_BORDER_COLOR`) own the rounded corners and
+        // 1px border so the opaque swapchain fills edge-to-edge with no unpainted corner pixels.
         let root = div()
             .id(("rustclick-popup-root", level))
             .size_full()
-            .bg(theme.popover)
-            .border_1()
-            .border_color(theme.border)
-            .rounded(px(8.));
+            .bg(theme.popover);
 
         let root = if needs_scroll {
             root.overflow_y_scroll().track_scroll(&self.scroll)

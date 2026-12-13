@@ -10,28 +10,65 @@ use std::time::Instant;
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    ActiveTheme as _, Selectable as _, Sizable as _, Theme, ThemeMode,
+    button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
     switch::Switch,
     v_flex,
 };
 use gpui_kit::{
-    AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Task, TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
-    px, size,
+    App, AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Task, TaskExt as _, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, div, px, size,
 };
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rustclick_protocol::{MenuEntry, MenuIcon, MenuRequest};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::core::BOOL;
+
+fn apply_theme_preference(
+    pref: registry::ThemePreference,
+    window: Option<&mut Window>,
+    cx: &mut App,
+) {
+    match pref {
+        registry::ThemePreference::System => Theme::sync_system_appearance(window, cx),
+        registry::ThemePreference::Light => Theme::change(ThemeMode::Light, window, cx),
+        registry::ThemePreference::Dark => Theme::change(ThemeMode::Dark, window, cx),
+    }
+}
+
+fn set_window_dark_titlebar(window: &Window, dark: bool) {
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = HWND(win32.hwnd.get() as *mut _);
+    let use_dark = BOOL::from(dark);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const use_dark).cast(),
+            size_of::<BOOL>() as u32,
+        );
+    }
+}
 
 struct RustClickApp {
     installed: bool,
     enabled: bool,
+    theme_pref: registry::ThemePreference,
     status_note: SharedString,
     last_event: SharedString,
     intercepted_count: u64,
     popup_window: Option<popup_menu::PopupWindow>,
     last_preshow: Option<(u64, Instant)>,
     shell_backend: Arc<shell_menu::ShellBackend>,
+    _appearance_sub: Subscription,
     _pipe_task: Task<()>,
     _more_task: Task<()>,
 }
@@ -46,6 +83,19 @@ impl RustClickApp {
         window.on_window_should_close(cx, |_window, cx| {
             cx.quit();
             true
+        });
+
+        let theme_pref = registry::theme_preference();
+        set_window_dark_titlebar(window, cx.theme().is_dark());
+        let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
+            if this.theme_pref == registry::ThemePreference::System {
+                Theme::sync_system_appearance(Some(window), cx);
+                set_window_dark_titlebar(window, cx.theme().is_dark());
+                if let Some(handle) = this.popup_window.as_ref() {
+                    popup_menu::sync_popup_theme(handle, cx);
+                }
+                cx.notify();
+            }
         });
 
         let installed = registry::is_hook_installed();
@@ -68,6 +118,7 @@ impl RustClickApp {
         let weak_warm = cx.weak_entity();
         popup_menu::warm_up_popup(
             move |handle, cx| {
+                popup_menu::sync_popup_theme(&handle, cx);
                 let _ = weak_warm.update(cx, |app, _| {
                     app.popup_window = Some(handle);
                 });
@@ -137,12 +188,14 @@ impl RustClickApp {
         Self {
             installed,
             enabled,
+            theme_pref,
             status_note,
             last_event: "Waiting for right-click…".into(),
             intercepted_count: 0,
             popup_window: None,
             last_preshow: None,
             shell_backend,
+            _appearance_sub: appearance_sub,
             _pipe_task: pipe_task,
             _more_task: more_task,
         }
@@ -325,6 +378,24 @@ impl RustClickApp {
             });
         })
         .detach();
+    }
+
+    fn set_theme_preference(
+        &mut self,
+        pref: registry::ThemePreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.theme_pref = pref;
+        apply_theme_preference(pref, Some(window), cx);
+        set_window_dark_titlebar(window, cx.theme().is_dark());
+        if let Some(handle) = self.popup_window.as_ref() {
+            popup_menu::sync_popup_theme(handle, cx);
+        }
+        if let Err(err) = registry::set_theme_preference(pref) {
+            self.status_note = format!("Failed to save theme preference: {err}").into();
+        }
+        cx.notify();
     }
 
     fn toggle_enabled(&mut self, next: bool, cx: &mut Context<Self>) {
@@ -512,7 +583,7 @@ impl Render for RustClickApp {
         let (pill_label, pill_bg, pill_fg) = if self.installed && self.enabled {
             ("Active", theme.success, theme.success_foreground)
         } else if self.installed {
-            ("Paused", theme.warning, theme.foreground)
+            ("Paused", theme.warning, theme.warning_foreground)
         } else {
             ("Not Installed", theme.muted, theme.muted_foreground)
         };
@@ -585,6 +656,61 @@ impl Render for RustClickApp {
                                     .checked(self.enabled)
                                     .on_change(cx.listener(|this, next, _, cx| {
                                         this.toggle_enabled(*next, cx);
+                                    })),
+                            ),
+                    )
+                    .child(div().w_full().h(px(1.)).bg(theme.border))
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .gap(px(2.))
+                                    .child(div().text_sm().font_medium().child("Theme"))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child("Follow Windows or choose Light / Dark"),
+                                    ),
+                            )
+                            .child(
+                                ButtonGroup::new("theme-mode")
+                                    .small()
+                                    .outline()
+                                    .child(
+                                        Button::new("theme-system")
+                                            .label("System")
+                                            .selected(
+                                                self.theme_pref
+                                                    == registry::ThemePreference::System,
+                                            ),
+                                    )
+                                    .child(
+                                        Button::new("theme-light")
+                                            .label("Light")
+                                            .selected(
+                                                self.theme_pref
+                                                    == registry::ThemePreference::Light,
+                                            ),
+                                    )
+                                    .child(
+                                        Button::new("theme-dark")
+                                            .label("Dark")
+                                            .selected(
+                                                self.theme_pref
+                                                    == registry::ThemePreference::Dark,
+                                            ),
+                                    )
+                                    .on_click(cx.listener(|this, indices: &Vec<usize>, window, cx| {
+                                        let pref = match indices.first().copied() {
+                                            Some(0) => registry::ThemePreference::System,
+                                            Some(1) => registry::ThemePreference::Light,
+                                            Some(2) => registry::ThemePreference::Dark,
+                                            _ => return,
+                                        };
+                                        this.set_theme_preference(pref, window, cx);
                                     })),
                             ),
                     )
@@ -668,8 +794,9 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            apply_theme_preference(registry::theme_preference(), None, cx);
 
-            let bounds = Bounds::centered(None, size(px(520.), px(360.)), cx);
+            let bounds = Bounds::centered(None, size(px(520.), px(420.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {

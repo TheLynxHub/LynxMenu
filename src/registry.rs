@@ -3,7 +3,8 @@ use std::process::Command;
 
 use rustclick_protocol::{
     CONTEXT_MENU_SCOPES, REG_CONFIG_KEY, REG_ENABLED_VALUE, REG_HANDLER_CLSID_SUBKEY,
-    REG_HANDLER_INPROC_SUBKEY, REG_WIN11_MENU_KEYS, RUSTCLICK_HANDLER_CLSID,
+    REG_HANDLER_INPROC_SUBKEY, REG_THEME_MODE_VALUE, REG_WIN11_MENU_KEYS,
+    RUSTCLICK_HANDLER_CLSID,
 };
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
@@ -165,9 +166,9 @@ fn delete_hkcu_tree(subkey: &str) -> Result<(), String> {
     }
 }
 
-pub fn is_enabled() -> bool {
-    let subkey = wide_null(REG_CONFIG_KEY);
-    let value = wide_null(REG_ENABLED_VALUE);
+fn read_hkcu_dword(subkey: &str, value_name: &str) -> Option<u32> {
+    let subkey = wide_null(subkey);
+    let value = wide_null(value_name);
     let mut data: u32 = 0;
     let mut size: u32 = size_of::<u32>() as u32;
     let status = unsafe {
@@ -181,17 +182,17 @@ pub fn is_enabled() -> bool {
             Some(&raw mut size),
         )
     };
-    status.is_ok() && data != 0
+    status.is_ok().then_some(data)
 }
 
-pub fn set_enabled(enabled: bool) -> Result<(), String> {
-    let subkey = wide_null(REG_CONFIG_KEY);
-    let value = wide_null(REG_ENABLED_VALUE);
+fn write_hkcu_dword(subkey: &str, value_name: &str, data: u32) -> Result<(), String> {
+    let subkey_w = wide_null(subkey);
+    let value_w = wide_null(value_name);
     let mut hkey = Default::default();
     let status = unsafe {
         RegCreateKeyExW(
             HKEY_CURRENT_USER,
-            PCWSTR(subkey.as_ptr()),
+            PCWSTR(subkey_w.as_ptr()),
             None,
             None,
             REG_OPTION_NON_VOLATILE,
@@ -202,19 +203,64 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
         )
     };
     if status.is_err() {
-        return Err(format!("Failed to open HKCU\\{REG_CONFIG_KEY}: {:?}", status));
+        return Err(format!("Failed to open HKCU\\{subkey}: {:?}", status));
     }
 
-    let dword: u32 = u32::from(enabled);
-    let bytes = dword.to_le_bytes();
+    let bytes = data.to_le_bytes();
     let set_status = unsafe {
-        RegSetValueExW(hkey, PCWSTR(value.as_ptr()), None, REG_DWORD, Some(&bytes))
+        RegSetValueExW(hkey, PCWSTR(value_w.as_ptr()), None, REG_DWORD, Some(&bytes))
     };
     let _ = unsafe { RegCloseKey(hkey) };
 
-    if set_status.is_err() {
-        return Err(format!("Failed to write Enabled flag: {:?}", set_status));
+    if set_status.is_ok() {
+        Ok(())
+    } else {
+        Err(format!("Failed to write {value_name}: {:?}", set_status))
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemePreference {
+    pub fn from_reg_dword(value: u32) -> Self {
+        match value {
+            1 => Self::Light,
+            2 => Self::Dark,
+            _ => Self::System,
+        }
+    }
+
+    pub fn to_reg_dword(self) -> u32 {
+        match self {
+            Self::System => 0,
+            Self::Light => 1,
+            Self::Dark => 2,
+        }
+    }
+}
+
+pub fn is_enabled() -> bool {
+    read_hkcu_dword(REG_CONFIG_KEY, REG_ENABLED_VALUE).is_some_and(|v| v != 0)
+}
+
+pub fn theme_preference() -> ThemePreference {
+    read_hkcu_dword(REG_CONFIG_KEY, REG_THEME_MODE_VALUE)
+        .map(ThemePreference::from_reg_dword)
+        .unwrap_or_default()
+}
+
+pub fn set_theme_preference(pref: ThemePreference) -> Result<(), String> {
+    write_hkcu_dword(REG_CONFIG_KEY, REG_THEME_MODE_VALUE, pref.to_reg_dword())
+}
+
+pub fn set_enabled(enabled: bool) -> Result<(), String> {
+    write_hkcu_dword(REG_CONFIG_KEY, REG_ENABLED_VALUE, u32::from(enabled))?;
 
     // Restore the default Windows 11 XAML menu while paused; only redirect when installed and enabled.
     if enabled {
@@ -275,5 +321,23 @@ fn write_hkcu_sz(subkey: &str, value_name: Option<&str>, data: &str) -> Result<(
         Ok(())
     } else {
         Err(format!("Failed to write HKCU\\{subkey}: {:?}", set_status))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ThemePreference;
+
+    #[test]
+    fn theme_preference_roundtrips_registry_dwords() {
+        assert_eq!(ThemePreference::default(), ThemePreference::System);
+        for pref in [
+            ThemePreference::System,
+            ThemePreference::Light,
+            ThemePreference::Dark,
+        ] {
+            assert_eq!(ThemePreference::from_reg_dword(pref.to_reg_dword()), pref);
+        }
+        assert_eq!(ThemePreference::from_reg_dword(99), ThemePreference::System);
     }
 }

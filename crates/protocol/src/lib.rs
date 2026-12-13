@@ -16,6 +16,8 @@ pub const RUSTCLICK_HANDLER_CLSID: &str = "{E7A9C310-5F42-4B8E-9C1A-7B2D4E8F1A01
 /// Per-user registry key storing runtime toggle state (`HKCU\Software\RustClick`).
 pub const REG_CONFIG_KEY: &str = r"Software\RustClick";
 pub const REG_ENABLED_VALUE: &str = "Enabled";
+/// Optional DWORD under `HKCU\Software\RustClick` for theme mode (`0` = system, `1` = light, `2` = dark).
+pub const REG_THEME_MODE_VALUE: &str = "ThemeMode";
 /// Optional DWORD (`1`) under `HKCU\Software\RustClick` to enable per-click hook trace logging.
 pub const REG_DEBUG_LOG_VALUE: &str = "DebugLog";
 
