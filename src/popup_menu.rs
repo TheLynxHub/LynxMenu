@@ -42,7 +42,7 @@ const SEP_HEIGHT: f32 = 7.0;
 const ROW_GAP: f32 = 2.0;
 const MENU_PAD_Y: f32 = 4.0;
 const ROW_MARGIN_X: f32 = 4.0;
-const MAX_MENU_HEIGHT: f32 = 560.0;
+const SCREEN_MARGIN_Y: f32 = 16.0;
 const DEFAULT_LOADING_HEIGHT: f32 = 280.0;
 const SUBMENU_OVERLAP: f32 = 2.0;
 const PRESHOW_WATCHDOG_MS: u64 = 900;
@@ -286,9 +286,14 @@ fn content_height(top_actions: &[TopAction], entries: &[MenuEntry]) -> f32 {
     bar + bar_gap + inner + gaps + MENU_PAD_Y * 2.0
 }
 
-fn estimate_height(top_actions: &[TopAction], entries: &[MenuEntry]) -> f32 {
+fn max_menu_height(work: RECT, scale: f32) -> f32 {
+    let work_h = (work.bottom - work.top).max(200) as f32 / scale.max(0.5);
+    (work_h - SCREEN_MARGIN_Y).max(200.0)
+}
+
+fn estimate_height(top_actions: &[TopAction], entries: &[MenuEntry], max_height: f32) -> f32 {
     // 2px rounding cushion for fractional DPI scales (125% / 150%) so the last item never clips.
-    (content_height(top_actions, entries) + 2.0).clamp(48.0, MAX_MENU_HEIGHT)
+    (content_height(top_actions, entries) + 2.0).clamp(48.0, max_height)
 }
 
 fn row_logical_y(top_actions: &[TopAction], entries: &[MenuEntry], row_idx: usize) -> f32 {
@@ -775,11 +780,12 @@ impl PopupCoordinator {
             _ => (req.x, req.y, None),
         };
 
+        let (work, scale) = monitor_work_and_scale(anchor_x, anchor_y);
         let logical_width = estimate_width(&req.top_actions, &req.items, true);
-        let logical_height = estimate_height(&req.top_actions, &req.items);
+        let logical_height =
+            estimate_height(&req.top_actions, &req.items, max_menu_height(work, scale));
         self.last_logical_height = logical_height;
 
-        let (work, scale) = monitor_work_and_scale(anchor_x, anchor_y);
         let width_px = (logical_width * scale).ceil() as i32;
         let height_px = (logical_height * scale).ceil() as i32;
         let (x, y, flip) = place_rect(anchor_x, anchor_y, width_px, height_px, work, lock);
@@ -862,7 +868,12 @@ impl PopupCoordinator {
                 .map(str::to_owned);
 
             let new_w = (estimate_width(&top_actions, &items, true) * root.scale).ceil() as i32;
-            let new_h = (estimate_height(&top_actions, &items) * root.scale).ceil() as i32;
+            let new_h = (estimate_height(
+                &top_actions,
+                &items,
+                max_menu_height(root.work, root.scale),
+            ) * root.scale)
+                .ceil() as i32;
             let (rx, ry, _) = place_rect(anchor.0, anchor.1, new_w, new_h, root.work, Some(*flip));
             let new_rect = (rx, ry, new_w, new_h);
             if new_rect != root.rect {
@@ -913,8 +924,12 @@ impl PopupCoordinator {
                         let row_top_px = parent_rect.1 + (row_y * parent_scale).round() as i32;
                         let child_w =
                             (estimate_width(&[], &children, false) * parent_scale).ceil() as i32;
-                        let child_h =
-                            (estimate_height(&[], &children) * parent_scale).ceil() as i32;
+                        let child_h = (estimate_height(
+                            &[],
+                            &children,
+                            max_menu_height(parent_work, parent_scale),
+                        ) * parent_scale)
+                            .ceil() as i32;
                         let overlap_px = (SUBMENU_OVERLAP * parent_scale).round() as i32;
                         let pad_top_px = (MENU_PAD_Y * parent_scale).round() as i32;
                         let (cx_pos, cy_pos) = place_submenu_rect(
@@ -990,7 +1005,8 @@ impl PopupCoordinator {
             let scale = root.scale;
             let work = root.work;
             let w_px = (estimate_width(&[], &classic, true) * scale).ceil() as i32;
-            let h_px = (estimate_height(&[], &classic) * scale).ceil() as i32;
+            let h_px = (estimate_height(&[], &classic, max_menu_height(work, scale)) * scale)
+                .ceil() as i32;
             let (x, y, _) = place_rect(anchor.0, anchor.1, w_px, h_px, work, Some(*flip));
             let images = build_level_images(&classic);
 
@@ -1220,7 +1236,12 @@ impl PopupCoordinator {
             let row_top_px = parent_rect.1 + (visible_row_y * parent_scale).round() as i32;
 
             let child_w = (estimate_width(&[], &children, false) * parent_scale).ceil() as i32;
-            let child_h = (estimate_height(&[], &children) * parent_scale).ceil() as i32;
+            let child_h = (estimate_height(
+                &[],
+                &children,
+                max_menu_height(parent_work, parent_scale),
+            ) * parent_scale)
+                .ceil() as i32;
             let overlap_px = (SUBMENU_OVERLAP * parent_scale).round() as i32;
             let pad_top_px = (MENU_PAD_Y * parent_scale).round() as i32;
             let (x, y) = place_submenu_rect(
@@ -1702,6 +1723,7 @@ impl Render for MenuPanelView {
                 images: Vec<Option<Arc<Image>>>,
                 highlighted: Option<usize>,
                 open_child_row: Option<usize>,
+                needs_scroll: bool,
             },
         }
 
@@ -1711,6 +1733,8 @@ impl Render for MenuPanelView {
             SessionMode::Loading { .. } => PanelSnapshot::Hidden,
             SessionMode::Ready { levels, .. } => match levels.get(level) {
                 Some(panel) => PanelSnapshot::Ready {
+                    needs_scroll: content_height(&panel.top_actions, &panel.items)
+                        > max_menu_height(panel.work, panel.scale),
                     top_actions: panel.top_actions.clone(),
                     top_images: panel.top_images.clone(),
                     items: panel.items.clone(),
@@ -1722,12 +1746,7 @@ impl Render for MenuPanelView {
             },
         };
 
-        let needs_scroll = match &snapshot {
-            PanelSnapshot::Ready {
-                top_actions, items, ..
-            } => content_height(top_actions, items) > MAX_MENU_HEIGHT,
-            _ => false,
-        };
+        let needs_scroll = matches!(snapshot, PanelSnapshot::Ready { needs_scroll: true, .. });
 
         let body = match snapshot {
             PanelSnapshot::Hidden => div().size_full().into_any_element(),
@@ -1739,6 +1758,7 @@ impl Render for MenuPanelView {
                 images,
                 highlighted,
                 open_child_row,
+                ..
             } => {
                 let mut list = v_flex().w_full().py(px(MENU_PAD_Y)).gap(px(ROW_GAP));
 

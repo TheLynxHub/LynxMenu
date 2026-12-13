@@ -1503,7 +1503,7 @@ fn handle_ext_job(
                 None => Vec::new(),
             };
 
-            let classic_items = build_classic_entries(&target, &tagged);
+            let classic_items = build_classic_entries(&target, can_paste, &tagged);
             let hoisted = partition_ext_entries(&target, tagged);
             let hydrated = build_menu_with_hoisted(&target, can_paste, Some(&hoisted));
 
@@ -1529,22 +1529,120 @@ fn handle_ext_job(
     }
 }
 
-fn build_classic_entries(target: &ExplorerTarget, tagged: &[TaggedEntry]) -> Vec<MenuEntry> {
-    let mut out = Vec::with_capacity(tagged.len() + 6);
-    if target.selected.is_empty() {
-        let has_view = tagged.iter().any(|t| {
-            matches!(&t.entry, MenuEntry::Submenu { label, .. } if normalize_label(label) == "view")
-        });
-        if !has_view {
+fn build_classic_entries(
+    target: &ExplorerTarget,
+    can_paste: bool,
+    tagged: &[TaggedEntry],
+) -> Vec<MenuEntry> {
+    let mut out = Vec::with_capacity(tagged.len() + 10);
+    let is_bg = target.selected.is_empty();
+
+    let has_tagged = |verb_match: &str, label_match: &str| {
+        tagged.iter().any(|t| {
+            t.verb.as_deref() == Some(verb_match)
+                || match &t.entry {
+                    MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
+                        let norm = normalize_label(label);
+                        norm == label_match
+                            || (label_match == "undo" && norm.starts_with("undo "))
+                    }
+                    MenuEntry::Separator => false,
+                }
+        })
+    };
+
+    if is_bg {
+        if !has_tagged("view", "view") {
             out.push(build_view_submenu(target));
             out.push(build_sort_submenu(target));
             out.push(item(CMD_REFRESH, "Refresh", None, false, "refresh-cw"));
             out.push(MenuEntry::Separator);
         }
+        if !has_tagged("paste", "paste") {
+            out.push(item(
+                CMD_PASTE,
+                "Paste",
+                None,
+                !can_paste,
+                "clipboard-paste",
+            ));
+        }
+        if !has_tagged("undo", "undo") {
+            out.push(item(CMD_UNDO, "Undo", Some("Ctrl+Z"), false, "undo-2"));
+        }
     }
+
+    let mut need_next_bg = is_bg
+        && target.is_desktop
+        && target.view.has_slideshow
+        && !has_tagged("nextbackground", "next desktop background");
+
     for t in tagged {
+        if is_bg && target.is_desktop {
+            let verb = t.verb.as_deref().unwrap_or("");
+            let norm = match &t.entry {
+                MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
+                    normalize_label(label)
+                }
+                MenuEntry::Separator => String::new(),
+            };
+            // Desktop binds the filesystem Desktop folder; drop folder-only items Windows omits on Desktop.
+            if norm == "give access to" || verb == "properties" || norm == "properties" {
+                continue;
+            }
+            if need_next_bg && (verb == "new" || norm == "new") {
+                while matches!(out.last(), Some(MenuEntry::Separator)) {
+                    out.pop();
+                }
+                out.push(item(
+                    CMD_NEXT_WALLPAPER,
+                    "Next desktop background",
+                    None,
+                    false,
+                    "image-play",
+                ));
+                out.push(MenuEntry::Separator);
+                need_next_bg = false;
+            }
+        }
         out.push(t.entry.clone());
     }
+
+    if is_bg && target.is_desktop {
+        if need_next_bg {
+            out.push(item(
+                CMD_NEXT_WALLPAPER,
+                "Next desktop background",
+                None,
+                false,
+                "image-play",
+            ));
+        }
+        let need_display = !has_tagged("display", "display settings");
+        let need_personalize = !has_tagged("personalize", "personalize");
+        if need_display || need_personalize {
+            out.push(MenuEntry::Separator);
+            if need_display {
+                out.push(item(
+                    CMD_DISPLAY_SETTINGS,
+                    "Display settings",
+                    None,
+                    false,
+                    "monitor-cog",
+                ));
+            }
+            if need_personalize {
+                out.push(item(
+                    CMD_PERSONALIZE,
+                    "Personalize",
+                    None,
+                    false,
+                    "paintbrush",
+                ));
+            }
+        }
+    }
+
     tidy_entries(out)
 }
 
@@ -2684,5 +2782,69 @@ mod tests {
         assert!(!is_valid_menu_bitmap(11));
         assert!(is_valid_menu_bitmap(0x0505_18e7));
         assert!(is_valid_menu_bitmap(0xffff_ffff_8b05_12f2_u64 as isize));
+    }
+
+    #[test]
+    fn builds_classic_desktop_menu_matching_windows() {
+        let desktop = target_desktop();
+        let raw = vec![
+            TaggedEntry {
+                entry: item(CMD_SHELL_EXT_BASE + 1, "Open in Terminal", None, false, "terminal"),
+                verb: Some("windowsterminal".into()),
+            },
+            TaggedEntry {
+                entry: MenuEntry::Separator,
+                verb: None,
+            },
+            TaggedEntry {
+                entry: MenuEntry::Submenu {
+                    label: "Give access to".into(),
+                    disabled: false,
+                    icon: None,
+                    children: Vec::new(),
+                },
+                verb: None,
+            },
+            TaggedEntry {
+                entry: MenuEntry::Separator,
+                verb: None,
+            },
+            TaggedEntry {
+                entry: MenuEntry::Submenu {
+                    label: "New".into(),
+                    disabled: false,
+                    icon: None,
+                    children: Vec::new(),
+                },
+                verb: Some("new".into()),
+            },
+            TaggedEntry {
+                entry: MenuEntry::Separator,
+                verb: None,
+            },
+            TaggedEntry {
+                entry: item(CMD_SHELL_EXT_BASE + 2, "Properties", None, false, "wrench"),
+                verb: Some("properties".into()),
+            },
+        ];
+
+        let classic = build_classic_entries(&desktop, false, &raw);
+        assert!(classic.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_PASTE, disabled: true, .. })));
+        assert!(classic.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_UNDO, .. })));
+        assert!(classic.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_NEXT_WALLPAPER, .. })));
+        assert!(classic.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_DISPLAY_SETTINGS, .. })));
+        assert!(classic.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_PERSONALIZE, .. })));
+        assert!(!classic.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "Give access to")));
+        assert!(!classic.iter().any(|e| matches!(e, MenuEntry::Item { label, .. } if label == "Properties")));
+
+        let next_pos = classic
+            .iter()
+            .position(|e| matches!(e, MenuEntry::Item { id: CMD_NEXT_WALLPAPER, .. }))
+            .unwrap();
+        let new_pos = classic
+            .iter()
+            .position(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "New"))
+            .unwrap();
+        assert!(next_pos < new_pos);
     }
 }
