@@ -22,7 +22,7 @@ use gpui_kit::{
     WindowOptions, div, px, size,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use rustclick_protocol::{MenuEntry, MenuIcon, MenuRequest};
+use rustclick_protocol::{MenuEntry, MenuIcon, MenuRequest, TopAction};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::core::BOOL;
@@ -130,22 +130,14 @@ impl RustClickApp {
             while let Ok(update) = more_rx.recv().await {
                 let _ = this.update(cx, |app, cx| {
                     if let Some(handle) = app.popup_window.as_ref() {
-                        popup_menu::update_submenu_items(
+                        popup_menu::apply_shell_update(
                             handle,
                             update.seq,
-                            shell_menu::MORE_OPTIONS_LABEL,
-                            update.entries,
+                            update.top_actions,
+                            update.items,
+                            update.classic_items,
                             cx,
                         );
-                        if let Some(new_entries) = update.new_entries {
-                            popup_menu::update_submenu_items(
-                                handle,
-                                update.seq,
-                                shell_menu::NEW_MENU_LABEL,
-                                new_entries,
-                                cx,
-                            );
-                        }
                     }
                 });
             }
@@ -231,7 +223,9 @@ impl RustClickApp {
         cx.spawn(async move |_this, cx| {
             let resolved = cx
                 .background_executor()
-                .spawn(async move { backend.resolve_target(defview_hwnd, top_hwnd, is_desktop) })
+                .spawn(async move {
+                    backend.resolve_target(defview_hwnd, top_hwnd, source_hwnd, lparam, is_desktop)
+                })
                 .await;
 
             let Some((target, can_paste)) = resolved else {
@@ -241,8 +235,8 @@ impl RustClickApp {
                 return;
             };
 
-            let items = shell_menu::build_instant_entries(&target, can_paste);
-            let item_count = items.len();
+            let menu = shell_menu::build_instant_menu(&target, can_paste);
+            let item_count = menu.items.len() + menu.top_actions.len();
             let (ui_reply_tx, ui_reply_rx) = mpsc::sync_channel::<u32>(1);
 
             let mut started_ok = false;
@@ -251,18 +245,23 @@ impl RustClickApp {
                     return;
                 };
                 app.shell_backend
-                    .load_more_options(seq, target.clone(), extended);
+                    .load_shell_extensions(seq, target.clone(), can_paste, extended);
                 popup_menu::show_menu_popup(
                     &handle,
                     seq,
-                    MenuRequest { x, y, items },
+                    MenuRequest {
+                        x,
+                        y,
+                        top_actions: menu.top_actions,
+                        items: menu.items,
+                    },
                     ui_reply_tx,
                     cx,
                 );
                 started_ok = true;
                 app.intercepted_count += 1;
                 app.last_event = format!(
-                    "Instant Menu #{}: {} items shown in {} ms (More options async)",
+                    "Instant Menu #{}: {} items shown in {} ms (extensions async)",
                     app.intercepted_count,
                     item_count,
                     received_at.elapsed().as_millis()
@@ -483,6 +482,38 @@ impl RustClickApp {
         let sample = MenuRequest {
             x,
             y,
+            top_actions: vec![
+                TopAction {
+                    id: 103,
+                    label: "Cut".into(),
+                    disabled: false,
+                    icon: Some(MenuIcon::Named("scissors".into())),
+                },
+                TopAction {
+                    id: 104,
+                    label: "Copy".into(),
+                    disabled: false,
+                    icon: Some(MenuIcon::Named("copy".into())),
+                },
+                TopAction {
+                    id: 107,
+                    label: "Rename".into(),
+                    disabled: false,
+                    icon: Some(MenuIcon::Named("text-cursor-input".into())),
+                },
+                TopAction {
+                    id: 108,
+                    label: "Share".into(),
+                    disabled: false,
+                    icon: Some(MenuIcon::Named("share".into())),
+                },
+                TopAction {
+                    id: 109,
+                    label: "Delete".into(),
+                    disabled: false,
+                    icon: Some(MenuIcon::Named("trash".into())),
+                },
+            ],
             items: vec![
                 MenuEntry::Item {
                     id: 101,
@@ -492,6 +523,46 @@ impl RustClickApp {
                     checked: false,
                     icon: Some(MenuIcon::Named("external-link".into())),
                 },
+                MenuEntry::Submenu {
+                    label: "Open with".into(),
+                    disabled: false,
+                    icon: Some(MenuIcon::Named("app-window".into())),
+                    children: vec![
+                        MenuEntry::Item {
+                            id: 201,
+                            label: "Notepad".into(),
+                            shortcut: None,
+                            disabled: false,
+                            checked: false,
+                            icon: Some(MenuIcon::Named("file-text".into())),
+                        },
+                        MenuEntry::Item {
+                            id: 202,
+                            label: "Choose another app".into(),
+                            shortcut: None,
+                            disabled: false,
+                            checked: false,
+                            icon: Some(MenuIcon::Named("app-window".into())),
+                        },
+                    ],
+                },
+                MenuEntry::Item {
+                    id: 105,
+                    label: "Copy as path".into(),
+                    shortcut: Some("Ctrl+Shift+C".into()),
+                    disabled: false,
+                    checked: false,
+                    icon: Some(MenuIcon::Named("link".into())),
+                },
+                MenuEntry::Item {
+                    id: 106,
+                    label: "Properties".into(),
+                    shortcut: Some("Alt+Enter".into()),
+                    disabled: false,
+                    checked: false,
+                    icon: Some(MenuIcon::Named("wrench".into())),
+                },
+                MenuEntry::Separator,
                 MenuEntry::Item {
                     id: 102,
                     label: "Open in Terminal".into(),
@@ -500,63 +571,26 @@ impl RustClickApp {
                     checked: false,
                     icon: Some(MenuIcon::Named("square-terminal".into())),
                 },
-                MenuEntry::Separator,
-                MenuEntry::Item {
-                    id: 103,
-                    label: "Cut".into(),
-                    shortcut: Some("Ctrl+X".into()),
-                    disabled: false,
-                    checked: false,
-                    icon: Some(MenuIcon::Named("scissors".into())),
-                },
-                MenuEntry::Item {
-                    id: 104,
-                    label: "Copy".into(),
-                    shortcut: Some("Ctrl+C".into()),
-                    disabled: false,
-                    checked: false,
-                    icon: Some(MenuIcon::Named("copy".into())),
-                },
-                MenuEntry::Item {
-                    id: 105,
-                    label: "Paste".into(),
-                    shortcut: Some("Ctrl+V".into()),
-                    disabled: true,
-                    checked: false,
-                    icon: Some(MenuIcon::Named("clipboard-paste".into())),
-                },
-                MenuEntry::Separator,
                 MenuEntry::Submenu {
-                    label: "New".into(),
+                    label: "App extensions".into(),
                     disabled: false,
-                    icon: Some(MenuIcon::Named("plus".into())),
-                    children: vec![
-                        MenuEntry::Item {
-                            id: 201,
-                            label: "Folder".into(),
-                            shortcut: None,
-                            disabled: false,
-                            checked: false,
-                            icon: Some(MenuIcon::Named("folder-plus".into())),
-                        },
-                        MenuEntry::Item {
-                            id: 202,
-                            label: "Text Document".into(),
-                            shortcut: None,
-                            disabled: false,
-                            checked: false,
-                            icon: Some(MenuIcon::Named("file-text".into())),
-                        },
-                    ],
+                    icon: Some(MenuIcon::Named("blocks".into())),
+                    children: vec![MenuEntry::Item {
+                        id: 203,
+                        label: "Open with Zed".into(),
+                        shortcut: None,
+                        disabled: false,
+                        checked: false,
+                        icon: Some(MenuIcon::Named("file-text".into())),
+                    }],
                 },
-                MenuEntry::Separator,
                 MenuEntry::Item {
-                    id: 106,
-                    label: "Properties".into(),
-                    shortcut: Some("Alt+Enter".into()),
+                    id: 110,
+                    label: "Show more options".into(),
+                    shortcut: None,
                     disabled: false,
                     checked: false,
-                    icon: Some(MenuIcon::Named("sliders-horizontal".into())),
+                    icon: Some(MenuIcon::Named("square-arrow-out-up-right".into())),
                 },
             ],
         };

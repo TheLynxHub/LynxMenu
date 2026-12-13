@@ -417,7 +417,12 @@ pub unsafe extern "system" fn hooked_track_popup_menu_ex(
 
         let msg = PipeMessage::ShowMenu {
             seq,
-            request: MenuRequest { x, y, items },
+            request: MenuRequest {
+                x,
+                y,
+                top_actions: Vec::new(),
+                items,
+            },
         };
         let resp = request_gpui_menu(&msg);
         // Allow an immediate back-to-back right-click to fire PreShow right after this menu closes.

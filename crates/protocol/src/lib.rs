@@ -78,6 +78,16 @@ pub enum PipeMessage {
     ShowMenu { seq: u64, request: MenuRequest },
 }
 
+/// Compact icon + label action rendered in the Windows 11 top command bar.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TopAction {
+    pub id: u32,
+    pub label: String,
+    pub disabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<MenuIcon>,
+}
+
 /// Request sent from the hook DLL to the GPUI app when Explorer opens a context menu.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MenuRequest {
@@ -85,6 +95,9 @@ pub struct MenuRequest {
     pub x: i32,
     /// Cursor / anchor Y position in physical screen pixels.
     pub y: i32,
+    /// Optional Windows 11 top command bar actions (Cut, Copy, Paste, Rename, Share, Delete).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub top_actions: Vec<TopAction>,
     /// Extracted menu items from Explorer's `HMENU`.
     pub items: Vec<MenuEntry>,
 }
@@ -238,6 +251,12 @@ mod tests {
         let req = MenuRequest {
             x: 320,
             y: 480,
+            top_actions: vec![TopAction {
+                id: 3,
+                label: "Cut".into(),
+                disabled: false,
+                icon: Some(MenuIcon::Named("scissors".into())),
+            }],
             items: vec![MenuEntry::Item {
                 id: 42,
                 label: "Properties".into(),

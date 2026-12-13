@@ -1,18 +1,21 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 
 use rustclick_protocol::{
-    FALLBACK_CONTEXTMENU_MSG, MenuEntry, MenuIcon, clean_menu_label, tidy_entries,
+    FALLBACK_CONTEXTMENU_MSG, MenuEntry, MenuIcon, TopAction, clean_menu_label, tidy_entries,
 };
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, PROPERTYKEY, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, GetDIBits, GetObjectW,
-    HBITMAP, HGDIOBJ, ReleaseDC,
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
+    GetObjectW, HBITMAP, HGDIOBJ, ReleaseDC,
 };
+use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
 use windows::Win32::System::Com::{
-    CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
-    CoInitializeEx, CoTaskMemFree, CoUninitialize, IServiceProvider,
+    CLSCTX_ALL, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IServiceProvider,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
@@ -23,21 +26,25 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_NORMAL, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX,
-    CSIDL_DESKTOP, IContextMenu, IContextMenu2, IContextMenu3, IFolderView2, IPersistFolder2,
-    IShellBrowser, IShellFolder, IShellItem, IShellItemArray, IShellWindows, SEE_MASK_UNICODE,
-    SHBindToObject, SHCreateItemFromIDList, SHParseDisplayName, SID_STopLevelBrowser,
-    SIGDN_FILESYSPATH, SVGIO_SELECTION, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellExecuteW,
-    ShellWindows,
+    CSIDL_DESKTOP, DSD_FORWARD, DSS_SLIDESHOW, DesktopWallpaper, FOLDERVIEWMODE, FVM_CONTENT,
+    FVM_DETAILS, FVM_ICON, FVM_LIST, FVM_SMALLICON, FVM_TILE, FWF_AUTOARRANGE, FWF_NOICONS,
+    FWF_SNAPTOGRID, GCS_VERBA, GCS_VERBW, IContextMenu, IContextMenu2, IContextMenu3,
+    IDesktopWallpaper, IFolderView2, IPersistFolder2, IShellBrowser, IShellFolder, IShellItem,
+    IShellItemArray, IShellWindows, SEE_MASK_UNICODE, SHBindToObject, SHCreateItemFromIDList,
+    SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGetFileInfoW, SHParseDisplayName,
+    SID_STopLevelBrowser, SIGDN_FILESYSPATH, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN,
+    SVGIO_SELECTION, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellExecuteW, ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
-    GetMenuItemCount, GetMenuItemInfoW, HMENU, MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED,
-    MFS_GRAYED, MFT_SEPARATOR, MIIM_BITMAP, MIIM_CHECKMARKS, MIIM_FTYPE, MIIM_ID, MIIM_STATE,
-    MIIM_STRING, MIIM_SUBMENU, MSG, PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassW,
-    RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow, TranslateMessage, WINDOW_EX_STYLE,
-    WM_COMMAND, WM_INITMENUPOPUP, WNDCLASSW, WS_POPUP,
+    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow,
+    DispatchMessageW, GetIconInfo, GetMenuItemCount, GetMenuItemInfoW, HICON, HMENU, ICONINFO,
+    MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_SEPARATOR, MIIM_BITMAP,
+    MIIM_CHECKMARKS, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, MSG, PM_REMOVE,
+    PeekMessageW, PostMessageW, RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL,
+    SetForegroundWindow, TranslateMessage, WINDOW_EX_STYLE, WM_COMMAND, WM_INITMENUPOPUP,
+    WNDCLASSW, WS_POPUP,
 };
-use windows::core::{Interface as _, PCSTR, PCWSTR, PWSTR, w};
+use windows::core::{GUID, Interface as _, PCSTR, PCWSTR, PSTR, PWSTR, w};
 
 /// Core instant action command IDs (below `CMD_SHELL_EXT_BASE`).
 pub const CMD_OPEN: u32 = 1;
@@ -53,15 +60,44 @@ pub const CMD_REFRESH: u32 = 10;
 pub const CMD_PROPERTIES: u32 = 11;
 pub const CMD_DISPLAY_SETTINGS: u32 = 14;
 pub const CMD_PERSONALIZE: u32 = 15;
+pub const CMD_NEXT_WALLPAPER: u32 = 16;
+pub const CMD_OPEN_NEW_WINDOW: u32 = 17;
+pub const CMD_OPEN_NEW_TAB: u32 = 18;
+pub const CMD_SHARE: u32 = 19;
+pub const CMD_SHOW_MORE_OPTIONS: u32 = 20;
+
+// Native Explorer View & Sort commands (executed via IFolderView2 on the warm STA thread).
+pub const CMD_VIEW_EXTRA_LARGE: u32 = 30;
+pub const CMD_VIEW_LARGE: u32 = 31;
+pub const CMD_VIEW_MEDIUM: u32 = 32;
+pub const CMD_VIEW_SMALL: u32 = 33;
+pub const CMD_VIEW_LIST: u32 = 34;
+pub const CMD_VIEW_DETAILS: u32 = 35;
+pub const CMD_VIEW_TILES: u32 = 36;
+pub const CMD_VIEW_CONTENT: u32 = 37;
+pub const CMD_VIEW_AUTO_ARRANGE: u32 = 38;
+pub const CMD_VIEW_ALIGN_GRID: u32 = 39;
+pub const CMD_VIEW_SHOW_DESKTOP_ICONS: u32 = 40;
+
+pub const CMD_SORT_NAME: u32 = 41;
+pub const CMD_SORT_SIZE: u32 = 42;
+pub const CMD_SORT_TYPE: u32 = 43;
+pub const CMD_SORT_DATE: u32 = 44;
+pub const CMD_SORT_ASC: u32 = 45;
+pub const CMD_SORT_DESC: u32 = 46;
+
+// Placeholder command IDs replaced by live `CMD_SHELL_EXT_BASE + id` once IContextMenu loads.
+pub const CMD_PIN_QUICK_ACCESS: u32 = 50;
+pub const CMD_PIN_START: u32 = 51;
 
 /// Any selected command ID `>= CMD_SHELL_EXT_BASE` maps to a live Windows `IContextMenu` item
 /// (`win32_id = id - CMD_SHELL_EXT_BASE`) held by the background STA thread.
 pub const CMD_SHELL_EXT_BASE: u32 = 0x10000;
 
-/// Label of the asynchronously populated native Windows `"New"` submenu.
+/// Submenu labels used across instant construction and async hydration.
 pub const NEW_MENU_LABEL: &str = "New";
-/// Label of the asynchronously populated Windows shell extensions submenu.
-pub const MORE_OPTIONS_LABEL: &str = "More options";
+pub const APP_EXTENSIONS_LABEL: &str = "App extensions";
+pub const SHOW_MORE_OPTIONS_LABEL: &str = "Show more options";
 
 // Standard Windows ShellView (`SHELLDLL_DefView`) WM_COMMAND IDs (shlobj/shell32).
 const FCIDM_SHVIEW_DELETE: usize = 0x7011;
@@ -73,11 +109,40 @@ const FCIDM_SHVIEW_PASTE: usize = 0x701A;
 const FCIDM_SHVIEW_UNDO: usize = 0x701B;
 const FCIDM_SHVIEW_REFRESH: usize = 0x7103;
 
+// Standard Windows Shell property keys (FMTID_Storage = {B725F130-47EF-101A-A5F1-02608C9EEBAC}).
+const FMTID_STORAGE: GUID = GUID::from_u128(0xb725f130_47ef_101a_a5f1_02608c9eebac);
+const PKEY_ITEM_TYPE_TEXT: PROPERTYKEY = PROPERTYKEY {
+    fmtid: FMTID_STORAGE,
+    pid: 4,
+};
+const PKEY_ITEM_NAME_DISPLAY: PROPERTYKEY = PROPERTYKEY {
+    fmtid: FMTID_STORAGE,
+    pid: 10,
+};
+const PKEY_SIZE: PROPERTYKEY = PROPERTYKEY {
+    fmtid: FMTID_STORAGE,
+    pid: 12,
+};
+const PKEY_DATE_MODIFIED: PROPERTYKEY = PROPERTYKEY {
+    fmtid: FMTID_STORAGE,
+    pid: 14,
+};
+
 const CF_UNICODETEXT_FMT: u32 = 13;
 const MAX_EXT_DEPTH: usize = 3;
-const MAX_EXT_ITEMS: usize = 200;
+const MAX_EXT_ITEMS: usize = 250;
 
 static FALLBACK_MSG_ID: AtomicU32 = AtomicU32::new(0);
+static TERMINAL_ICON_CACHE: OnceLock<Option<MenuIcon>> = OnceLock::new();
+
+#[derive(Clone, Debug, Default)]
+pub struct ViewSnapshot {
+    pub view_mode: Option<(i32, i32)>,
+    pub folder_flags: u32,
+    pub sort_col: Option<(PROPERTYKEY, i32)>,
+    pub has_slideshow: bool,
+    pub open_icon: Option<MenuIcon>,
+}
 
 #[derive(Clone, Debug)]
 pub struct ExplorerTarget {
@@ -86,25 +151,45 @@ pub struct ExplorerTarget {
     pub is_desktop: bool,
     pub defview_hwnd: isize,
     pub top_hwnd: isize,
+    pub source_hwnd: isize,
+    pub lparam: isize,
+    pub view: ViewSnapshot,
 }
 
-pub struct MoreOptionsUpdate {
+#[derive(Clone, Debug)]
+pub struct InstantMenuData {
+    pub top_actions: Vec<TopAction>,
+    pub items: Vec<MenuEntry>,
+}
+
+/// Complete hydrated menu update delivered once Windows `IContextMenu` finishes loading.
+pub struct ShellMenuUpdate {
     pub seq: u64,
-    pub entries: Vec<MenuEntry>,
-    pub new_entries: Option<Vec<MenuEntry>>,
+    pub top_actions: Vec<TopAction>,
+    pub items: Vec<MenuEntry>,
+    pub classic_items: Vec<MenuEntry>,
 }
 
-struct ResolveJob {
-    defview_hwnd: isize,
-    top_hwnd: isize,
-    is_desktop: bool,
-    reply: mpsc::SyncSender<Option<(ExplorerTarget, bool)>>,
+enum ResolveJob {
+    Resolve {
+        defview_hwnd: isize,
+        top_hwnd: isize,
+        source_hwnd: isize,
+        lparam: isize,
+        is_desktop: bool,
+        reply: mpsc::SyncSender<Option<(ExplorerTarget, bool)>>,
+    },
+    ApplyView {
+        target: ExplorerTarget,
+        cmd: u32,
+    },
 }
 
 enum ExtJob {
     Load {
         seq: u64,
         target: ExplorerTarget,
+        can_paste: bool,
         extended: bool,
     },
     Invoke {
@@ -117,19 +202,21 @@ enum ExtJob {
 }
 
 /// Persistent two-thread COM STA backend:
-/// - `resolve_tx`: resolves Explorer's current folder & selection in ~1-3 ms (never blocked by extensions).
-/// - `ext_tx`: loads Windows `IContextMenu` (`7-Zip`, `PowerRename`, `Open with`, `Send to`, etc.)
-///   asynchronously and invokes chosen extension commands.
+/// - `resolve_tx`: resolves Explorer's current folder, selection, view/sort state, and file icon
+///   in ~1-3 ms (never blocked by shell extensions), and executes View/Sort commands.
+/// - `ext_tx`: loads Windows `IContextMenu` asynchronously, hoists native Windows 11 items
+///   (`New`, `Open with`, `Send to`, `Compress to`, `Pin to Quick access`, `Pin to Start`,
+///   `Share`, `Add to Favorites`, etc.), deduplicates `App extensions`, and invokes commands.
 pub struct ShellBackend {
     resolve_tx: mpsc::Sender<ResolveJob>,
     ext_tx: mpsc::Sender<ExtJob>,
 }
 
 impl ShellBackend {
-    pub fn start() -> (Self, async_channel::Receiver<MoreOptionsUpdate>) {
+    pub fn start() -> (Self, async_channel::Receiver<ShellMenuUpdate>) {
         let (resolve_tx, resolve_rx) = mpsc::channel::<ResolveJob>();
         let (ext_tx, ext_rx) = mpsc::channel::<ExtJob>();
-        let (more_tx, more_rx) = async_channel::unbounded::<MoreOptionsUpdate>();
+        let (update_tx, update_rx) = async_channel::unbounded::<ShellMenuUpdate>();
 
         std::thread::Builder::new()
             .name("rustclick-shell-resolve".into())
@@ -138,10 +225,10 @@ impl ShellBackend {
 
         std::thread::Builder::new()
             .name("rustclick-shell-ext".into())
-            .spawn(move || ext_sta_loop(ext_rx, more_tx))
+            .spawn(move || ext_sta_loop(ext_rx, update_tx))
             .expect("spawn shell ext STA thread");
 
-        (Self { resolve_tx, ext_tx }, more_rx)
+        (Self { resolve_tx, ext_tx }, update_rx)
     }
 
     /// Resolves `(ExplorerTarget, can_paste)` for `defview_hwnd` on the warm COM STA thread.
@@ -150,13 +237,17 @@ impl ShellBackend {
         &self,
         defview_hwnd: isize,
         top_hwnd: isize,
+        source_hwnd: isize,
+        lparam: isize,
         is_desktop: bool,
     ) -> Option<(ExplorerTarget, bool)> {
         let (reply, rx) = mpsc::sync_channel(1);
         self.resolve_tx
-            .send(ResolveJob {
+            .send(ResolveJob::Resolve {
                 defview_hwnd,
                 top_hwnd,
+                source_hwnd,
+                lparam,
                 is_desktop,
                 reply,
             })
@@ -164,16 +255,24 @@ impl ShellBackend {
         rx.recv().ok().flatten()
     }
 
-    /// Starts loading Windows `IContextMenu` extensions asynchronously for `"More options ›"`.
-    pub fn load_more_options(&self, seq: u64, target: ExplorerTarget, extended: bool) {
+    /// Starts loading Windows `IContextMenu` extensions asynchronously for hoisting,
+    /// `App extensions ›`, and instant `Show more options`.
+    pub fn load_shell_extensions(
+        &self,
+        seq: u64,
+        target: ExplorerTarget,
+        can_paste: bool,
+        extended: bool,
+    ) {
         let _ = self.ext_tx.send(ExtJob::Load {
             seq,
             target,
+            can_paste,
             extended,
         });
     }
 
-    /// Invokes a Windows `IContextMenu` extension item from `"More options ›"`.
+    /// Invokes a Windows `IContextMenu` extension item.
     pub fn invoke_extension(&self, seq: u64, win32_id: u32) {
         let _ = self.ext_tx.send(ExtJob::Invoke { seq, win32_id });
     }
@@ -182,10 +281,14 @@ impl ShellBackend {
     pub fn release_extensions(&self, seq: u64) {
         let _ = self.ext_tx.send(ExtJob::Release { seq });
     }
+
+    fn apply_view_cmd(&self, target: ExplorerTarget, cmd: u32) {
+        let _ = self.resolve_tx.send(ResolveJob::ApplyView { target, cmd });
+    }
 }
 
 /// Replays `WM_CONTEXTMENU` back into `SHELLDLL_DefView` when the target is a virtual shell object
-/// so Explorer's classic pipeline + our `TrackPopupMenuEx` fallback handle it natively.
+/// (or if `Show more options` is clicked before `IContextMenu` finishes loading).
 pub fn post_fallback_context_menu(defview_hwnd: isize, source_hwnd: isize, lparam: isize) {
     if defview_hwnd == 0 {
         return;
@@ -228,127 +331,15 @@ fn loading_placeholder() -> MenuEntry {
     }
 }
 
-/// Builds the instant core menu in < 0.05 ms with real clickable items and async `"New ›"` /
-/// `"More options ›"` submenus that fill in from Windows `IContextMenu` in the background.
-pub fn build_instant_entries(target: &ExplorerTarget, can_paste: bool) -> Vec<MenuEntry> {
-    let more_options = MenuEntry::Submenu {
-        label: MORE_OPTIONS_LABEL.into(),
+fn checked_item(id: u32, label: &str, checked: bool) -> MenuEntry {
+    MenuEntry::Item {
+        id,
+        label: label.into(),
+        shortcut: None,
         disabled: false,
-        icon: Some(MenuIcon::Named("ellipsis".into())),
-        children: vec![loading_placeholder()],
-    };
-
-    if target.selected.is_empty() {
-        let new_sub = MenuEntry::Submenu {
-            label: NEW_MENU_LABEL.into(),
-            disabled: false,
-            icon: Some(MenuIcon::Named("plus".into())),
-            children: vec![loading_placeholder()],
-        };
-
-        let mut entries = vec![
-            new_sub,
-            item(
-                CMD_PASTE,
-                "Paste",
-                Some("Ctrl+V"),
-                !can_paste,
-                "clipboard-paste",
-            ),
-            item(CMD_UNDO, "Undo", Some("Ctrl+Z"), false, "undo-2"),
-            MenuEntry::Separator,
-            item(CMD_REFRESH, "Refresh", Some("F5"), false, "refresh-cw"),
-            item(
-                CMD_OPEN_TERMINAL,
-                "Open in Terminal",
-                None,
-                false,
-                "square-terminal",
-            ),
-        ];
-
-        if target.is_desktop {
-            entries.extend([
-                MenuEntry::Separator,
-                item(
-                    CMD_DISPLAY_SETTINGS,
-                    "Display settings",
-                    None,
-                    false,
-                    "monitor",
-                ),
-                item(CMD_PERSONALIZE, "Personalize", None, false, "palette"),
-            ]);
-        } else {
-            entries.extend([
-                item(CMD_COPY_PATH, "Copy folder path", None, false, "link"),
-                MenuEntry::Separator,
-                item(
-                    CMD_PROPERTIES,
-                    "Properties",
-                    Some("Alt+Enter"),
-                    false,
-                    "sliders-horizontal",
-                ),
-            ]);
-        }
-
-        entries.push(MenuEntry::Separator);
-        entries.push(more_options);
-        return entries;
+        checked,
+        icon: None,
     }
-
-    let single = target.selected.len() == 1;
-    let single_dir = single && target.selected[0].is_dir();
-    let open_icon = if single_dir {
-        "folder-open"
-    } else {
-        "external-link"
-    };
-
-    let mut entries = vec![item(CMD_OPEN, "Open", Some("Enter"), false, open_icon)];
-    if single_dir {
-        entries.push(item(
-            CMD_OPEN_TERMINAL,
-            "Open in Terminal",
-            None,
-            false,
-            "square-terminal",
-        ));
-    }
-
-    entries.extend([
-        MenuEntry::Separator,
-        item(CMD_CUT, "Cut", Some("Ctrl+X"), false, "scissors"),
-        item(CMD_COPY, "Copy", Some("Ctrl+C"), false, "copy"),
-        item(
-            CMD_COPY_PATH,
-            "Copy as path",
-            Some("Ctrl+Shift+C"),
-            false,
-            "link",
-        ),
-        MenuEntry::Separator,
-    ]);
-
-    if single {
-        entries.push(item(CMD_RENAME, "Rename", Some("F2"), false, "pencil"));
-    }
-    entries.extend([
-        item(CMD_DELETE, "Delete", Some("Del"), false, "trash"),
-        MenuEntry::Separator,
-        item(
-            CMD_PROPERTIES,
-            "Properties",
-            Some("Alt+Enter"),
-            false,
-            "sliders-horizontal",
-        ),
-        MenuEntry::Separator,
-        more_options,
-    ]);
-
-    entries
 }
 
 fn item(
@@ -368,11 +359,518 @@ fn item(
     }
 }
 
+fn item_with_icon(
+    id: u32,
+    label: &str,
+    shortcut: Option<&str>,
+    disabled: bool,
+    icon: Option<MenuIcon>,
+) -> MenuEntry {
+    MenuEntry::Item {
+        id,
+        label: label.into(),
+        shortcut: shortcut.map(str::to_owned),
+        disabled,
+        checked: false,
+        icon,
+    }
+}
+
+fn top_action(id: u32, label: &str, disabled: bool, icon_name: &str) -> TopAction {
+    TopAction {
+        id,
+        label: label.into(),
+        disabled,
+        icon: Some(MenuIcon::Named(icon_name.into())),
+    }
+}
+
+fn terminal_icon(override_ico: Option<MenuIcon>) -> Option<MenuIcon> {
+    if override_ico.is_some() {
+        return override_ico;
+    }
+    let cached = TERMINAL_ICON_CACHE.get_or_init(|| {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let wt = PathBuf::from(local)
+                .join("Microsoft")
+                .join("WindowsApps")
+                .join("wt.exe");
+            if wt.exists()
+                && let Some(icon) = extract_path_icon(&wt)
+            {
+                return Some(icon);
+            }
+        }
+        None
+    });
+    cached
+        .clone()
+        .or_else(|| Some(MenuIcon::Named("square-terminal".into())))
+}
+
+fn build_view_submenu(target: &ExplorerTarget) -> MenuEntry {
+    let (mode, icon_sz) = target.view.view_mode.unwrap_or((FVM_ICON.0, 48));
+    let flags = target.view.folder_flags;
+
+    let children = if target.is_desktop {
+        let is_large = mode == FVM_ICON.0 && icon_sz >= 72;
+        let is_small = mode == FVM_SMALLICON.0 || (mode == FVM_ICON.0 && icon_sz <= 36);
+        let is_medium = !is_large && !is_small;
+        vec![
+            checked_item(CMD_VIEW_LARGE, "Large icons", is_large),
+            checked_item(CMD_VIEW_MEDIUM, "Medium icons", is_medium),
+            checked_item(CMD_VIEW_SMALL, "Small icons", is_small),
+            MenuEntry::Separator,
+            checked_item(
+                CMD_VIEW_AUTO_ARRANGE,
+                "Auto arrange icons",
+                (flags & FWF_AUTOARRANGE.0 as u32) != 0,
+            ),
+            checked_item(
+                CMD_VIEW_ALIGN_GRID,
+                "Align icons to grid",
+                (flags & FWF_SNAPTOGRID.0 as u32) != 0,
+            ),
+            MenuEntry::Separator,
+            checked_item(
+                CMD_VIEW_SHOW_DESKTOP_ICONS,
+                "Show desktop icons",
+                (flags & FWF_NOICONS.0 as u32) == 0,
+            ),
+        ]
+    } else {
+        vec![
+            checked_item(
+                CMD_VIEW_EXTRA_LARGE,
+                "Extra large icons",
+                mode == FVM_ICON.0 && icon_sz >= 160,
+            ),
+            checked_item(
+                CMD_VIEW_LARGE,
+                "Large icons",
+                mode == FVM_ICON.0 && (72..160).contains(&icon_sz),
+            ),
+            checked_item(
+                CMD_VIEW_MEDIUM,
+                "Medium icons",
+                mode == FVM_ICON.0 && icon_sz < 72,
+            ),
+            checked_item(CMD_VIEW_SMALL, "Small icons", mode == FVM_SMALLICON.0),
+            checked_item(CMD_VIEW_LIST, "List", mode == FVM_LIST.0),
+            checked_item(CMD_VIEW_DETAILS, "Details", mode == FVM_DETAILS.0),
+            checked_item(CMD_VIEW_TILES, "Tiles", mode == FVM_TILE.0),
+            checked_item(CMD_VIEW_CONTENT, "Content", mode == FVM_CONTENT.0),
+        ]
+    };
+
+    MenuEntry::Submenu {
+        label: "View".into(),
+        disabled: false,
+        icon: Some(MenuIcon::Named("layout-grid".into())),
+        children,
+    }
+}
+
+fn build_sort_submenu(target: &ExplorerTarget) -> MenuEntry {
+    let (active_key, active_dir) = target
+        .view
+        .sort_col
+        .unwrap_or((PKEY_ITEM_NAME_DISPLAY, SORT_ASCENDING.0));
+
+    let mut children = if target.is_desktop {
+        vec![
+            checked_item(CMD_SORT_NAME, "Name", active_key == PKEY_ITEM_NAME_DISPLAY),
+            checked_item(CMD_SORT_SIZE, "Size", active_key == PKEY_SIZE),
+            checked_item(CMD_SORT_TYPE, "Item type", active_key == PKEY_ITEM_TYPE_TEXT),
+            checked_item(
+                CMD_SORT_DATE,
+                "Date modified",
+                active_key == PKEY_DATE_MODIFIED,
+            ),
+        ]
+    } else {
+        vec![
+            checked_item(CMD_SORT_NAME, "Name", active_key == PKEY_ITEM_NAME_DISPLAY),
+            checked_item(
+                CMD_SORT_DATE,
+                "Date modified",
+                active_key == PKEY_DATE_MODIFIED,
+            ),
+            checked_item(CMD_SORT_TYPE, "Type", active_key == PKEY_ITEM_TYPE_TEXT),
+            checked_item(CMD_SORT_SIZE, "Size", active_key == PKEY_SIZE),
+            MenuEntry::Separator,
+            checked_item(CMD_SORT_ASC, "Ascending", active_dir >= 0),
+            checked_item(CMD_SORT_DESC, "Descending", active_dir < 0),
+        ]
+    };
+
+    if target.is_desktop && target.view.sort_col.is_none() {
+        // On Desktop, icon positions can be manual (unsorted); avoid forcing a false checkmark.
+        for entry in &mut children {
+            if let MenuEntry::Item { checked, .. } = entry {
+                *checked = false;
+            }
+        }
+    }
+
+    MenuEntry::Submenu {
+        label: "Sort by".into(),
+        disabled: false,
+        icon: Some(MenuIcon::Named("arrow-up-down".into())),
+        children,
+    }
+}
+
+#[derive(Default)]
+struct HoistedSlots {
+    new_children: Option<Vec<MenuEntry>>,
+    undo_item: Option<(u32, String)>,
+    next_wallpaper_id: Option<u32>,
+    open_with: Option<MenuEntry>,
+    send_to: Option<MenuEntry>,
+    compress_to: Option<MenuEntry>,
+    open_new_tab: Option<MenuEntry>,
+    open_new_window: Option<MenuEntry>,
+    pin_quick_access: Option<MenuEntry>,
+    pin_start: Option<MenuEntry>,
+    favorites: Option<MenuEntry>,
+    share_id: Option<u32>,
+    terminal_icon: Option<MenuIcon>,
+    primary_app_verbs: Vec<MenuEntry>,
+    app_extensions: Vec<MenuEntry>,
+}
+
+/// Builds the instant Windows 11-matched menu in < 0.1 ms before `IContextMenu` finishes.
+pub fn build_instant_menu(target: &ExplorerTarget, can_paste: bool) -> InstantMenuData {
+    build_menu_with_hoisted(target, can_paste, None)
+}
+
+fn build_menu_with_hoisted(
+    target: &ExplorerTarget,
+    can_paste: bool,
+    hoisted: Option<&HoistedSlots>,
+) -> InstantMenuData {
+    let app_ext_children = match hoisted {
+        None => vec![loading_placeholder()],
+        Some(h) => h.app_extensions.clone(),
+    };
+    let show_app_extensions = hoisted.is_none() || !app_ext_children.is_empty();
+    let app_extensions = MenuEntry::Submenu {
+        label: APP_EXTENSIONS_LABEL.into(),
+        disabled: false,
+        icon: Some(MenuIcon::Named("blocks".into())),
+        children: app_ext_children,
+    };
+    let show_more_options = item(
+        CMD_SHOW_MORE_OPTIONS,
+        SHOW_MORE_OPTIONS_LABEL,
+        None,
+        false,
+        "square-arrow-out-up-right",
+    );
+
+    if target.selected.is_empty() {
+        let mut top_actions = Vec::new();
+        if can_paste {
+            top_actions.push(top_action(CMD_PASTE, "Paste", false, "clipboard-paste"));
+        }
+
+        let new_children = match hoisted.and_then(|h| h.new_children.as_ref()) {
+            Some(children) if !children.is_empty() => children.clone(),
+            Some(_) => vec![MenuEntry::Item {
+                id: 0,
+                label: "No templates available".into(),
+                shortcut: None,
+                disabled: true,
+                checked: false,
+                icon: None,
+            }],
+            None => vec![loading_placeholder()],
+        };
+
+        let (undo_id, undo_label) = hoisted
+            .and_then(|h| h.undo_item.as_ref())
+            .map(|(id, lbl)| (*id, lbl.as_str()))
+            .unwrap_or((CMD_UNDO, "Undo"));
+
+        let mut entries = vec![
+            build_view_submenu(target),
+            build_sort_submenu(target),
+            item(CMD_REFRESH, "Refresh", None, false, "refresh-cw"),
+            MenuEntry::Separator,
+        ];
+
+        if target.is_desktop
+            && (target.view.has_slideshow || hoisted.and_then(|h| h.next_wallpaper_id).is_some())
+        {
+            let next_id = hoisted
+                .and_then(|h| h.next_wallpaper_id)
+                .unwrap_or(CMD_NEXT_WALLPAPER);
+            entries.push(item(
+                next_id,
+                "Next desktop background",
+                None,
+                false,
+                "image-play",
+            ));
+        }
+
+        entries.extend([
+            item(undo_id, undo_label, Some("Ctrl+Z"), false, "undo-2"),
+            MenuEntry::Submenu {
+                label: NEW_MENU_LABEL.into(),
+                disabled: false,
+                icon: Some(MenuIcon::Named("circle-plus".into())),
+                children: new_children,
+            },
+            MenuEntry::Separator,
+        ]);
+
+        if target.is_desktop {
+            entries.extend([
+                item(
+                    CMD_DISPLAY_SETTINGS,
+                    "Display settings",
+                    None,
+                    false,
+                    "monitor-cog",
+                ),
+                item(CMD_PERSONALIZE, "Personalize", None, false, "paintbrush"),
+            ]);
+        } else {
+            entries.push(item(
+                CMD_PROPERTIES,
+                "Properties",
+                Some("Alt+Enter"),
+                false,
+                "wrench",
+            ));
+        }
+
+        entries.push(MenuEntry::Separator);
+        entries.push(item_with_icon(
+            CMD_OPEN_TERMINAL,
+            "Open in Terminal",
+            None,
+            false,
+            terminal_icon(hoisted.and_then(|h| h.terminal_icon.clone())),
+        ));
+        if show_app_extensions {
+            entries.push(app_extensions);
+        }
+        entries.push(show_more_options);
+
+        return InstantMenuData {
+            top_actions,
+            items: tidy_entries(entries),
+        };
+    }
+
+    let single = target.selected.len() == 1;
+    let single_dir = single && target.selected[0].is_dir();
+
+    // Windows 11 top command bar: Cut | Copy | Rename (single) | Share (files) | Delete.
+    let mut top_actions = vec![
+        top_action(CMD_CUT, "Cut", false, "scissors"),
+        top_action(CMD_COPY, "Copy", false, "copy"),
+    ];
+    if single {
+        top_actions.push(top_action(CMD_RENAME, "Rename", false, "text-cursor-input"));
+    }
+    if !single_dir {
+        match hoisted {
+            None => top_actions.push(top_action(CMD_SHARE, "Share", false, "share")),
+            Some(h) => {
+                if let Some(share_id) = h.share_id {
+                    top_actions.push(top_action(share_id, "Share", false, "share"));
+                }
+            }
+        }
+    }
+    top_actions.push(top_action(CMD_DELETE, "Delete", false, "trash"));
+
+    let open_icon = target.view.open_icon.clone().or_else(|| {
+        Some(MenuIcon::Named(
+            if single_dir {
+                "folder-open"
+            } else {
+                "external-link"
+            }
+            .into(),
+        ))
+    });
+
+    let mut entries = vec![item_with_icon(
+        CMD_OPEN,
+        "Open",
+        Some("Enter"),
+        false,
+        open_icon,
+    )];
+
+    if single_dir {
+        match hoisted {
+            None => {
+                entries.push(item(
+                    CMD_OPEN_NEW_TAB,
+                    "Open in new tab",
+                    None,
+                    false,
+                    "square-arrow-out-up-right",
+                ));
+                entries.push(item(
+                    CMD_OPEN_NEW_WINDOW,
+                    "Open in new window",
+                    None,
+                    false,
+                    "external-link",
+                ));
+            }
+            Some(h) => {
+                if let Some(tab) = &h.open_new_tab {
+                    entries.push(tab.clone());
+                } else {
+                    entries.push(item(
+                        CMD_OPEN_NEW_TAB,
+                        "Open in new tab",
+                        None,
+                        false,
+                        "square-arrow-out-up-right",
+                    ));
+                }
+                if let Some(win) = &h.open_new_window {
+                    entries.push(win.clone());
+                } else {
+                    entries.push(item(
+                        CMD_OPEN_NEW_WINDOW,
+                        "Open in new window",
+                        None,
+                        false,
+                        "external-link",
+                    ));
+                }
+            }
+        }
+    } else if single {
+        match hoisted {
+            None => entries.push(MenuEntry::Submenu {
+                label: "Open with".into(),
+                disabled: false,
+                icon: Some(MenuIcon::Named("app-window".into())),
+                children: vec![loading_placeholder()],
+            }),
+            Some(h) => {
+                if let Some(ow) = &h.open_with {
+                    entries.push(ow.clone());
+                }
+            }
+        }
+    }
+
+    match hoisted {
+        None => entries.push(MenuEntry::Submenu {
+            label: "Send to".into(),
+            disabled: false,
+            icon: Some(MenuIcon::Named("forward".into())),
+            children: vec![loading_placeholder()],
+        }),
+        Some(h) => {
+            if let Some(st) = &h.send_to {
+                entries.push(st.clone());
+            }
+        }
+    }
+
+    entries.push(item(
+        CMD_COPY_PATH,
+        "Copy as path",
+        Some("Ctrl+Shift+C"),
+        false,
+        "link",
+    ));
+
+    match hoisted {
+        None => entries.push(MenuEntry::Submenu {
+            label: "Compress to".into(),
+            disabled: false,
+            icon: Some(MenuIcon::Named("folder-archive".into())),
+            children: vec![loading_placeholder()],
+        }),
+        Some(h) => {
+            if let Some(comp) = &h.compress_to {
+                entries.push(comp.clone());
+            }
+        }
+    }
+
+    if single_dir {
+        match hoisted {
+            None => {
+                entries.push(item(
+                    CMD_PIN_QUICK_ACCESS,
+                    "Pin to Quick access",
+                    None,
+                    false,
+                    "pin",
+                ));
+                entries.push(item(CMD_PIN_START, "Pin to Start", None, false, "pin"));
+            }
+            Some(h) => {
+                if let Some(qa) = &h.pin_quick_access {
+                    entries.push(qa.clone());
+                }
+                if let Some(start) = &h.pin_start {
+                    entries.push(start.clone());
+                }
+            }
+        }
+    } else if let Some(fav) = hoisted.and_then(|h| h.favorites.as_ref()) {
+        entries.push(fav.clone());
+    }
+
+    entries.push(item(
+        CMD_PROPERTIES,
+        "Properties",
+        Some("Alt+Enter"),
+        false,
+        "wrench",
+    ));
+    entries.push(MenuEntry::Separator);
+
+    if single_dir {
+        entries.push(item_with_icon(
+            CMD_OPEN_TERMINAL,
+            "Open in Terminal",
+            None,
+            false,
+            terminal_icon(hoisted.and_then(|h| h.terminal_icon.clone())),
+        ));
+    } else if let Some(h) = hoisted {
+        entries.extend(h.primary_app_verbs.iter().cloned());
+    }
+
+    if show_app_extensions {
+        entries.push(app_extensions);
+    }
+    entries.push(show_more_options);
+
+    InstantMenuData {
+        top_actions,
+        items: tidy_entries(entries),
+    }
+}
+
 /// Executes a chosen instant menu item (`CMD_*` natively, or delegates `>= CMD_SHELL_EXT_BASE`
 /// to the live `IContextMenu` session).
 pub fn execute_action(id: u32, seq: u64, target: &ExplorerTarget, backend: &ShellBackend) {
     if id == 0 {
         backend.release_extensions(seq);
+        return;
+    }
+    if id == CMD_SHOW_MORE_OPTIONS {
+        // Fallback path if clicked before `IContextMenu` finished loading into PopupCoordinator.
+        backend.release_extensions(seq);
+        post_fallback_context_menu(target.defview_hwnd, target.source_hwnd, target.lparam);
         return;
     }
     if id >= CMD_SHELL_EXT_BASE {
@@ -386,6 +884,16 @@ pub fn execute_action(id: u32, seq: u64, target: &ExplorerTarget, backend: &Shel
         CMD_OPEN => {
             for path in &target.selected {
                 shell_open(path, None);
+            }
+        }
+        CMD_OPEN_NEW_TAB => {
+            if let Some(dir) = target.selected.first() {
+                shell_exec_verb(dir, w!("opennewtab"));
+            }
+        }
+        CMD_OPEN_NEW_WINDOW => {
+            if let Some(dir) = target.selected.first() {
+                shell_exec_verb(dir, w!("opennewwindow"));
             }
         }
         CMD_OPEN_TERMINAL => {
@@ -407,8 +915,19 @@ pub fn execute_action(id: u32, seq: u64, target: &ExplorerTarget, backend: &Shel
         CMD_PROPERTIES => send_defview_cmd(target, FCIDM_SHVIEW_PROPERTIES),
         CMD_DISPLAY_SETTINGS => shell_open_str("ms-settings:display", None),
         CMD_PERSONALIZE => shell_open_str("ms-settings:personalization", None),
+        CMD_NEXT_WALLPAPER => advance_desktop_wallpaper(),
+        CMD_VIEW_EXTRA_LARGE..=CMD_SORT_DESC => backend.apply_view_cmd(target.clone(), id),
         _ => {}
     }
+}
+
+fn advance_desktop_wallpaper() {
+    with_com_sta(|| unsafe {
+        if let Ok(wp) = CoCreateInstance::<_, IDesktopWallpaper>(&DesktopWallpaper, None, CLSCTX_ALL)
+        {
+            let _ = wp.AdvanceSlideshow(PCWSTR::null(), DSD_FORWARD);
+        }
+    });
 }
 
 fn send_defview_cmd(target: &ExplorerTarget, cmd: usize) {
@@ -440,6 +959,20 @@ fn with_com_sta<T>(f: impl FnOnce() -> T) -> T {
 
 fn shell_open(path: &Path, args: Option<&str>) {
     shell_open_str(&path.to_string_lossy(), args);
+}
+
+fn shell_exec_verb(path: &Path, verb: PCWSTR) {
+    let file_w = wide_null(&path.to_string_lossy());
+    with_com_sta(|| unsafe {
+        let _ = ShellExecuteW(
+            None,
+            verb,
+            PCWSTR(file_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    });
 }
 
 fn shell_open_str(target: &str, args: Option<&str>) {
@@ -512,29 +1045,111 @@ fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+fn extract_path_icon(path: &Path) -> Option<MenuIcon> {
+    let wide = wide_null(&path.to_string_lossy());
+    let mut info = SHFILEINFOW::default();
+    let res = unsafe {
+        SHGetFileInfoW(
+            PCWSTR(wide.as_ptr()),
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            Some(&raw mut info),
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_SMALLICON,
+        )
+    };
+    if res == 0 || info.hIcon.is_invalid() {
+        return None;
+    }
+    let ico = hicon_to_ico(info.hIcon);
+    let _ = unsafe { DestroyIcon(info.hIcon) };
+    ico.map(MenuIcon::Ico)
+}
+
+fn hicon_to_ico(hicon: HICON) -> Option<Vec<u8>> {
+    let mut ii = ICONINFO::default();
+    if unsafe { GetIconInfo(hicon, &raw mut ii) }.is_err() {
+        return None;
+    }
+    let result = if !ii.hbmColor.is_invalid() {
+        hbitmap_to_ico(ii.hbmColor)
+    } else {
+        None
+    };
+    if !ii.hbmColor.is_invalid() {
+        let _ = unsafe { DeleteObject(HGDIOBJ(ii.hbmColor.0)) };
+    }
+    if !ii.hbmMask.is_invalid() {
+        let _ = unsafe { DeleteObject(HGDIOBJ(ii.hbmMask.0)) };
+    }
+    result
+}
+
 // ───────────────────── Thread 1: Fast Explorer Resolver STA ─────────────────────
 
 fn resolve_sta_loop(rx: mpsc::Receiver<ResolveJob>) {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     let mut shell_windows = create_shell_windows();
+    let mut desktop_wallpaper: Option<IDesktopWallpaper> =
+        unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL) }.ok();
 
     while let Ok(job) = rx.recv() {
-        let mut resolved = shell_windows
-            .as_ref()
-            .and_then(|sw| resolve_via_shell_windows(sw, &job));
+        match job {
+            ResolveJob::Resolve {
+                defview_hwnd,
+                top_hwnd,
+                source_hwnd,
+                lparam,
+                is_desktop,
+                reply,
+            } => {
+                let mut resolved = shell_windows.as_ref().and_then(|sw| {
+                    resolve_via_shell_windows(
+                        sw,
+                        desktop_wallpaper.as_ref(),
+                        defview_hwnd,
+                        top_hwnd,
+                        source_hwnd,
+                        lparam,
+                        is_desktop,
+                    )
+                });
 
-        // If Explorer restarted, IShellWindows proxy goes stale; reconnect once.
-        if resolved.is_none() {
-            shell_windows = create_shell_windows();
-            resolved = shell_windows
-                .as_ref()
-                .and_then(|sw| resolve_via_shell_windows(sw, &job));
+                // If Explorer restarted, IShellWindows proxy goes stale; reconnect once.
+                if resolved.is_none() {
+                    shell_windows = create_shell_windows();
+                    desktop_wallpaper =
+                        unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL) }.ok();
+                    resolved = shell_windows.as_ref().and_then(|sw| {
+                        resolve_via_shell_windows(
+                            sw,
+                            desktop_wallpaper.as_ref(),
+                            defview_hwnd,
+                            top_hwnd,
+                            source_hwnd,
+                            lparam,
+                            is_desktop,
+                        )
+                    });
+                }
+
+                let can_paste = unsafe { IsClipboardFormatAvailable(u32::from(CF_HDROP.0)) }.is_ok();
+                let _ = reply.send(resolved.map(|t| (t, can_paste)));
+            }
+            ResolveJob::ApplyView { target, cmd } => {
+                let ok = shell_windows
+                    .as_ref()
+                    .is_some_and(|sw| apply_folder_view_cmd(sw, &target, cmd));
+                if !ok {
+                    shell_windows = create_shell_windows();
+                    if let Some(sw) = shell_windows.as_ref() {
+                        let _ = apply_folder_view_cmd(sw, &target, cmd);
+                    }
+                }
+            }
         }
-
-        let can_paste = unsafe { IsClipboardFormatAvailable(u32::from(CF_HDROP.0)) }.is_ok();
-        let _ = job.reply.send(resolved.map(|t| (t, can_paste)));
     }
 
+    drop(desktop_wallpaper);
     drop(shell_windows);
     unsafe { CoUninitialize() };
 }
@@ -543,11 +1158,19 @@ fn create_shell_windows() -> Option<IShellWindows> {
     unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER) }.ok()
 }
 
-fn resolve_via_shell_windows(sw: &IShellWindows, job: &ResolveJob) -> Option<ExplorerTarget> {
-    let view = if job.is_desktop {
+fn resolve_via_shell_windows(
+    sw: &IShellWindows,
+    wallpaper: Option<&IDesktopWallpaper>,
+    defview_hwnd: isize,
+    top_hwnd: isize,
+    source_hwnd: isize,
+    lparam: isize,
+    is_desktop: bool,
+) -> Option<ExplorerTarget> {
+    let view = if is_desktop {
         find_desktop_folder_view(sw)?
     } else {
-        find_tab_folder_view(sw, HWND(job.defview_hwnd as *mut _))?
+        find_tab_folder_view(sw, HWND(defview_hwnd as *mut _))?
     };
 
     let folder_persist: IPersistFolder2 = unsafe { view.GetFolder() }.ok()?;
@@ -569,13 +1192,119 @@ fn resolve_via_shell_windows(sw: &IShellWindows, job: &ResolveJob) -> Option<Exp
         }
     }
 
+    let mut snapshot = ViewSnapshot::default();
+    if selected.is_empty() {
+        let mut vm = FOLDERVIEWMODE::default();
+        let mut icon_sz = 0i32;
+        if unsafe { view.GetViewModeAndIconSize(&raw mut vm, &raw mut icon_sz) }.is_ok() {
+            snapshot.view_mode = Some((vm.0, icon_sz));
+        }
+        snapshot.folder_flags = unsafe { view.GetCurrentFolderFlags() }.unwrap_or(0);
+        let mut cols = [SORTCOLUMN::default(); 1];
+        if unsafe { view.GetSortColumns(&mut cols) }.is_ok() && cols[0].propkey.pid != 0 {
+            snapshot.sort_col = Some((cols[0].propkey, cols[0].direction.0));
+        }
+        if is_desktop && let Some(wp) = wallpaper {
+            snapshot.has_slideshow = unsafe { wp.GetStatus() }
+                .map(|s| (s.0 & DSS_SLIDESHOW.0) != 0)
+                .unwrap_or(false);
+        }
+    } else if let Some(first) = selected.first() {
+        snapshot.open_icon = extract_path_icon(first);
+    }
+
     Some(ExplorerTarget {
         folder,
         selected,
-        is_desktop: job.is_desktop,
-        defview_hwnd: job.defview_hwnd,
-        top_hwnd: job.top_hwnd,
+        is_desktop,
+        defview_hwnd,
+        top_hwnd,
+        source_hwnd,
+        lparam,
+        view: snapshot,
     })
+}
+
+fn apply_folder_view_cmd(sw: &IShellWindows, target: &ExplorerTarget, cmd: u32) -> bool {
+    let Some(view) = (if target.is_desktop {
+        find_desktop_folder_view(sw)
+    } else {
+        find_tab_folder_view(sw, HWND(target.defview_hwnd as *mut _))
+    }) else {
+        return false;
+    };
+
+    unsafe {
+        match cmd {
+            CMD_VIEW_EXTRA_LARGE => view.SetViewModeAndIconSize(FVM_ICON, 256).is_ok(),
+            CMD_VIEW_LARGE => view.SetViewModeAndIconSize(FVM_ICON, 96).is_ok(),
+            CMD_VIEW_MEDIUM => view.SetViewModeAndIconSize(FVM_ICON, 48).is_ok(),
+            CMD_VIEW_SMALL => {
+                if target.is_desktop {
+                    view.SetViewModeAndIconSize(FVM_ICON, 32).is_ok()
+                } else {
+                    view.SetViewModeAndIconSize(FVM_SMALLICON, 16).is_ok()
+                }
+            }
+            CMD_VIEW_LIST => view.SetViewModeAndIconSize(FVM_LIST, 16).is_ok(),
+            CMD_VIEW_DETAILS => view.SetViewModeAndIconSize(FVM_DETAILS, 16).is_ok(),
+            CMD_VIEW_TILES => view.SetViewModeAndIconSize(FVM_TILE, 48).is_ok(),
+            CMD_VIEW_CONTENT => view.SetViewModeAndIconSize(FVM_CONTENT, 32).is_ok(),
+            CMD_VIEW_AUTO_ARRANGE => toggle_folder_flag(&view, FWF_AUTOARRANGE.0 as u32),
+            CMD_VIEW_ALIGN_GRID => toggle_folder_flag(&view, FWF_SNAPTOGRID.0 as u32),
+            CMD_VIEW_SHOW_DESKTOP_ICONS => toggle_folder_flag(&view, FWF_NOICONS.0 as u32),
+            CMD_SORT_NAME | CMD_SORT_SIZE | CMD_SORT_TYPE | CMD_SORT_DATE => {
+                let key = match cmd {
+                    CMD_SORT_SIZE => PKEY_SIZE,
+                    CMD_SORT_TYPE => PKEY_ITEM_TYPE_TEXT,
+                    CMD_SORT_DATE => PKEY_DATE_MODIFIED,
+                    _ => PKEY_ITEM_NAME_DISPLAY,
+                };
+                let mut cur = [SORTCOLUMN::default(); 1];
+                let dir = if view.GetSortColumns(&mut cur).is_ok() && cur[0].propkey == key {
+                    if cur[0].direction == SORT_ASCENDING {
+                        SORT_DESCENDING
+                    } else {
+                        SORT_ASCENDING
+                    }
+                } else if cmd == CMD_SORT_DATE {
+                    SORT_DESCENDING
+                } else {
+                    SORT_ASCENDING
+                };
+                view.SetSortColumns(&[SORTCOLUMN {
+                    propkey: key,
+                    direction: dir,
+                }])
+                .is_ok()
+            }
+            CMD_SORT_ASC | CMD_SORT_DESC => {
+                let mut cur = [SORTCOLUMN::default(); 1];
+                let key = if view.GetSortColumns(&mut cur).is_ok() && cur[0].propkey.pid != 0 {
+                    cur[0].propkey
+                } else {
+                    PKEY_ITEM_NAME_DISPLAY
+                };
+                let dir = if cmd == CMD_SORT_DESC {
+                    SORT_DESCENDING
+                } else {
+                    SORT_ASCENDING
+                };
+                view.SetSortColumns(&[SORTCOLUMN {
+                    propkey: key,
+                    direction: dir,
+                }])
+                .is_ok()
+            }
+            _ => false,
+        }
+    }
+}
+
+unsafe fn toggle_folder_flag(view: &IFolderView2, flag: u32) -> bool {
+    let cur = unsafe { view.GetCurrentFolderFlags() }.unwrap_or(0);
+    let next = if (cur & flag) != 0 { 0 } else { flag };
+    unsafe { view.SetCurrentFolderFlags(flag, next) }.is_ok()
 }
 
 fn find_desktop_shell_view(sw: &IShellWindows) -> Option<windows::Win32::UI::Shell::IShellView> {
@@ -657,17 +1386,26 @@ struct ExtSession {
     cm: IContextMenu,
     hmenu: HMENU,
     top_hwnd: HWND,
+    directory: PathBuf,
 }
 
 impl Drop for ExtSession {
     fn drop(&mut self) {
+        if let Ok(with_site) = self.cm.cast::<IObjectWithSite>() {
+            let _ = unsafe { with_site.SetSite(None) };
+        }
         if !self.hmenu.is_invalid() {
             let _ = unsafe { DestroyMenu(self.hmenu) };
         }
     }
 }
 
-fn ext_sta_loop(rx: mpsc::Receiver<ExtJob>, more_tx: async_channel::Sender<MoreOptionsUpdate>) {
+struct TaggedEntry {
+    entry: MenuEntry,
+    verb: Option<String>,
+}
+
+fn ext_sta_loop(rx: mpsc::Receiver<ExtJob>, update_tx: async_channel::Sender<ShellMenuUpdate>) {
     let _ = unsafe { OleInitialize(None) };
     let owner_hwnd = create_ext_owner_window();
     let mut shell_windows = create_shell_windows();
@@ -680,12 +1418,12 @@ fn ext_sta_loop(rx: mpsc::Receiver<ExtJob>, more_tx: async_channel::Sender<MoreO
             match (&job, &next) {
                 (ExtJob::Load { .. }, ExtJob::Load { .. }) => job = next,
                 _ => {
-                    handle_ext_job(job, owner_hwnd, &mut shell_windows, &mut active, &more_tx);
+                    handle_ext_job(job, owner_hwnd, &mut shell_windows, &mut active, &update_tx);
                     job = next;
                 }
             }
         }
-        handle_ext_job(job, owner_hwnd, &mut shell_windows, &mut active, &more_tx);
+        handle_ext_job(job, owner_hwnd, &mut shell_windows, &mut active, &update_tx);
         pump_sta_messages();
     }
 
@@ -746,33 +1484,34 @@ fn handle_ext_job(
     owner_hwnd: HWND,
     shell_windows: &mut Option<IShellWindows>,
     active: &mut Option<ExtSession>,
-    more_tx: &async_channel::Sender<MoreOptionsUpdate>,
+    update_tx: &async_channel::Sender<ShellMenuUpdate>,
 ) {
     match job {
         ExtJob::Load {
             seq,
             target,
+            can_paste,
             extended,
         } => {
             *active = None;
-            let entries = match build_ext_session(seq, &target, extended, owner_hwnd, shell_windows)
+            let tagged = match build_ext_session(seq, &target, extended, owner_hwnd, shell_windows)
             {
-                Some((session, entries)) => {
+                Some((session, tagged)) => {
                     *active = Some(session);
-                    entries
+                    tagged
                 }
                 None => Vec::new(),
             };
-            let (entries, new_entries) = if target.selected.is_empty() {
-                let (rest, new_children) = extract_new_submenu(entries);
-                (rest, Some(new_children))
-            } else {
-                (entries, None)
-            };
-            let _ = more_tx.send_blocking(MoreOptionsUpdate {
+
+            let classic_items = build_classic_entries(&target, &tagged);
+            let hoisted = partition_ext_entries(&target, tagged);
+            let hydrated = build_menu_with_hoisted(&target, can_paste, Some(&hoisted));
+
+            let _ = update_tx.send_blocking(ShellMenuUpdate {
                 seq,
-                entries,
-                new_entries,
+                top_actions: hydrated.top_actions,
+                items: hydrated.items,
+                classic_items,
             });
         }
         ExtJob::Invoke { seq, win32_id } => {
@@ -788,6 +1527,368 @@ fn handle_ext_job(
             }
         }
     }
+}
+
+fn build_classic_entries(target: &ExplorerTarget, tagged: &[TaggedEntry]) -> Vec<MenuEntry> {
+    let mut out = Vec::with_capacity(tagged.len() + 6);
+    if target.selected.is_empty() {
+        let has_view = tagged.iter().any(|t| {
+            matches!(&t.entry, MenuEntry::Submenu { label, .. } if normalize_label(label) == "view")
+        });
+        if !has_view {
+            out.push(build_view_submenu(target));
+            out.push(build_sort_submenu(target));
+            out.push(item(CMD_REFRESH, "Refresh", None, false, "refresh-cw"));
+            out.push(MenuEntry::Separator);
+        }
+    }
+    for t in tagged {
+        out.push(t.entry.clone());
+    }
+    tidy_entries(out)
+}
+
+fn normalize_label(label: &str) -> String {
+    label
+        .trim()
+        .to_ascii_lowercase()
+        .trim_end_matches("...")
+        .trim_end_matches('…')
+        .trim()
+        .to_owned()
+}
+
+fn is_builtin_or_classic_verb(verb: &str) -> bool {
+    matches!(
+        verb,
+        "open"
+            | "opennewtab"
+            | "opennewwindow"
+            | "opennewprocess"
+            | "openas"
+            | "sendto"
+            | "cut"
+            | "copy"
+            | "paste"
+            | "pastelink"
+            | "copyaspath"
+            | "link"
+            | "delete"
+            | "rename"
+            | "properties"
+            | "pintohome"
+            | "unpinfromhome"
+            | "pintostartscreen"
+            | "unpinfromstartscreen"
+            | "pintofavorites"
+            | "unpinfromfavorites"
+            | "share"
+            | "modernshare"
+            | "windowsterminal"
+            | "refresh"
+            | "undo"
+            | "new"
+            | "display"
+            | "personalize"
+            | "nextbackground"
+            | "prevver"
+            | "includelibrary"
+            | "print"
+            | "printto"
+            | "preview"
+            | "explore"
+            | "find"
+            | "windows.open"
+            | "windows.openinnewtab"
+            | "windows.opennewwindow"
+            | "windows.openwith"
+            | "windows.sendto"
+            | "windows.cut"
+            | "windows.copy"
+            | "windows.paste"
+            | "windows.copyaspath"
+            | "windows.delete"
+            | "windows.rename"
+            | "windows.properties"
+            | "windows.pintohome"
+            | "windows.pintostartscreen"
+            | "windows.modernshare"
+            | "windows.share"
+            | "windows.compress"
+            | "windows.new"
+    )
+}
+
+// shortcut: label fallback matches English Windows 11 labels; canonical verbs above cover all locales.
+fn is_builtin_or_classic_label(norm: &str) -> bool {
+    if norm == "undo" || norm.starts_with("undo ") {
+        return true;
+    }
+    matches!(
+        norm,
+        "open"
+            | "open in new tab"
+            | "open in new window"
+            | "open in new process"
+            | "open with"
+            | "send to"
+            | "cut"
+            | "copy"
+            | "paste"
+            | "paste shortcut"
+            | "copy as path"
+            | "copy folder path"
+            | "create shortcut"
+            | "delete"
+            | "rename"
+            | "properties"
+            | "pin to quick access"
+            | "unpin from quick access"
+            | "pin to start"
+            | "unpin from start"
+            | "add to favorites"
+            | "remove from favorites"
+            | "share"
+            | "compress to"
+            | "open in terminal"
+            | "refresh"
+            | "new"
+            | "view"
+            | "sort by"
+            | "group by"
+            | "display settings"
+            | "personalize"
+            | "next desktop background"
+            | "give access to"
+            | "restore previous versions"
+            | "include in library"
+            | "customize this folder"
+            | "show more options"
+            | "manage extensions"
+            | "print"
+            | "copy to folder"
+            | "move to folder"
+    )
+}
+
+fn with_fallback_icon(entry: MenuEntry, fallback_icon: &str) -> MenuEntry {
+    match entry {
+        MenuEntry::Item {
+            id,
+            label,
+            shortcut,
+            disabled,
+            checked,
+            icon,
+        } => MenuEntry::Item {
+            id,
+            label,
+            shortcut,
+            disabled,
+            checked,
+            icon: icon.or_else(|| Some(MenuIcon::Named(fallback_icon.into()))),
+        },
+        MenuEntry::Submenu {
+            label,
+            disabled,
+            children,
+            icon,
+        } => MenuEntry::Submenu {
+            label,
+            disabled,
+            children,
+            icon: icon.or_else(|| Some(MenuIcon::Named(fallback_icon.into()))),
+        },
+        MenuEntry::Separator => MenuEntry::Separator,
+    }
+}
+
+fn find_zip_item_in_send_to(entry: &MenuEntry) -> Option<u32> {
+    let MenuEntry::Submenu { children, .. } = entry else {
+        return None;
+    };
+    for child in children {
+        if let MenuEntry::Item {
+            id,
+            label,
+            disabled: false,
+            ..
+        } = child
+        {
+            let norm = normalize_label(label);
+            if norm.contains("compressed") || norm.contains("zipped") {
+                return Some(*id);
+            }
+        }
+    }
+    None
+}
+
+/// Splits raw `IContextMenu` items into:
+/// - Hoisted primary Windows 11 slots (`New`, `Open with`, `Send to`, `Compress to`,
+///   `Open in new tab`, `Open in new window`, `Pin to Quick access`, `Pin to Start`,
+///   `Add to Favorites`, `Share`, dynamic `Undo <action>`, file-specific `Edit with ...`)
+/// - Cleanly deduplicated `App extensions` (zero built-in / classic duplicates).
+fn partition_ext_entries(target: &ExplorerTarget, tagged: Vec<TaggedEntry>) -> HoistedSlots {
+    let mut hoisted = HoistedSlots::default();
+    let mut seen_ext_labels: HashSet<String> = HashSet::new();
+    let single_file = target.selected.len() == 1 && !target.selected[0].is_dir();
+
+    for TaggedEntry { entry, verb } in tagged {
+        if matches!(entry, MenuEntry::Separator) {
+            hoisted.app_extensions.push(MenuEntry::Separator);
+            continue;
+        }
+
+        let verb_str = verb.as_deref().unwrap_or("");
+        let (label_str, entry_id, entry_icon) = match &entry {
+            MenuEntry::Item {
+                id, label, icon, ..
+            } => (label.as_str(), Some(*id), icon.clone()),
+            MenuEntry::Submenu { label, icon, .. } => (label.as_str(), None, icon.clone()),
+            MenuEntry::Separator => continue,
+        };
+        let norm = normalize_label(label_str);
+
+        // 1. Hoist native Windows 11 slots.
+        if (verb_str == "new" || norm == "new")
+            && hoisted.new_children.is_none()
+            && let MenuEntry::Submenu { children, .. } = entry
+        {
+            hoisted.new_children = Some(children);
+            continue;
+        }
+        if (verb_str == "undo" || norm == "undo" || norm.starts_with("undo "))
+            && hoisted.undo_item.is_none()
+            && let Some(id) = entry_id
+        {
+            hoisted.undo_item = Some((id, label_str.to_owned()));
+            continue;
+        }
+        if (verb_str == "nextbackground" || norm == "next desktop background")
+            && hoisted.next_wallpaper_id.is_none()
+            && let Some(id) = entry_id
+        {
+            hoisted.next_wallpaper_id = Some(id);
+            continue;
+        }
+        if (verb_str == "windowsterminal" || norm == "open in terminal")
+            && hoisted.terminal_icon.is_none()
+        {
+            hoisted.terminal_icon = entry_icon;
+            continue;
+        }
+        if (verb_str == "openas" || verb_str == "windows.openwith" || norm == "open with")
+            && hoisted.open_with.is_none()
+        {
+            hoisted.open_with = Some(with_fallback_icon(entry, "app-window"));
+            continue;
+        }
+        if (verb_str == "sendto" || verb_str == "windows.sendto" || norm == "send to")
+            && hoisted.send_to.is_none()
+        {
+            if hoisted.compress_to.is_none()
+                && let Some(zip_id) = find_zip_item_in_send_to(&entry)
+            {
+                hoisted.compress_to = Some(MenuEntry::Submenu {
+                    label: "Compress to".into(),
+                    disabled: false,
+                    icon: Some(MenuIcon::Named("folder-archive".into())),
+                    children: vec![item(zip_id, "ZIP file", None, false, "file-archive")],
+                });
+            }
+            hoisted.send_to = Some(with_fallback_icon(entry, "forward"));
+            continue;
+        }
+        if (verb_str == "windows.compress" || norm == "compress to")
+            && matches!(entry, MenuEntry::Submenu { .. })
+        {
+            hoisted.compress_to = Some(with_fallback_icon(entry, "folder-archive"));
+            continue;
+        }
+        if (verb_str == "opennewtab"
+            || verb_str == "windows.openinnewtab"
+            || norm == "open in new tab")
+            && hoisted.open_new_tab.is_none()
+        {
+            hoisted.open_new_tab = Some(with_fallback_icon(entry, "square-arrow-out-up-right"));
+            continue;
+        }
+        if (verb_str == "opennewwindow"
+            || verb_str == "windows.opennewwindow"
+            || norm == "open in new window")
+            && hoisted.open_new_window.is_none()
+        {
+            hoisted.open_new_window = Some(with_fallback_icon(entry, "external-link"));
+            continue;
+        }
+        if (verb_str == "pintohome"
+            || verb_str == "unpinfromhome"
+            || verb_str == "windows.pintohome"
+            || norm == "pin to quick access"
+            || norm == "unpin from quick access")
+            && hoisted.pin_quick_access.is_none()
+        {
+            hoisted.pin_quick_access = Some(with_fallback_icon(entry, "pin"));
+            continue;
+        }
+        if (verb_str == "pintostartscreen"
+            || verb_str == "unpinfromstartscreen"
+            || verb_str == "windows.pintostartscreen"
+            || norm == "pin to start"
+            || norm == "unpin from start")
+            && hoisted.pin_start.is_none()
+        {
+            hoisted.pin_start = Some(with_fallback_icon(entry, "pin"));
+            continue;
+        }
+        if (verb_str == "pintofavorites"
+            || verb_str == "unpinfromfavorites"
+            || norm == "add to favorites"
+            || norm == "remove from favorites")
+            && hoisted.favorites.is_none()
+        {
+            hoisted.favorites = Some(with_fallback_icon(entry, "star"));
+            continue;
+        }
+        if (verb_str == "share"
+            || verb_str == "modernshare"
+            || verb_str == "windows.modernshare"
+            || verb_str == "windows.share"
+            || norm == "share")
+            && hoisted.share_id.is_none()
+            && let Some(id) = entry_id
+        {
+            hoisted.share_id = Some(id);
+            continue;
+        }
+
+        // 2. Drop all built-in / classic system entries so `App extensions` never duplicates them.
+        if is_builtin_or_classic_verb(verb_str) || is_builtin_or_classic_label(&norm) {
+            continue;
+        }
+
+        // 3. Deduplicate repeated 3rd-party extension entries by normalized label.
+        if !seen_ext_labels.insert(norm.clone()) {
+            continue;
+        }
+
+        // Promote a single file's primary `"Edit with ..."` verb (e.g. `Edit with Notepad++`)
+        // to Group 2 just like Windows 11, without duplicating it inside `App extensions`.
+        if single_file
+            && hoisted.primary_app_verbs.is_empty()
+            && norm.starts_with("edit with ")
+            && matches!(entry, MenuEntry::Item { .. })
+        {
+            hoisted.primary_app_verbs.push(entry);
+            continue;
+        }
+
+        hoisted.app_extensions.push(entry);
+    }
+
+    hoisted.app_extensions = tidy_entries(hoisted.app_extensions);
+    hoisted
 }
 
 fn attach_explorer_view_site(
@@ -825,7 +1926,7 @@ fn build_ext_session(
     extended: bool,
     owner_hwnd: HWND,
     shell_windows: &mut Option<IShellWindows>,
-) -> Option<(ExtSession, Vec<MenuEntry>)> {
+) -> Option<(ExtSession, Vec<TaggedEntry>)> {
     let top_hwnd = HWND(target.top_hwnd as *mut _);
     let query_hwnd = if owner_hwnd.is_invalid() {
         top_hwnd
@@ -851,8 +1952,7 @@ fn build_ext_session(
     let cm2 = cm.cast::<IContextMenu2>().ok();
     let cm3 = cm.cast::<IContextMenu3>().ok();
     let mut budget = MAX_EXT_ITEMS;
-    let raw = unsafe { read_ext_hmenu(hmenu, cm2.as_ref(), cm3.as_ref(), 0, &mut budget) };
-    let entries = tidy_entries(raw);
+    let tagged = unsafe { read_ext_hmenu_tagged(hmenu, &cm, cm2.as_ref(), cm3.as_ref(), &mut budget) };
 
     Some((
         ExtSession {
@@ -860,8 +1960,9 @@ fn build_ext_session(
             cm,
             hmenu,
             top_hwnd,
+            directory: target.folder.clone(),
         },
-        entries,
+        tagged,
     ))
 }
 
@@ -934,6 +2035,187 @@ fn il_find_last_id(mut pidl: *const ITEMIDLIST) -> *const ITEMIDLIST {
     last
 }
 
+fn query_verb(cm: &IContextMenu, win32_id: u32) -> Option<String> {
+    if win32_id == 0 {
+        return None;
+    }
+    let offset = (win32_id - 1) as usize;
+    let mut wide = [0u16; 128];
+    if unsafe {
+        cm.GetCommandString(
+            offset,
+            GCS_VERBW,
+            None,
+            PSTR(wide.as_mut_ptr().cast::<u8>()),
+            wide.len() as u32,
+        )
+    }
+    .is_ok()
+    {
+        let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+        let s = String::from_utf16_lossy(&wide[..end])
+            .trim()
+            .to_ascii_lowercase();
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+    let mut ansi = [0u8; 128];
+    if unsafe {
+        cm.GetCommandString(
+            offset,
+            GCS_VERBA,
+            None,
+            PSTR(ansi.as_mut_ptr()),
+            ansi.len() as u32,
+        )
+    }
+    .is_ok()
+    {
+        let end = ansi.iter().position(|&c| c == 0).unwrap_or(ansi.len());
+        let s = String::from_utf8_lossy(&ansi[..end])
+            .trim()
+            .to_ascii_lowercase();
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+    None
+}
+
+unsafe fn read_ext_hmenu_tagged(
+    hmenu: HMENU,
+    cm: &IContextMenu,
+    cm2: Option<&IContextMenu2>,
+    cm3: Option<&IContextMenu3>,
+    budget: &mut usize,
+) -> Vec<TaggedEntry> {
+    if hmenu.is_invalid() || *budget == 0 {
+        return Vec::new();
+    }
+    let count = unsafe { GetMenuItemCount(Some(hmenu)) };
+    if count <= 0 {
+        return Vec::new();
+    }
+
+    let mut out = Vec::with_capacity(count as usize);
+    let mut stack_buf = [0u16; 128];
+    for pos in 0..(count as u32) {
+        if *budget == 0 {
+            break;
+        }
+        let Some((info, raw_label)) = (unsafe { read_menu_item_info(hmenu, pos, &mut stack_buf) })
+        else {
+            continue;
+        };
+        if (info.fType & MFT_SEPARATOR) == MFT_SEPARATOR {
+            out.push(TaggedEntry {
+                entry: MenuEntry::Separator,
+                verb: None,
+            });
+            continue;
+        }
+        let (label, shortcut) = clean_menu_label(&raw_label);
+        if label.is_empty() {
+            continue;
+        }
+
+        let disabled = (info.fState & (MFS_DISABLED | MFS_GRAYED)).0 != 0;
+        let checked = (info.fState & MFS_CHECKED) == MFS_CHECKED;
+        let icon = hbitmap_to_ico(info.hbmpItem)
+            .or_else(|| hbitmap_to_ico(info.hbmpUnchecked))
+            .map(MenuIcon::Ico);
+        let verb = if info.wID >= 1 {
+            query_verb(cm, info.wID)
+        } else {
+            None
+        };
+        *budget -= 1;
+
+        if !info.hSubMenu.is_invalid() {
+            let self_emptied = init_ext_submenu(cm2, cm3, info.hSubMenu, pos);
+            if self_emptied {
+                continue;
+            }
+            let children = unsafe { read_ext_hmenu(info.hSubMenu, cm2, cm3, 1, budget) };
+            out.push(TaggedEntry {
+                entry: MenuEntry::Submenu {
+                    label,
+                    disabled,
+                    children,
+                    icon,
+                },
+                verb,
+            });
+        } else if info.wID >= 1 {
+            out.push(TaggedEntry {
+                entry: MenuEntry::Item {
+                    id: CMD_SHELL_EXT_BASE.saturating_add(info.wID),
+                    label,
+                    shortcut,
+                    disabled,
+                    checked,
+                    icon,
+                },
+                verb,
+            });
+        }
+    }
+    out
+}
+
+unsafe fn read_menu_item_info(
+    hmenu: HMENU,
+    pos: u32,
+    stack_buf: &mut [u16; 128],
+) -> Option<(MENUITEMINFOW, String)> {
+    let mut info = MENUITEMINFOW {
+        cbSize: size_of::<MENUITEMINFOW>() as u32,
+        fMask: MIIM_FTYPE
+            | MIIM_STATE
+            | MIIM_ID
+            | MIIM_SUBMENU
+            | MIIM_STRING
+            | MIIM_BITMAP
+            | MIIM_CHECKMARKS,
+        dwTypeData: PWSTR(stack_buf.as_mut_ptr()),
+        cch: stack_buf.len() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetMenuItemInfoW(hmenu, pos, true, &raw mut info) }.is_err() {
+        return None;
+    }
+    if (info.fType & MFT_SEPARATOR) == MFT_SEPARATOR {
+        return Some((info, String::new()));
+    }
+    let raw_label = if info.cch == 0 {
+        String::new()
+    } else if (info.cch as usize) < stack_buf.len() - 1 {
+        String::from_utf16_lossy(&stack_buf[..info.cch as usize])
+    } else {
+        let mut len_info = MENUITEMINFOW {
+            cbSize: size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_STRING,
+            ..Default::default()
+        };
+        if unsafe { GetMenuItemInfoW(hmenu, pos, true, &raw mut len_info) }.is_ok()
+            && len_info.cch > 0
+        {
+            let mut heap_buf = vec![0u16; len_info.cch as usize + 1];
+            len_info.dwTypeData = PWSTR(heap_buf.as_mut_ptr());
+            len_info.cch = heap_buf.len() as u32;
+            if unsafe { GetMenuItemInfoW(hmenu, pos, true, &raw mut len_info) }.is_ok() {
+                String::from_utf16_lossy(&heap_buf[..len_info.cch as usize])
+            } else {
+                String::new()
+            }
+        } else {
+            String::from_utf16_lossy(&stack_buf[..info.cch as usize])
+        }
+    };
+    Some((info, raw_label))
+}
+
 unsafe fn read_ext_hmenu(
     hmenu: HMENU,
     cm2: Option<&IContextMenu2>,
@@ -955,52 +2237,14 @@ unsafe fn read_ext_hmenu(
         if *budget == 0 {
             break;
         }
-        let mut info = MENUITEMINFOW {
-            cbSize: size_of::<MENUITEMINFOW>() as u32,
-            fMask: MIIM_FTYPE
-                | MIIM_STATE
-                | MIIM_ID
-                | MIIM_SUBMENU
-                | MIIM_STRING
-                | MIIM_BITMAP
-                | MIIM_CHECKMARKS,
-            dwTypeData: PWSTR(stack_buf.as_mut_ptr()),
-            cch: stack_buf.len() as u32,
-            ..Default::default()
-        };
-        if unsafe { GetMenuItemInfoW(hmenu, pos, true, &raw mut info) }.is_err() {
+        let Some((info, raw_label)) = (unsafe { read_menu_item_info(hmenu, pos, &mut stack_buf) })
+        else {
             continue;
-        }
+        };
         if (info.fType & MFT_SEPARATOR) == MFT_SEPARATOR {
             out.push(MenuEntry::Separator);
             continue;
         }
-        let raw_label = if info.cch == 0 {
-            String::new()
-        } else if (info.cch as usize) < stack_buf.len() - 1 {
-            String::from_utf16_lossy(&stack_buf[..info.cch as usize])
-        } else {
-            let mut len_info = MENUITEMINFOW {
-                cbSize: size_of::<MENUITEMINFOW>() as u32,
-                fMask: MIIM_STRING,
-                ..Default::default()
-            };
-            if unsafe { GetMenuItemInfoW(hmenu, pos, true, &raw mut len_info) }.is_ok()
-                && len_info.cch > 0
-            {
-                let mut heap_buf = vec![0u16; len_info.cch as usize + 1];
-                len_info.dwTypeData = PWSTR(heap_buf.as_mut_ptr());
-                len_info.cch = heap_buf.len() as u32;
-                if unsafe { GetMenuItemInfoW(hmenu, pos, true, &raw mut len_info) }.is_ok() {
-                    String::from_utf16_lossy(&heap_buf[..len_info.cch as usize])
-                } else {
-                    String::new()
-                }
-            } else {
-                String::from_utf16_lossy(&stack_buf[..info.cch as usize])
-            }
-        };
-
         let (label, shortcut) = clean_menu_label(&raw_label);
         if label.is_empty() {
             continue;
@@ -1014,8 +2258,6 @@ unsafe fn read_ext_hmenu(
         *budget -= 1;
 
         if !info.hSubMenu.is_invalid() {
-            // Always send WM_INITMENUPOPUP before reading submenus: Windows' "New", "Send to",
-            // "Open with", "New+", and "WinRAR" may start empty or with a dummy placeholder item.
             let mut self_emptied = false;
             if depth < MAX_EXT_DEPTH {
                 self_emptied = init_ext_submenu(cm2, cm3, info.hSubMenu, pos);
@@ -1041,28 +2283,7 @@ unsafe fn read_ext_hmenu(
             });
         }
     }
-    out
-}
-
-/// Hoists Windows' native `"New"` submenu out of `"More options"` so it lives at the top level
-/// (with all registered `ShellNew` templates and native Explorer inline rename) without duplication.
-// shortcut: matches English "New" label; non-English Windows locales fall back to keeping it in More options.
-fn extract_new_submenu(entries: Vec<MenuEntry>) -> (Vec<MenuEntry>, Vec<MenuEntry>) {
-    let mut new_children = Vec::new();
-    let mut rest = Vec::with_capacity(entries.len());
-    for entry in entries {
-        match entry {
-            MenuEntry::Submenu {
-                ref label,
-                children,
-                ..
-            } if new_children.is_empty() && label.eq_ignore_ascii_case(NEW_MENU_LABEL) => {
-                new_children = children;
-            }
-            other => rest.push(other),
-        }
-    }
-    (tidy_entries(rest), new_children)
+    tidy_entries(out)
 }
 
 fn invoke_ext_command(session: &ExtSession, win32_id: u32) {
@@ -1074,6 +2295,9 @@ fn invoke_ext_command(session: &ExtSession, win32_id: u32) {
             let _ = SetForegroundWindow(session.top_hwnd);
         }
     }
+    let dir_str = session.directory.to_string_lossy();
+    let dir_w = wide_null(&dir_str);
+    let dir_a: Vec<u8> = dir_str.bytes().chain(std::iter::once(0)).collect();
     // QueryContextMenu was called with idCmdFirst = 1, so verb offset is (win32_id - 1).
     let offset = (win32_id - 1) as usize;
     let info = CMINVOKECOMMANDINFOEX {
@@ -1082,6 +2306,8 @@ fn invoke_ext_command(session: &ExtSession, win32_id: u32) {
         hwnd: session.top_hwnd,
         lpVerb: PCSTR(offset as *const u8),
         lpVerbW: PCWSTR(offset as *const u16),
+        lpDirectory: PCSTR(dir_a.as_ptr()),
+        lpDirectoryW: PCWSTR(dir_w.as_ptr()),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
@@ -1303,18 +2529,38 @@ fn encode_bgra_as_ico(width: u32, height: u32, bgra: &mut [u8]) -> Option<Vec<u8
 mod tests {
     use super::*;
 
-    #[test]
-    fn builds_file_folder_and_desktop_instant_menus() {
-        let bg = ExplorerTarget {
+    fn target_desktop() -> ExplorerTarget {
+        ExplorerTarget {
             folder: PathBuf::from(r"C:\Users\Test\Desktop"),
             selected: Vec::new(),
             is_desktop: true,
             defview_hwnd: 0,
             top_hwnd: 0,
-        };
-        let bg_items = build_instant_entries(&bg, false);
-        assert!(bg_items.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_PERSONALIZE, .. })));
-        assert!(bg_items.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == MORE_OPTIONS_LABEL)));
+            source_hwnd: 0,
+            lparam: 0,
+            view: ViewSnapshot {
+                has_slideshow: true,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn builds_win11_desktop_file_and_folder_menus() {
+        let bg = target_desktop();
+        let bg_menu = build_instant_menu(&bg, false);
+        assert!(bg_menu.top_actions.is_empty());
+        assert!(bg_menu.items.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "View")));
+        assert!(bg_menu.items.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "Sort by")));
+        assert!(bg_menu.items.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_NEXT_WALLPAPER, .. })));
+        assert!(bg_menu.items.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_PERSONALIZE, .. })));
+        assert!(bg_menu.items.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == APP_EXTENSIONS_LABEL)));
+        assert!(bg_menu.items.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_SHOW_MORE_OPTIONS, .. })));
+
+        // Background with clipboard files shows top Paste action.
+        let bg_paste = build_instant_menu(&bg, true);
+        assert_eq!(bg_paste.top_actions.len(), 1);
+        assert_eq!(bg_paste.top_actions[0].id, CMD_PASTE);
 
         let file = ExplorerTarget {
             folder: PathBuf::from(r"C:\Temp"),
@@ -1322,15 +2568,104 @@ mod tests {
             is_desktop: false,
             defview_hwnd: 0,
             top_hwnd: 0,
+            source_hwnd: 0,
+            lparam: 0,
+            view: ViewSnapshot::default(),
         };
-        let file_items = build_instant_entries(&file, true);
-        assert!(file_items.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_OPEN, .. })));
-        assert!(file_items.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_RENAME, .. })));
+        let file_menu = build_instant_menu(&file, false);
+        assert_eq!(file_menu.top_actions.len(), 5); // Cut, Copy, Rename, Share, Delete
+        assert!(file_menu.items.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "Open with")));
+        assert!(file_menu.items.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "Send to")));
+        assert!(file_menu.items.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "Compress to")));
+    }
+
+    #[test]
+    fn deduplicates_builtins_and_hoists_win11_slots() {
+        let file = ExplorerTarget {
+            folder: PathBuf::from(r"C:\Temp"),
+            selected: vec![PathBuf::from(r"C:\Temp\demo.txt")],
+            is_desktop: false,
+            defview_hwnd: 0,
+            top_hwnd: 0,
+            source_hwnd: 0,
+            lparam: 0,
+            view: ViewSnapshot::default(),
+        };
+        let raw = vec![
+            TaggedEntry {
+                entry: item(CMD_SHELL_EXT_BASE + 1, "Open", None, false, "file"),
+                verb: Some("open".into()),
+            },
+            TaggedEntry {
+                entry: item(CMD_SHELL_EXT_BASE + 2, "Edit with Notepad++", None, false, "file"),
+                verb: None,
+            },
+            TaggedEntry {
+                entry: item(CMD_SHELL_EXT_BASE + 3, "Open with Zed", None, false, "file"),
+                verb: None,
+            },
+            TaggedEntry {
+                entry: item(CMD_SHELL_EXT_BASE + 4, "Open with Zed", None, false, "file"),
+                verb: None,
+            },
+            TaggedEntry {
+                entry: MenuEntry::Submenu {
+                    label: "Send to".into(),
+                    disabled: false,
+                    icon: None,
+                    children: vec![item(
+                        CMD_SHELL_EXT_BASE + 20,
+                        "Compressed (zipped) folder",
+                        None,
+                        false,
+                        "folder-archive",
+                    )],
+                },
+                verb: Some("sendto".into()),
+            },
+            TaggedEntry {
+                entry: item(CMD_SHELL_EXT_BASE + 5, "Cut", None, false, "scissors"),
+                verb: Some("cut".into()),
+            },
+            TaggedEntry {
+                entry: item(CMD_SHELL_EXT_BASE + 6, "Copy", None, false, "copy"),
+                verb: Some("copy".into()),
+            },
+            TaggedEntry {
+                entry: item(CMD_SHELL_EXT_BASE + 7, "Delete", None, false, "trash"),
+                verb: Some("delete".into()),
+            },
+            TaggedEntry {
+                entry: item(CMD_SHELL_EXT_BASE + 8, "Rename", None, false, "pencil"),
+                verb: Some("rename".into()),
+            },
+            TaggedEntry {
+                entry: item(CMD_SHELL_EXT_BASE + 9, "Properties", None, false, "wrench"),
+                verb: Some("properties".into()),
+            },
+            TaggedEntry {
+                entry: item(CMD_SHELL_EXT_BASE + 10, "Share", None, false, "share"),
+                verb: Some("modernshare".into()),
+            },
+        ];
+
+        let hoisted = partition_ext_entries(&file, raw);
+        // Built-ins never leak into App extensions, and duplicate "Open with Zed" is collapsed to 1.
+        assert_eq!(hoisted.app_extensions.len(), 1);
+        assert!(matches!(
+            &hoisted.app_extensions[0],
+            MenuEntry::Item { label, .. } if label == "Open with Zed"
+        ));
+        // "Edit with Notepad++" promoted cleanly to primary Group 2.
+        assert_eq!(hoisted.primary_app_verbs.len(), 1);
+        // Share hoisted to top command bar, Send to & Compress to synthesized from Send to > Compressed.
+        assert_eq!(hoisted.share_id, Some(CMD_SHELL_EXT_BASE + 10));
+        assert!(hoisted.send_to.is_some());
+        assert!(hoisted.compress_to.is_some());
     }
 
     #[test]
     fn encodes_premultiplied_and_legacy_bgra_bitmaps_as_ico() {
-        // Premultiplied 2x2 pixel (B=64, G=0, R=128, A=128 -> straight B=128, G=0, R=255, A=128).
         let mut premul = vec![
             64, 0, 128, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         ];
@@ -1340,43 +2675,14 @@ mod tests {
         assert_eq!(ico[7], 2);
         assert_eq!(&ico[62..66], &[128, 0, 255, 128]);
 
-        // Legacy 1x1 opaque bitmap with alpha=0 becomes alpha=255.
         let mut legacy = vec![10, 20, 30, 0];
         let legacy_ico = encode_bgra_as_ico(1, 1, &mut legacy).expect("legacy ico");
         assert_eq!(&legacy_ico[62..66], &[10, 20, 30, 255]);
 
-        // Sentinel HBITMAP values (-1..=11) are rejected, while negative 64-bit GDI handles pass.
         assert!(!is_valid_menu_bitmap(0));
         assert!(!is_valid_menu_bitmap(-1));
         assert!(!is_valid_menu_bitmap(11));
         assert!(is_valid_menu_bitmap(0x0505_18e7));
         assert!(is_valid_menu_bitmap(0xffff_ffff_8b05_12f2_u64 as isize));
-    }
-
-    #[test]
-    fn hoists_native_new_submenu_out_of_more_options() {
-        let raw = vec![
-            item(CMD_SHELL_EXT_BASE + 1, "Open with Zed", None, false, "file"),
-            MenuEntry::Separator,
-            MenuEntry::Submenu {
-                label: "New".into(),
-                disabled: false,
-                icon: None,
-                children: vec![
-                    item(CMD_SHELL_EXT_BASE + 10, "Folder", None, false, "folder-plus"),
-                    item(CMD_SHELL_EXT_BASE + 11, "Text Document", None, false, "file-text"),
-                ],
-            },
-            MenuEntry::Separator,
-            item(CMD_SHELL_EXT_BASE + 2, "Properties", None, false, "settings"),
-        ];
-        let (more, new_items) = extract_new_submenu(raw);
-        assert_eq!(new_items.len(), 2);
-        assert!(!more.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "New")));
-        // Adjacent separators collapsed to one.
-        assert_eq!(
-            more.iter().filter(|e| matches!(e, MenuEntry::Separator)).count(),
-            1
-        );
     }
 }

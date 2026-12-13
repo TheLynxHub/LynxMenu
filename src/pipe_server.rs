@@ -248,6 +248,7 @@ mod tests {
         let legacy = MenuRequest {
             x: 50,
             y: 60,
+            top_actions: Vec::new(),
             items: vec![MenuEntry::Item {
                 id: 9,
                 label: "Open".into(),

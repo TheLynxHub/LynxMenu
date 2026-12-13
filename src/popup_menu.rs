@@ -9,17 +9,16 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Image, ImageFormat,
     InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    Subscription, Task,
-    WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, div, img, point, px, size,
+    Subscription, Task, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
+    WindowKind, WindowOptions, div, img, point, px, size, transparent_black,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use rustclick_protocol::{MenuEntry, MenuIcon, MenuRequest};
+use rustclick_protocol::{MenuEntry, MenuIcon, MenuRequest, TopAction};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
-    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_TRANSITIONS_FORCEDISABLED,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    DwmSetWindowAttribute,
+    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT,
+    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -31,15 +30,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::BOOL;
 
+use crate::shell_menu::CMD_SHOW_MORE_OPTIONS;
+
 const MAX_LEVELS: usize = 4;
-const MENU_WIDTH: f32 = 256.0;
+const BASE_MENU_WIDTH: f32 = 220.0;
+const MIN_SUBMENU_WIDTH: f32 = 184.0;
+const MAX_MENU_WIDTH: f32 = 328.0;
+const TOP_BAR_HEIGHT: f32 = 54.0;
 const ROW_HEIGHT: f32 = 30.0;
-const SEP_HEIGHT: f32 = 9.0;
-const ROW_GAP: f32 = 1.0;
-const MENU_PAD: f32 = 5.0;
-const MENU_BORDER: f32 = 0.0; // Windows 11 DWM (`DWMWCP_ROUND` + `DWMWA_BORDER_COLOR`) draws the 1px border.
-const MAX_MENU_HEIGHT: f32 = 520.0;
-const DEFAULT_LOADING_HEIGHT: f32 = 264.0;
+const SEP_HEIGHT: f32 = 7.0;
+const ROW_GAP: f32 = 2.0;
+const MENU_PAD_Y: f32 = 4.0;
+const ROW_MARGIN_X: f32 = 4.0;
+const MAX_MENU_HEIGHT: f32 = 560.0;
+const DEFAULT_LOADING_HEIGHT: f32 = 280.0;
 const SUBMENU_OVERLAP: f32 = 2.0;
 const PRESHOW_WATCHDOG_MS: u64 = 900;
 const SUBMENU_OPEN_DELAY_MS: u64 = 120;
@@ -49,7 +53,7 @@ const SUBMENU_CLOSE_DELAY_MS: u64 = 160;
 pub type PopupWindow = Entity<PopupCoordinator>;
 
 /// Opens a small pool of hidden `WindowKind::PopUp` windows at startup so root and cascading
-/// submenu windows already have hot HWNDs, Direct3D11 swapchains, and DWM attributes.
+/// submenu windows already have hot HWNDs, Direct3D11 swapchains, and Windows 11 Acrylic DWM.
 pub fn warm_up_popup(
     on_ready: impl FnOnce(PopupWindow, &mut App) + 'static,
     cx: &mut App,
@@ -63,7 +67,7 @@ pub fn warm_up_popup(
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: point(px(-10000.), px(-10000.)),
-                size: size(px(MENU_WIDTH), px(DEFAULT_LOADING_HEIGHT)),
+                size: size(px(BASE_MENU_WIDTH), px(DEFAULT_LOADING_HEIGHT)),
             })),
             titlebar: None,
             focus: false,
@@ -72,7 +76,9 @@ pub fn warm_up_popup(
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
-            window_background: WindowBackgroundAppearance::Opaque,
+            // ACCENT_ENABLE_ACRYLICBLURBEHIND: instant Acrylic from Frame 0 on both active root
+            // and SWP_NOACTIVATE submenus (unlike DWMSBT_TRANSIENTWINDOW, never flashes flat grey).
+            window_background: WindowBackgroundAppearance::Blurred,
             ..Default::default()
         };
 
@@ -81,7 +87,7 @@ pub fn warm_up_popup(
             if hwnd_raw != 0 {
                 let hwnd = HWND(hwnd_raw as *mut _);
                 configure_persistent_dwm(hwnd);
-                apply_dwm_theme(hwnd, cx.theme().is_dark(), cx.theme().border);
+                apply_dwm_theme(hwnd, cx.theme().is_dark());
             }
             cx.new(|cx| MenuPanelView::new(level, hwnd_raw, coord_for_view, weak_coord, window, cx))
         });
@@ -134,27 +140,27 @@ pub fn show_menu_popup(
     }
 }
 
-/// Live-updates a named submenu (such as `"More options"`) once asynchronous Windows shell
-/// extensions finish loading in the background.
-pub fn update_submenu_items(
+/// Live-hydrates the active root menu with hoisted Windows `IContextMenu` items, deduplicated
+/// `App extensions`, and preloaded `classic_items` for 0 ms `"Show more options"`.
+pub fn apply_shell_update(
     handle: &PopupWindow,
     seq: u64,
-    submenu_label: &'static str,
-    children: Vec<MenuEntry>,
+    top_actions: Vec<TopAction>,
+    items: Vec<MenuEntry>,
+    classic_items: Vec<MenuEntry>,
     cx: &mut App,
 ) {
     handle.update(cx, |coord, cx| {
-        coord.update_submenu(seq, submenu_label, children, cx);
+        coord.apply_shell_update(seq, top_actions, items, classic_items, cx);
     });
 }
 
-/// Updates DWM dark-mode and 1px rounded border color on all pre-warmed popup windows.
+/// Updates DWM dark-mode Acrylic tint and native Windows 11 border on all pre-warmed popup windows.
 pub fn sync_popup_theme(handle: &PopupWindow, cx: &mut App) {
     let is_dark = cx.theme().is_dark();
-    let border = cx.theme().border;
     for slot in handle.read(cx).panels.iter().flatten() {
         if slot.hwnd_raw != 0 {
-            apply_dwm_theme(HWND(slot.hwnd_raw as *mut _), is_dark, border);
+            apply_dwm_theme(HWND(slot.hwnd_raw as *mut _), is_dark);
         }
     }
 }
@@ -176,7 +182,9 @@ fn extract_hwnd_raw(window: &Window) -> isize {
     }
 }
 
-/// Configures rounded corners and disables DWM's slow ~150ms open/close fade transition once.
+/// Configures 8px Windows 11 rounded corners and disables DWM's slow ~150ms open/close fade.
+/// Acrylic blur is owned by `WindowBackgroundAppearance::Blurred` (`ACCENT_ENABLE_ACRYLICBLURBEHIND`)
+/// so both active root popups and `SWP_NOACTIVATE` submenus render Acrylic immediately with zero grey flash.
 fn configure_persistent_dwm(hwnd: HWND) {
     let corner = DWM_WINDOW_CORNER_PREFERENCE(DWMWCP_ROUND.0);
     let disable_transitions = BOOL(1);
@@ -196,14 +204,10 @@ fn configure_persistent_dwm(hwnd: HWND) {
     }
 }
 
-/// Applies DWM dark mode and exact `theme.border` color to the native Windows 11 rounded border.
-fn apply_dwm_theme(hwnd: HWND, is_dark: bool, border: gpui_kit::Hsla) {
+/// Applies DWM dark/light mode to Acrylic and restores Windows 11's native 1px flyout border.
+fn apply_dwm_theme(hwnd: HWND, is_dark: bool) {
     let use_dark = BOOL::from(is_dark);
-    let rgba = border.to_rgb();
-    let r = (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u32;
-    let g = (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u32;
-    let b = (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u32;
-    let colorref: u32 = r | (g << 8) | (b << 16);
+    let default_border: u32 = DWMWA_COLOR_DEFAULT;
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -214,13 +218,57 @@ fn apply_dwm_theme(hwnd: HWND, is_dark: bool, border: gpui_kit::Hsla) {
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_BORDER_COLOR,
-            (&raw const colorref).cast(),
+            (&raw const default_border).cast(),
             size_of::<u32>() as u32,
         );
     }
 }
 
-fn content_height(entries: &[MenuEntry]) -> f32 {
+fn estimate_width(top_actions: &[TopAction], entries: &[MenuEntry], is_root: bool) -> f32 {
+    let mut w = if is_root {
+        BASE_MENU_WIDTH
+    } else {
+        MIN_SUBMENU_WIDTH
+    };
+
+    if top_actions.len() >= 2 {
+        w = w.max(top_actions.len() as f32 * 64.0 + 8.0);
+    }
+
+    for entry in entries {
+        let needed = match entry {
+            MenuEntry::Item {
+                label, shortcut, ..
+            } => {
+                let sc_w = shortcut
+                    .as_deref()
+                    .map_or(0.0, |s| s.chars().count() as f32 * 6.0 + 16.0);
+                // Left margin+pad (12) + icon (16) + gap (12) + text + right pad+margin (16).
+                56.0 + label.chars().count() as f32 * 6.4 + sc_w
+            }
+            MenuEntry::Submenu { label, .. } => {
+                // Extra 20px for right chevron.
+                76.0 + label.chars().count() as f32 * 6.4
+            }
+            MenuEntry::Separator => 0.0,
+        };
+        if needed > w {
+            w = needed;
+        }
+    }
+
+    w.clamp(MIN_SUBMENU_WIDTH, MAX_MENU_WIDTH).ceil()
+}
+
+fn top_bar_total_height(top_actions: &[TopAction]) -> f32 {
+    if top_actions.is_empty() {
+        0.0
+    } else {
+        TOP_BAR_HEIGHT + SEP_HEIGHT
+    }
+}
+
+fn content_height(top_actions: &[TopAction], entries: &[MenuEntry]) -> f32 {
     let inner: f32 = entries
         .iter()
         .map(|e| match e {
@@ -229,16 +277,25 @@ fn content_height(entries: &[MenuEntry]) -> f32 {
         })
         .sum();
     let gaps = entries.len().saturating_sub(1) as f32 * ROW_GAP;
-    inner + gaps + MENU_PAD * 2.0 + MENU_BORDER
+    let bar = top_bar_total_height(top_actions);
+    let bar_gap = if bar > 0.0 && !entries.is_empty() {
+        ROW_GAP
+    } else {
+        0.0
+    };
+    bar + bar_gap + inner + gaps + MENU_PAD_Y * 2.0
 }
 
-fn estimate_height(entries: &[MenuEntry]) -> f32 {
-    // Add 2px rounding cushion for fractional DPI scales (e.g. 125% / 150%) so the bottom border never clips.
-    (content_height(entries) + 2.0).clamp(48.0, MAX_MENU_HEIGHT)
+fn estimate_height(top_actions: &[TopAction], entries: &[MenuEntry]) -> f32 {
+    // 2px rounding cushion for fractional DPI scales (125% / 150%) so the last item never clips.
+    (content_height(top_actions, entries) + 2.0).clamp(48.0, MAX_MENU_HEIGHT)
 }
 
-fn row_logical_y(entries: &[MenuEntry], row_idx: usize) -> f32 {
-    let mut y = MENU_PAD;
+fn row_logical_y(top_actions: &[TopAction], entries: &[MenuEntry], row_idx: usize) -> f32 {
+    let mut y = MENU_PAD_Y + top_bar_total_height(top_actions);
+    if !top_actions.is_empty() {
+        y += ROW_GAP;
+    }
     for (i, entry) in entries.iter().enumerate() {
         if i == row_idx {
             break;
@@ -275,7 +332,10 @@ fn monitor_work_and_scale(anchor_x: i32, anchor_y: i32) -> (RECT, f32) {
 
     let mut dpi_x: u32 = 96;
     let mut dpi_y: u32 = 96;
-    let scale = if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi_x, &raw mut dpi_y) }.is_ok()
+    let scale = if unsafe {
+        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi_x, &raw mut dpi_y)
+    }
+    .is_ok()
         && dpi_x > 0
     {
         dpi_x as f32 / 96.0
@@ -358,6 +418,13 @@ fn first_selectable(items: &[MenuEntry]) -> Option<usize> {
     })
 }
 
+fn entry_label(entry: &MenuEntry) -> Option<&str> {
+    match entry {
+        MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => Some(label.as_str()),
+        MenuEntry::Separator => None,
+    }
+}
+
 struct PanelSlot {
     handle: WindowHandle<MenuPanelView>,
     hwnd_raw: isize,
@@ -368,6 +435,8 @@ struct PanelSlot {
 struct OpenLevel {
     parent_row: Option<usize>,
     submenu_label: Option<String>,
+    top_actions: Vec<TopAction>,
+    top_images: Vec<Option<Arc<Image>>>,
     items: Vec<MenuEntry>,
     images: Vec<Option<Arc<Image>>>,
     highlighted: Option<usize>,
@@ -375,6 +444,18 @@ struct OpenLevel {
     scale: f32,
     work: RECT,
     version: u64,
+}
+
+fn build_top_images(actions: &[TopAction]) -> Vec<Option<Arc<Image>>> {
+    actions
+        .iter()
+        .map(|a| match &a.icon {
+            Some(MenuIcon::Ico(bytes)) => {
+                Some(Arc::new(Image::from_bytes(ImageFormat::Ico, bytes.clone())))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn build_level_images(items: &[MenuEntry]) -> Vec<Option<Arc<Image>>> {
@@ -396,6 +477,23 @@ fn build_level_images(items: &[MenuEntry]) -> Vec<Option<Arc<Image>>> {
 
 fn resolve_named_icon(name: &str) -> Option<IconName> {
     Some(match name {
+        "layout-grid" => IconName::LayoutGrid,
+        "arrow-up-down" => IconName::ArrowUpDown,
+        "image-play" => IconName::ImagePlay,
+        "circle-plus" => IconName::CirclePlus,
+        "monitor-cog" => IconName::MonitorCog,
+        "paintbrush" => IconName::Paintbrush,
+        "blocks" => IconName::Blocks,
+        "square-arrow-out-up-right" => IconName::SquareArrowOutUpRight,
+        "text-cursor-input" => IconName::TextCursorInput,
+        "share" => IconName::Share,
+        "app-window" => IconName::AppWindow,
+        "forward" => IconName::Forward,
+        "folder-archive" => IconName::FolderArchive,
+        "file-archive" => IconName::FileArchive,
+        "pin" => IconName::Pin,
+        "star" => IconName::Star,
+        "wrench" => IconName::Wrench,
         "folder-open" => IconName::FolderOpen,
         "external-link" => IconName::ExternalLink,
         "square-terminal" => IconName::SquareTerminal,
@@ -424,24 +522,39 @@ fn resolve_named_icon(name: &str) -> Option<IconName> {
 fn fallback_icon_for_label(label: &str) -> Option<IconName> {
     let lower = label.trim().to_ascii_lowercase();
     let base = lower.trim_end_matches("...").trim_end_matches('…').trim();
+    if base == "undo" || base.starts_with("undo ") {
+        return Some(IconName::Undo2);
+    }
     Some(match base {
-        "open" | "open in new window" | "open in new tab" => IconName::ExternalLink,
-        "open with" => IconName::FolderOpen,
-        "edit" | "rename" => IconName::Pencil,
+        "view" => IconName::LayoutGrid,
+        "sort by" => IconName::ArrowUpDown,
+        "next desktop background" => IconName::ImagePlay,
+        "open" | "open in new window" => IconName::ExternalLink,
+        "open in new tab" | "show more options" => IconName::SquareArrowOutUpRight,
+        "open with" => IconName::AppWindow,
+        "send to" => IconName::Forward,
+        "compress to" => IconName::FolderArchive,
+        "pin to quick access" | "unpin from quick access" | "pin to start" | "unpin from start" => {
+            IconName::Pin
+        }
+        "add to favorites" | "remove from favorites" => IconName::Star,
+        "share" => IconName::Share,
+        "edit" => IconName::Pencil,
+        "rename" => IconName::TextCursorInput,
         "cut" => IconName::Scissors,
         "copy" => IconName::Copy,
         "copy as path" | "copy folder path" | "create shortcut" | "shortcut" => IconName::Link,
         "paste" | "paste shortcut" => IconName::ClipboardPaste,
-        "undo" | "undo delete" | "undo rename" | "undo move" | "undo copy" => IconName::Undo2,
         "delete" | "empty recycle bin" => IconName::Trash,
         "refresh" => IconName::RefreshCw,
-        "properties" => IconName::SlidersHorizontal,
-        "new" => IconName::Plus,
+        "properties" => IconName::Wrench,
+        "new" => IconName::CirclePlus,
         "folder" => IconName::FolderPlus,
         "text document" => IconName::FileText,
-        "display settings" => IconName::Monitor,
-        "personalize" => IconName::Palette,
-        "more options" | "show more options" => IconName::Ellipsis,
+        "display settings" => IconName::MonitorCog,
+        "personalize" => IconName::Paintbrush,
+        "app extensions" => IconName::Blocks,
+        "more options" => IconName::Ellipsis,
         "open in terminal" => IconName::SquareTerminal,
         _ => return None,
     })
@@ -461,7 +574,7 @@ fn render_icon_slot(
             .flex_shrink_0()
             .object_fit(ObjectFit::Contain);
         if disabled {
-            el.opacity(0.45).into_any_element()
+            el.opacity(0.42).into_any_element()
         } else {
             el.into_any_element()
         }
@@ -469,17 +582,17 @@ fn render_icon_slot(
         && let Some(icon_name) = resolve_named_icon(name)
     {
         Icon::new(icon_name)
-            .size(px(15.))
+            .size(px(16.))
             .text_color(icon_color)
             .into_any_element()
     } else if checked {
         Icon::new(IconName::Check)
-            .size(px(14.))
+            .size(px(13.))
             .text_color(icon_color)
             .into_any_element()
     } else if let Some(icon_name) = fallback_icon_for_label(label) {
         Icon::new(icon_name)
-            .size(px(15.))
+            .size(px(16.))
             .text_color(icon_color)
             .into_any_element()
     } else {
@@ -505,7 +618,10 @@ enum SessionMode {
     },
     Ready {
         seq: u64,
+        anchor: (i32, i32),
+        flip: FlipLock,
         levels: Vec<OpenLevel>,
+        classic_items: Option<Vec<MenuEntry>>,
         active_level: usize,
         opened_at: Instant,
         was_active: bool,
@@ -604,9 +720,9 @@ impl PopupCoordinator {
         self._blur_task = None;
         self.hide_panels_from(1, cx);
 
-        let logical_height = self.last_logical_height.clamp(180.0, 360.0);
+        let logical_height = self.last_logical_height.clamp(180.0, 380.0);
         let (work, scale) = monitor_work_and_scale(anchor_x, anchor_y);
-        let width_px = (MENU_WIDTH * scale).ceil() as i32;
+        let width_px = (BASE_MENU_WIDTH * scale).ceil() as i32;
         let height_px = (logical_height * scale).ceil() as i32;
         let (x, y, flip) = place_rect(anchor_x, anchor_y, width_px, height_px, work, None);
 
@@ -659,22 +775,28 @@ impl PopupCoordinator {
             _ => (req.x, req.y, None),
         };
 
-        let logical_height = estimate_height(&req.items);
+        let logical_width = estimate_width(&req.top_actions, &req.items, true);
+        let logical_height = estimate_height(&req.top_actions, &req.items);
         self.last_logical_height = logical_height;
 
         let (work, scale) = monitor_work_and_scale(anchor_x, anchor_y);
-        let width_px = (MENU_WIDTH * scale).ceil() as i32;
+        let width_px = (logical_width * scale).ceil() as i32;
         let height_px = (logical_height * scale).ceil() as i32;
-        let (x, y, _) = place_rect(anchor_x, anchor_y, width_px, height_px, work, lock);
+        let (x, y, flip) = place_rect(anchor_x, anchor_y, width_px, height_px, work, lock);
         let version = self.next_panel_version();
+        let top_images = build_top_images(&req.top_actions);
         let images = build_level_images(&req.items);
 
         self.reply = Some(reply);
         self.mode = SessionMode::Ready {
             seq,
+            anchor: (anchor_x, anchor_y),
+            flip,
             levels: vec![OpenLevel {
                 parent_row: None,
                 submenu_label: None,
+                top_actions: req.top_actions,
+                top_images,
                 items: req.items,
                 images,
                 highlighted: None,
@@ -683,6 +805,7 @@ impl PopupCoordinator {
                 work,
                 version,
             }],
+            classic_items: None,
             active_level: 0,
             opened_at: Instant::now(),
             was_active: false,
@@ -693,35 +816,27 @@ impl PopupCoordinator {
         self.panels[0].as_ref().map(|slot| slot.handle)
     }
 
-    fn update_submenu(
+    fn apply_shell_update(
         &mut self,
         seq: u64,
-        submenu_label: &str,
-        children: Vec<MenuEntry>,
+        top_actions: Vec<TopAction>,
+        items: Vec<MenuEntry>,
+        classic_items: Vec<MenuEntry>,
         cx: &mut Context<Self>,
     ) {
-        let resolved = if children.is_empty() {
-            vec![MenuEntry::Item {
-                id: 0,
-                label: "No additional options".into(),
-                shortcut: None,
-                disabled: true,
-                checked: false,
-                icon: None,
-            }]
-        } else {
-            children
-        };
-
-        let next_ver = self.next_panel_version();
+        let next_ver_child = self.next_panel_version();
         let scroll_y = self.panel_scroll_y(0);
+        let mut reposition_level0: Option<(i32, i32, i32, i32)> = None;
         let mut reposition_level1: Option<(i32, i32, i32, i32)> = None;
-        let mut truncated_deeper = false;
+        let mut hide_from: Option<usize> = None;
 
         {
             let SessionMode::Ready {
                 seq: current_seq,
+                anchor,
+                flip,
                 levels,
+                classic_items: stored_classic,
                 active_level,
                 ..
             } = &mut self.mode
@@ -732,63 +847,184 @@ impl PopupCoordinator {
                 return;
             }
 
-            if let Some(root) = levels.first_mut() {
-                for entry in &mut root.items {
+            if !classic_items.is_empty() {
+                *stored_classic = Some(classic_items);
+            }
+
+            let Some(root) = levels.first_mut() else {
+                return;
+            };
+
+            let prev_highlight_label = root
+                .highlighted
+                .and_then(|i| root.items.get(i))
+                .and_then(entry_label)
+                .map(str::to_owned);
+
+            let new_w = (estimate_width(&top_actions, &items, true) * root.scale).ceil() as i32;
+            let new_h = (estimate_height(&top_actions, &items) * root.scale).ceil() as i32;
+            let (rx, ry, _) = place_rect(anchor.0, anchor.1, new_w, new_h, root.work, Some(*flip));
+            let new_rect = (rx, ry, new_w, new_h);
+            if new_rect != root.rect {
+                root.rect = new_rect;
+                reposition_level0 = Some(new_rect);
+            }
+
+            root.top_images = build_top_images(&top_actions);
+            root.top_actions = top_actions;
+            root.images = build_level_images(&items);
+            root.items = items;
+            root.highlighted = prev_highlight_label.and_then(|lbl| {
+                root.items
+                    .iter()
+                    .position(|e| entry_label(e) == Some(lbl.as_str()))
+            });
+
+            // If a level-1 submenu was already hovered open while loading, refresh it in-place.
+            if levels.len() > 1
+                && let Some(open_lbl) = levels[1].submenu_label.clone()
+            {
+                let found = levels[0].items.iter().enumerate().find_map(|(i, e)| {
                     if let MenuEntry::Submenu {
-                        label,
-                        children: existing,
-                        ..
-                    } = entry
-                        && label == submenu_label
+                        label, children, ..
+                    } = e
+                        && label == &open_lbl
                     {
-                        *existing = resolved.clone();
+                        Some((i, children.clone()))
+                    } else {
+                        None
+                    }
+                });
+
+                match found {
+                    Some((new_parent_row, children)) if !children.is_empty() => {
+                        if levels.len() > 2 {
+                            levels.truncate(2);
+                            *active_level = (*active_level).min(1);
+                            hide_from = Some(2);
+                        }
+                        let parent_rect = levels[0].rect;
+                        let parent_scale = levels[0].scale;
+                        let parent_work = levels[0].work;
+                        let row_y =
+                            (row_logical_y(&levels[0].top_actions, &levels[0].items, new_parent_row)
+                                + scroll_y)
+                                .max(0.0);
+                        let row_top_px = parent_rect.1 + (row_y * parent_scale).round() as i32;
+                        let child_w =
+                            (estimate_width(&[], &children, false) * parent_scale).ceil() as i32;
+                        let child_h =
+                            (estimate_height(&[], &children) * parent_scale).ceil() as i32;
+                        let overlap_px = (SUBMENU_OVERLAP * parent_scale).round() as i32;
+                        let pad_top_px = (MENU_PAD_Y * parent_scale).round() as i32;
+                        let (cx_pos, cy_pos) = place_submenu_rect(
+                            parent_rect,
+                            row_top_px,
+                            child_w,
+                            child_h,
+                            overlap_px,
+                            pad_top_px,
+                            parent_work,
+                        );
+                        levels[1].parent_row = Some(new_parent_row);
+                        levels[1].images = build_level_images(&children);
+                        levels[1].items = children;
+                        levels[1].highlighted = None;
+                        levels[1].rect = (cx_pos, cy_pos, child_w, child_h);
+                        levels[1].version = next_ver_child;
+                        reposition_level1 = Some((cx_pos, cy_pos, child_w, child_h));
+                    }
+                    _ => {
+                        levels.truncate(1);
+                        *active_level = 0;
+                        hide_from = Some(1);
                     }
                 }
             }
-
-            if levels.len() > 1 && levels[1].submenu_label.as_deref() == Some(submenu_label) {
-                if levels.len() > 2 {
-                    levels.truncate(2);
-                    *active_level = (*active_level).min(1);
-                    truncated_deeper = true;
-                }
-                let parent_rect = levels[0].rect;
-                let parent_scale = levels[0].scale;
-                let parent_work = levels[0].work;
-                let parent_row = levels[1].parent_row.unwrap_or(0);
-                let row_y = (row_logical_y(&levels[0].items, parent_row) + scroll_y).max(0.0);
-                let row_top_px = parent_rect.1 + (row_y * parent_scale).round() as i32;
-
-                let child_h = (estimate_height(&resolved) * parent_scale).ceil() as i32;
-                let child_w = (MENU_WIDTH * parent_scale).ceil() as i32;
-                let overlap_px = (SUBMENU_OVERLAP * parent_scale).round() as i32;
-                let pad_top_px = (MENU_PAD * parent_scale).round() as i32;
-                let (cx_pos, cy_pos) = place_submenu_rect(
-                    parent_rect,
-                    row_top_px,
-                    child_w,
-                    child_h,
-                    overlap_px,
-                    pad_top_px,
-                    parent_work,
-                );
-
-                levels[1].images = build_level_images(&resolved);
-                levels[1].items = resolved;
-                levels[1].highlighted = None;
-                levels[1].rect = (cx_pos, cy_pos, child_w, child_h);
-                levels[1].version = next_ver;
-                reposition_level1 = Some((cx_pos, cy_pos, child_w, child_h));
-            }
         }
 
-        if truncated_deeper {
-            self.hide_panels_from(2, cx);
+        if let Some(from) = hide_from {
+            self.hide_panels_from(from, cx);
+        }
+        if let Some((x, y, w, h)) = reposition_level0 {
+            self.queue_show_panel(0, x, y, w, h, false, cx);
         }
         if let Some((x, y, w, h)) = reposition_level1 {
             self.queue_show_panel(1, x, y, w, h, false, cx);
         }
         cx.notify();
+    }
+
+    /// Handles clicking or pressing Enter on an item. `"Show more options"` swaps the popup
+    /// in-place in 0 ms when the classic `IContextMenu` items are already loaded.
+    fn activate_item(&mut self, id: u32, cx: &mut Context<Self>) {
+        if id == CMD_SHOW_MORE_OPTIONS && self.switch_to_classic_in_place(cx) {
+            return;
+        }
+        self.finish(id, cx);
+    }
+
+    fn switch_to_classic_in_place(&mut self, cx: &mut Context<Self>) -> bool {
+        let next_ver = self.next_panel_version();
+        let rect_to_show = {
+            let SessionMode::Ready {
+                anchor,
+                flip,
+                levels,
+                classic_items,
+                active_level,
+                ..
+            } = &mut self.mode
+            else {
+                return false;
+            };
+            let Some(classic) = classic_items.take() else {
+                return false;
+            };
+            if classic.is_empty() {
+                return false;
+            }
+            let Some(root) = levels.first() else {
+                return false;
+            };
+            let scale = root.scale;
+            let work = root.work;
+            let w_px = (estimate_width(&[], &classic, true) * scale).ceil() as i32;
+            let h_px = (estimate_height(&[], &classic) * scale).ceil() as i32;
+            let (x, y, _) = place_rect(anchor.0, anchor.1, w_px, h_px, work, Some(*flip));
+            let images = build_level_images(&classic);
+
+            levels.clear();
+            levels.push(OpenLevel {
+                parent_row: None,
+                submenu_label: None,
+                top_actions: Vec::new(),
+                top_images: Vec::new(),
+                items: classic,
+                images,
+                highlighted: None,
+                rect: (x, y, w_px, h_px),
+                scale,
+                work,
+                version: next_ver,
+            });
+            *active_level = 0;
+            (x, y, w_px, h_px)
+        };
+
+        self._hover_task = None;
+        self.hide_panels_from(1, cx);
+        self.queue_show_panel(
+            0,
+            rect_to_show.0,
+            rect_to_show.1,
+            rect_to_show.2,
+            rect_to_show.3,
+            true,
+            cx,
+        );
+        cx.notify();
+        true
     }
 
     fn panel_scroll_y(&self, level: usize) -> f32 {
@@ -838,6 +1074,38 @@ impl PopupCoordinator {
                 }
             });
         }));
+    }
+
+    fn on_hover_top_bar(&mut self, cx: &mut Context<Self>) {
+        let (seq, has_child) = match &mut self.mode {
+            SessionMode::Ready {
+                seq,
+                levels,
+                active_level,
+                ..
+            } => {
+                if let Some(root) = levels.first_mut() {
+                    root.highlighted = None;
+                }
+                *active_level = 0;
+                (*seq, levels.len() > 1)
+            }
+            _ => return,
+        };
+        self._hover_task = None;
+        cx.notify();
+        if has_child {
+            self._hover_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(SUBMENU_CLOSE_DELAY_MS))
+                    .await;
+                let _ = this.update(cx, |coord, cx| {
+                    if matches!(coord.mode, SessionMode::Ready { seq: s, .. } if s == seq) {
+                        coord.close_levels_from(1, cx);
+                    }
+                });
+            }));
+        }
     }
 
     fn on_hover_row(&mut self, level: usize, idx: usize, cx: &mut Context<Self>) {
@@ -947,13 +1215,14 @@ impl PopupCoordinator {
             let parent_rect = parent.rect;
             let parent_scale = parent.scale;
             let parent_work = parent.work;
-            let visible_row_y = (row_logical_y(&parent.items, row_idx) + scroll_y).max(0.0);
+            let visible_row_y =
+                (row_logical_y(&parent.top_actions, &parent.items, row_idx) + scroll_y).max(0.0);
             let row_top_px = parent_rect.1 + (visible_row_y * parent_scale).round() as i32;
 
-            let child_w = (MENU_WIDTH * parent_scale).ceil() as i32;
-            let child_h = (estimate_height(&children) * parent_scale).ceil() as i32;
+            let child_w = (estimate_width(&[], &children, false) * parent_scale).ceil() as i32;
+            let child_h = (estimate_height(&[], &children) * parent_scale).ceil() as i32;
             let overlap_px = (SUBMENU_OVERLAP * parent_scale).round() as i32;
-            let pad_top_px = (MENU_PAD * parent_scale).round() as i32;
+            let pad_top_px = (MENU_PAD_Y * parent_scale).round() as i32;
             let (x, y) = place_submenu_rect(
                 parent_rect,
                 row_top_px,
@@ -977,6 +1246,8 @@ impl PopupCoordinator {
             levels.push(OpenLevel {
                 parent_row: Some(row_idx),
                 submenu_label: Some(label),
+                top_actions: Vec::new(),
+                top_images: Vec::new(),
                 items: children,
                 images,
                 highlighted,
@@ -1123,8 +1394,6 @@ impl PopupCoordinator {
                     return;
                 }
                 let hwnd = HWND(hwnd_raw as *mut _);
-                // Add Win32 non-client frame delta so client area matches (width_px, height_px)
-                // exactly and short menus never clip or trigger spurious scrolling.
                 let mut wr = RECT::default();
                 let mut cr = RECT::default();
                 let (nc_w, nc_h) = if unsafe {
@@ -1287,7 +1556,7 @@ impl PopupCoordinator {
 
                 if let Some((lvl, idx, maybe_id)) = action {
                     match maybe_id {
-                        Some(id) => self.finish(id, cx),
+                        Some(id) => self.activate_item(id, cx),
                         None => self.open_submenu_at(lvl, idx, true, cx),
                     }
                 }
@@ -1366,6 +1635,12 @@ impl MenuPanelView {
 
     fn render_loading(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let divider = theme
+            .foreground
+            .opacity(if theme.is_dark() { 0.09 } else { 0.08 });
+        let skel = theme
+            .foreground
+            .opacity(if theme.is_dark() { 0.12 } else { 0.10 });
         let widths: &[Option<f32>] = &[
             Some(96.0),
             Some(142.0),
@@ -1377,23 +1652,23 @@ impl MenuPanelView {
             Some(104.0),
         ];
 
-        let mut list = v_flex().w_full().p(px(MENU_PAD)).gap(px(ROW_GAP));
+        let mut list = v_flex().w_full().py(px(MENU_PAD_Y)).gap(px(ROW_GAP));
         for (i, width) in widths.iter().enumerate() {
             match width {
                 None => {
-                    list = list.child(div().w_full().h(px(1.)).my(px(4.)).bg(theme.border));
+                    list = list.child(div().w_full().h(px(1.)).my(px(3.)).bg(divider));
                 }
                 Some(w) => {
                     list = list.child(
                         h_flex()
                             .id(("skel-row", i))
-                            .w_full()
+                            .mx(px(ROW_MARGIN_X))
                             .h(px(ROW_HEIGHT))
-                            .px(px(10.))
-                            .gap(px(8.))
+                            .px(px(8.))
+                            .gap(px(12.))
                             .items_center()
-                            .child(div().w(px(16.)).h(px(16.)).rounded(px(4.)).bg(theme.muted).flex_shrink_0())
-                            .child(div().w(px(*w)).h(px(10.)).rounded(px(4.)).bg(theme.muted)),
+                            .child(div().w(px(16.)).h(px(16.)).rounded(px(4.)).bg(skel).flex_shrink_0())
+                            .child(div().w(px(*w)).h(px(10.)).rounded(px(4.)).bg(skel)),
                     );
                 }
             }
@@ -1405,12 +1680,24 @@ impl MenuPanelView {
 impl Render for MenuPanelView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let is_dark = theme.is_dark();
         let level = self.level;
+
+        // Windows 11 WinUI 3 Acrylic tint & subtle surface tokens from `cx.theme()` semantic colors.
+        let surface_tint = theme.popover.opacity(if is_dark { 0.74 } else { 0.80 });
+        let fg = theme.foreground;
+        let disabled_fg = fg.opacity(0.38);
+        let secondary_fg = fg.opacity(0.62);
+        let icon_fg = fg.opacity(0.90);
+        let hover_bg = fg.opacity(if is_dark { 0.08 } else { 0.05 });
+        let divider_bg = fg.opacity(if is_dark { 0.09 } else { 0.08 });
 
         enum PanelSnapshot {
             Hidden,
             Loading,
             Ready {
+                top_actions: Vec<TopAction>,
+                top_images: Vec<Option<Arc<Image>>>,
                 items: Vec<MenuEntry>,
                 images: Vec<Option<Arc<Image>>>,
                 highlighted: Option<usize>,
@@ -1424,6 +1711,8 @@ impl Render for MenuPanelView {
             SessionMode::Loading { .. } => PanelSnapshot::Hidden,
             SessionMode::Ready { levels, .. } => match levels.get(level) {
                 Some(panel) => PanelSnapshot::Ready {
+                    top_actions: panel.top_actions.clone(),
+                    top_images: panel.top_images.clone(),
                     items: panel.items.clone(),
                     images: panel.images.clone(),
                     highlighted: panel.highlighted,
@@ -1434,26 +1723,112 @@ impl Render for MenuPanelView {
         };
 
         let needs_scroll = match &snapshot {
-            PanelSnapshot::Ready { items, .. } => content_height(items) > MAX_MENU_HEIGHT,
+            PanelSnapshot::Ready {
+                top_actions, items, ..
+            } => content_height(top_actions, items) > MAX_MENU_HEIGHT,
             _ => false,
         };
 
         let body = match snapshot {
-            PanelSnapshot::Hidden => div().size_full().bg(theme.popover).into_any_element(),
+            PanelSnapshot::Hidden => div().size_full().into_any_element(),
             PanelSnapshot::Loading => self.render_loading(cx).into_any_element(),
             PanelSnapshot::Ready {
+                top_actions,
+                top_images,
                 items,
                 images,
                 highlighted,
                 open_child_row,
             } => {
-                let mut list = v_flex().w_full().p(px(MENU_PAD)).gap(px(ROW_GAP));
+                let mut list = v_flex().w_full().py(px(MENU_PAD_Y)).gap(px(ROW_GAP));
+
+                // Windows 11 24H2+ top command bar (icon above label + vertical dividers).
+                if !top_actions.is_empty() {
+                    let count = top_actions.len();
+                    let mut bar = h_flex()
+                        .w_full()
+                        .h(px(TOP_BAR_HEIGHT))
+                        .px(px(ROW_MARGIN_X))
+                        .py(px(3.))
+                        .items_center();
+
+                    for (idx, action) in top_actions.into_iter().enumerate() {
+                        let cached_img = top_images.get(idx).and_then(|i| i.as_ref());
+                        let btn_icon_color = if action.disabled {
+                            disabled_fg
+                        } else {
+                            icon_fg
+                        };
+                        let btn_text_color = if action.disabled { disabled_fg } else { fg };
+                        let action_id = action.id;
+                        let icon_el = render_icon_slot(
+                            action.icon.as_ref(),
+                            cached_img,
+                            &action.label,
+                            false,
+                            action.disabled,
+                            btn_icon_color,
+                        );
+
+                        let btn = v_flex()
+                            .id(("top-action", (idx as u64) << 32 | u64::from(action_id)))
+                            .flex_1()
+                            .h_full()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(4.))
+                            .rounded(px(4.))
+                            .bg(transparent_black())
+                            .child(icon_el)
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .line_height(px(13.))
+                                    .text_color(btn_text_color)
+                                    .child(SharedString::from(action.label)),
+                            );
+
+                        let btn = if !action.disabled {
+                            btn.hover(move |s| s.bg(hover_bg))
+                                .on_mouse_move(cx.listener(|this, _, _, cx| {
+                                    this.coordinator.update(cx, |coord, cx| {
+                                        coord.on_hover_top_bar(cx);
+                                    });
+                                }))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.coordinator.update(cx, |coord, cx| {
+                                        coord.activate_item(action_id, cx);
+                                    });
+                                }))
+                        } else {
+                            btn
+                        };
+
+                        bar = bar.child(btn);
+                        if idx + 1 < count {
+                            bar = bar.child(
+                                div()
+                                    .w(px(1.))
+                                    .h(px(30.))
+                                    .mx(px(1.))
+                                    .flex_shrink_0()
+                                    .bg(divider_bg),
+                            );
+                        }
+                    }
+
+                    list = list.child(bar);
+                    if !items.is_empty() {
+                        list = list.child(div().w_full().h(px(1.)).my(px(3.)).bg(divider_bg));
+                    }
+                }
 
                 for (idx, entry) in items.into_iter().enumerate() {
                     let cached_image = images.get(idx).and_then(|img| img.as_ref());
                     match entry {
                         MenuEntry::Separator => {
-                            list = list.child(div().w_full().h(px(1.)).my(px(4.)).bg(theme.border));
+                            // Full-bleed edge-to-edge separator matching Windows 11 MenuFlyout.
+                            list = list.child(div().w_full().h(px(1.)).my(px(3.)).bg(divider_bg));
                         }
                         MenuEntry::Item {
                             id,
@@ -1464,36 +1839,26 @@ impl Render for MenuPanelView {
                             icon,
                         } => {
                             let is_highlighted = highlighted == Some(idx);
-                            let icon_color = if disabled {
-                                theme.muted_foreground.opacity(0.5)
-                            } else if is_highlighted {
-                                theme.popover_foreground
-                            } else {
-                                theme.muted_foreground
-                            };
+                            let icon_color = if disabled { disabled_fg } else { icon_fg };
                             let row = h_flex()
                                 .id(("menu-item", (idx as u64) << 32 | u64::from(id)))
-                                .w_full()
+                                .mx(px(ROW_MARGIN_X))
                                 .h(px(ROW_HEIGHT))
-                                .px(px(10.))
-                                .gap(px(8.))
+                                .px(px(8.))
+                                .gap(px(12.))
                                 .items_center()
                                 .justify_between()
-                                .rounded(px(5.))
-                                .text_sm()
-                                .text_color(if disabled {
-                                    theme.muted_foreground
-                                } else {
-                                    theme.popover_foreground
-                                })
+                                .rounded(px(4.))
+                                .text_size(px(14.))
+                                .text_color(if disabled { disabled_fg } else { fg })
                                 .bg(if is_highlighted && !disabled {
-                                    theme.accent
+                                    hover_bg
                                 } else {
-                                    theme.popover
+                                    transparent_black()
                                 });
 
                             let row = if !disabled {
-                                row.hover(|s| s.bg(theme.accent))
+                                row.hover(move |s| s.bg(hover_bg))
                                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
                                         this.coordinator.update(cx, |coord, cx| {
                                             coord.on_hover_row(level, idx, cx);
@@ -1501,7 +1866,7 @@ impl Render for MenuPanelView {
                                     }))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.coordinator.update(cx, |coord, cx| {
-                                            coord.finish(id, cx);
+                                            coord.activate_item(id, cx);
                                         });
                                     }))
                             } else {
@@ -1519,7 +1884,7 @@ impl Render for MenuPanelView {
                             let left = h_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .gap(px(8.))
+                                .gap(px(12.))
                                 .items_center()
                                 .child(icon_el)
                                 .child(div().truncate().min_w_0().child(SharedString::from(label)));
@@ -1529,8 +1894,8 @@ impl Render for MenuPanelView {
                                 row.child(
                                     div()
                                         .flex_shrink_0()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
+                                        .text_size(px(12.))
+                                        .text_color(if disabled { disabled_fg } else { secondary_fg })
                                         .child(shortcut),
                                 )
                             } else {
@@ -1547,37 +1912,27 @@ impl Render for MenuPanelView {
                             let is_highlighted =
                                 highlighted == Some(idx) || open_child_row == Some(idx);
                             let can_open = !disabled && !children.is_empty();
-                            let icon_color = if !can_open {
-                                theme.muted_foreground.opacity(0.5)
-                            } else if is_highlighted {
-                                theme.popover_foreground
-                            } else {
-                                theme.muted_foreground
-                            };
+                            let icon_color = if !can_open { disabled_fg } else { icon_fg };
 
                             let row = h_flex()
                                 .id(("menu-sub", idx))
-                                .w_full()
+                                .mx(px(ROW_MARGIN_X))
                                 .h(px(ROW_HEIGHT))
-                                .px(px(10.))
-                                .gap(px(8.))
+                                .px(px(8.))
+                                .gap(px(12.))
                                 .items_center()
                                 .justify_between()
-                                .rounded(px(5.))
-                                .text_sm()
-                                .text_color(if !can_open {
-                                    theme.muted_foreground
-                                } else {
-                                    theme.popover_foreground
-                                })
+                                .rounded(px(4.))
+                                .text_size(px(14.))
+                                .text_color(if !can_open { disabled_fg } else { fg })
                                 .bg(if is_highlighted && can_open {
-                                    theme.accent
+                                    hover_bg
                                 } else {
-                                    theme.popover
+                                    transparent_black()
                                 });
 
                             let row = if can_open {
-                                row.hover(|s| s.bg(theme.accent))
+                                row.hover(move |s| s.bg(hover_bg))
                                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
                                         this.coordinator.update(cx, |coord, cx| {
                                             coord.on_hover_row(level, idx, cx);
@@ -1606,7 +1961,7 @@ impl Render for MenuPanelView {
                                     h_flex()
                                         .flex_1()
                                         .min_w_0()
-                                        .gap(px(8.))
+                                        .gap(px(12.))
                                         .items_center()
                                         .child(icon_el)
                                         .child(
@@ -1618,8 +1973,8 @@ impl Render for MenuPanelView {
                                 )
                                 .child(
                                     Icon::new(IconName::ChevronRight)
-                                        .size(px(14.))
-                                        .text_color(theme.muted_foreground),
+                                        .size(px(12.))
+                                        .text_color(if !can_open { disabled_fg } else { secondary_fg }),
                                 ),
                             );
                         }
@@ -1629,12 +1984,13 @@ impl Render for MenuPanelView {
             }
         };
 
-        // Let Windows 11 DWM (`DWMWCP_ROUND` + `DWMWA_BORDER_COLOR`) own the rounded corners and
-        // 1px border so the opaque swapchain fills edge-to-edge with no unpainted corner pixels.
+        // Paint Windows 11 Acrylic dark/light tint over `ACCENT_ENABLE_ACRYLICBLURBEHIND`
+        // so both active root popups and `SWP_NOACTIVATE` submenus match native contrast immediately.
         let root = div()
             .id(("rustclick-popup-root", level))
             .size_full()
-            .bg(theme.popover);
+            .font_family("Segoe UI Variable")
+            .bg(surface_tint);
 
         let root = if needs_scroll {
             root.overflow_y_scroll().track_scroll(&self.scroll)
@@ -1660,11 +2016,11 @@ mod tests {
             right: 1920,
             bottom: 1080,
         };
-        let (x1, y1, flip) = place_rect(500, 950, 256, 260, work, None);
+        let (x1, y1, flip) = place_rect(500, 950, 272, 260, work, None);
         assert!(!flip.flip_x && flip.flip_y);
         assert_eq!((x1, y1), (500, 690));
 
-        let (x2, y2, _) = place_rect(500, 950, 256, 120, work, Some(flip));
+        let (x2, y2, _) = place_rect(500, 950, 272, 120, work, Some(flip));
         assert_eq!((x2, y2), (500, 830));
     }
 
@@ -1676,14 +2032,39 @@ mod tests {
             right: 1920,
             bottom: 1080,
         };
-        // Normal case: opens to the right of parent with 2px overlap, aligned to row top.
-        let (x, y) = place_submenu_rect((400, 200, 256, 300), 310, 256, 180, 2, 5, work);
-        assert_eq!((x, y), (654, 305));
+        let (x, y) = place_submenu_rect((400, 200, 272, 300), 310, 256, 180, 2, 4, work);
+        assert_eq!((x, y), (670, 306));
 
-        // Near right edge: flips to the left side of parent.
         let (x_left, y_clamped) =
-            place_submenu_rect((1700, 800, 256, 260), 980, 256, 240, 2, 5, work);
+            place_submenu_rect((1700, 800, 272, 260), 980, 256, 240, 2, 4, work);
         assert_eq!(x_left, 1446);
         assert_eq!(y_clamped, 840);
+    }
+
+    #[test]
+    fn width_and_row_y_account_for_top_command_bar() {
+        let actions: Vec<TopAction> = ["Cut", "Copy", "Rename", "Share", "Delete"]
+            .iter()
+            .enumerate()
+            .map(|(i, lbl)| TopAction {
+                id: i as u32 + 1,
+                label: (*lbl).into(),
+                disabled: false,
+                icon: None,
+            })
+            .collect();
+        let items = vec![MenuEntry::Item {
+            id: 10,
+            label: "Open".into(),
+            shortcut: Some("Enter".into()),
+            disabled: false,
+            checked: false,
+            icon: None,
+        }];
+        assert_eq!(estimate_width(&actions, &items, true), 328.0);
+        assert_eq!(
+            row_logical_y(&actions, &items, 0),
+            MENU_PAD_Y + TOP_BAR_HEIGHT + SEP_HEIGHT + ROW_GAP
+        );
     }
 }
