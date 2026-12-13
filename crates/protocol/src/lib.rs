@@ -87,6 +87,16 @@ pub struct MenuRequest {
     pub items: Vec<MenuEntry>,
 }
 
+/// Visual icon attached to a menu entry.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum MenuIcon {
+    /// Named bundled SVG icon (e.g. `"copy"`, `"scissors"`, `"trash"`).
+    Named(String),
+    /// Raw 32-bit BGRA ICO image bytes extracted from a Win32 `HBITMAP`.
+    Ico(Vec<u8>),
+}
+
 /// One entry in a context menu.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -97,11 +107,15 @@ pub enum MenuEntry {
         shortcut: Option<String>,
         disabled: bool,
         checked: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<MenuIcon>,
     },
     Submenu {
         label: String,
         disabled: bool,
         children: Vec<MenuEntry>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<MenuIcon>,
     },
     Separator,
 }
@@ -153,11 +167,13 @@ pub fn tidy_entries(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
                 label,
                 disabled,
                 children,
+                icon,
             } => {
                 out.push(MenuEntry::Submenu {
                     label,
                     disabled,
                     children: tidy_entries(children),
+                    icon,
                 });
             }
             item @ MenuEntry::Item { .. } => out.push(item),
@@ -196,6 +212,7 @@ mod tests {
                 shortcut: None,
                 disabled: false,
                 checked: false,
+                icon: None,
             },
             MenuEntry::Separator,
             MenuEntry::Separator,
@@ -205,6 +222,7 @@ mod tests {
                 shortcut: Some("Ctrl+C".into()),
                 disabled: false,
                 checked: false,
+                icon: Some(MenuIcon::Named("copy".into())),
             },
             MenuEntry::Separator,
         ];
@@ -224,6 +242,7 @@ mod tests {
                 shortcut: Some("Alt+Enter".into()),
                 disabled: false,
                 checked: false,
+                icon: Some(MenuIcon::Named("sliders-horizontal".into())),
             }],
         };
         let json = serde_json::to_vec(&req).unwrap();

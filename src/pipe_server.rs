@@ -254,6 +254,7 @@ mod tests {
                 shortcut: None,
                 disabled: false,
                 checked: false,
+                icon: None,
             }],
         };
         let legacy_bytes = serde_json::to_vec(&legacy).unwrap();

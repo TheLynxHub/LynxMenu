@@ -3,16 +3,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext as _, Bounds, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
-    px, size,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Image, ImageFormat,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    Subscription, Task,
+    WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, div, img, point, px, size,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use rustclick_protocol::{MenuEntry, MenuRequest};
+use rustclick_protocol::{MenuEntry, MenuIcon, MenuRequest};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -324,11 +326,131 @@ struct OpenLevel {
     parent_row: Option<usize>,
     submenu_label: Option<String>,
     items: Vec<MenuEntry>,
+    images: Vec<Option<Arc<Image>>>,
     highlighted: Option<usize>,
     rect: (i32, i32, i32, i32),
     scale: f32,
     work: RECT,
     version: u64,
+}
+
+fn build_level_images(items: &[MenuEntry]) -> Vec<Option<Arc<Image>>> {
+    items
+        .iter()
+        .map(|entry| match entry {
+            MenuEntry::Item {
+                icon: Some(MenuIcon::Ico(bytes)),
+                ..
+            }
+            | MenuEntry::Submenu {
+                icon: Some(MenuIcon::Ico(bytes)),
+                ..
+            } => Some(Arc::new(Image::from_bytes(ImageFormat::Ico, bytes.clone()))),
+            _ => None,
+        })
+        .collect()
+}
+
+fn resolve_named_icon(name: &str) -> Option<IconName> {
+    Some(match name {
+        "folder-open" => IconName::FolderOpen,
+        "external-link" => IconName::ExternalLink,
+        "square-terminal" => IconName::SquareTerminal,
+        "scissors" => IconName::Scissors,
+        "copy" => IconName::Copy,
+        "link" => IconName::Link,
+        "clipboard-paste" => IconName::ClipboardPaste,
+        "undo-2" => IconName::Undo2,
+        "pencil" => IconName::Pencil,
+        "trash" => IconName::Trash,
+        "refresh-cw" => IconName::RefreshCw,
+        "sliders-horizontal" => IconName::SlidersHorizontal,
+        "plus" => IconName::Plus,
+        "folder-plus" => IconName::FolderPlus,
+        "file-text" => IconName::FileText,
+        "monitor" => IconName::Monitor,
+        "palette" => IconName::Palette,
+        "ellipsis" => IconName::Ellipsis,
+        "folder" => IconName::Folder,
+        "file" => IconName::File,
+        "settings" => IconName::Settings,
+        _ => return None,
+    })
+}
+
+fn fallback_icon_for_label(label: &str) -> Option<IconName> {
+    let lower = label.trim().to_ascii_lowercase();
+    let base = lower.trim_end_matches("...").trim_end_matches('…').trim();
+    Some(match base {
+        "open" | "open in new window" | "open in new tab" => IconName::ExternalLink,
+        "open with" => IconName::FolderOpen,
+        "edit" | "rename" => IconName::Pencil,
+        "cut" => IconName::Scissors,
+        "copy" => IconName::Copy,
+        "copy as path" | "copy folder path" | "create shortcut" => IconName::Link,
+        "paste" | "paste shortcut" => IconName::ClipboardPaste,
+        "undo" | "undo delete" | "undo rename" | "undo move" | "undo copy" => IconName::Undo2,
+        "delete" | "empty recycle bin" => IconName::Trash,
+        "refresh" => IconName::RefreshCw,
+        "properties" => IconName::SlidersHorizontal,
+        "new" => IconName::Plus,
+        "folder" => IconName::FolderPlus,
+        "text document" => IconName::FileText,
+        "display settings" => IconName::Monitor,
+        "personalize" => IconName::Palette,
+        "more options" | "show more options" => IconName::Ellipsis,
+        "open in terminal" => IconName::SquareTerminal,
+        _ => return None,
+    })
+}
+
+fn render_icon_slot(
+    icon: Option<&MenuIcon>,
+    cached_image: Option<&Arc<Image>>,
+    label: &str,
+    checked: bool,
+    disabled: bool,
+    icon_color: gpui_kit::Hsla,
+) -> AnyElement {
+    let inner = if let Some(image) = cached_image {
+        let el = img(Arc::clone(image))
+            .size(px(16.))
+            .flex_shrink_0()
+            .object_fit(ObjectFit::Contain);
+        if disabled {
+            el.opacity(0.45).into_any_element()
+        } else {
+            el.into_any_element()
+        }
+    } else if let Some(MenuIcon::Named(name)) = icon
+        && let Some(icon_name) = resolve_named_icon(name)
+    {
+        Icon::new(icon_name)
+            .size(px(15.))
+            .text_color(icon_color)
+            .into_any_element()
+    } else if checked {
+        Icon::new(IconName::Check)
+            .size(px(14.))
+            .text_color(icon_color)
+            .into_any_element()
+    } else if let Some(icon_name) = fallback_icon_for_label(label) {
+        Icon::new(icon_name)
+            .size(px(15.))
+            .text_color(icon_color)
+            .into_any_element()
+    } else {
+        div().size(px(16.)).into_any_element()
+    };
+
+    h_flex()
+        .w(px(16.))
+        .h(px(16.))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .child(inner)
+        .into_any_element()
 }
 
 enum SessionMode {
@@ -502,6 +624,7 @@ impl PopupCoordinator {
         let height_px = (logical_height * scale).ceil() as i32;
         let (x, y, _) = place_rect(anchor_x, anchor_y, width_px, height_px, work, lock);
         let version = self.next_panel_version();
+        let images = build_level_images(&req.items);
 
         self.reply = Some(reply);
         self.mode = SessionMode::Ready {
@@ -510,6 +633,7 @@ impl PopupCoordinator {
                 parent_row: None,
                 submenu_label: None,
                 items: req.items,
+                images,
                 highlighted: None,
                 rect: (x, y, width_px, height_px),
                 scale,
@@ -540,6 +664,7 @@ impl PopupCoordinator {
                 shortcut: None,
                 disabled: true,
                 checked: false,
+                icon: None,
             }]
         } else {
             children
@@ -605,6 +730,7 @@ impl PopupCoordinator {
                     parent_work,
                 );
 
+                levels[1].images = build_level_images(&resolved);
                 levels[1].items = resolved;
                 levels[1].highlighted = None;
                 levels[1].rect = (cx_pos, cy_pos, child_w, child_h);
@@ -766,6 +892,7 @@ impl PopupCoordinator {
                 label,
                 disabled: false,
                 children,
+                ..
             }) = parent.items.get(row_idx).cloned()
             else {
                 return;
@@ -802,11 +929,13 @@ impl PopupCoordinator {
             };
 
             let had_deeper = levels.len() > child_level + 1;
+            let images = build_level_images(&children);
             levels.truncate(child_level);
             levels.push(OpenLevel {
                 parent_row: Some(row_idx),
                 submenu_label: Some(label),
                 items: children,
+                images,
                 highlighted,
                 rect: (x, y, child_w, child_h),
                 scale: parent_scale,
@@ -1159,7 +1288,7 @@ impl MenuPanelView {
                             .px(px(10.))
                             .gap(px(8.))
                             .items_center()
-                            .child(div().w(px(12.)).flex_shrink_0())
+                            .child(div().w(px(16.)).h(px(16.)).rounded(px(4.)).bg(theme.muted).flex_shrink_0())
                             .child(div().w(px(*w)).h(px(10.)).rounded(px(4.)).bg(theme.muted)),
                     );
                 }
@@ -1179,6 +1308,7 @@ impl Render for MenuPanelView {
             Loading,
             Ready {
                 items: Vec<MenuEntry>,
+                images: Vec<Option<Arc<Image>>>,
                 highlighted: Option<usize>,
                 open_child_row: Option<usize>,
             },
@@ -1191,6 +1321,7 @@ impl Render for MenuPanelView {
             SessionMode::Ready { levels, .. } => match levels.get(level) {
                 Some(panel) => PanelSnapshot::Ready {
                     items: panel.items.clone(),
+                    images: panel.images.clone(),
                     highlighted: panel.highlighted,
                     open_child_row: levels.get(level + 1).and_then(|child| child.parent_row),
                 },
@@ -1203,12 +1334,14 @@ impl Render for MenuPanelView {
             PanelSnapshot::Loading => self.render_loading(cx).into_any_element(),
             PanelSnapshot::Ready {
                 items,
+                images,
                 highlighted,
                 open_child_row,
             } => {
                 let mut list = v_flex().w_full().p(px(MENU_PAD)).gap(px(ROW_GAP));
 
                 for (idx, entry) in items.into_iter().enumerate() {
+                    let cached_image = images.get(idx).and_then(|img| img.as_ref());
                     match entry {
                         MenuEntry::Separator => {
                             list = list.child(div().w_full().h(px(1.)).my(px(4.)).bg(theme.border));
@@ -1219,8 +1352,16 @@ impl Render for MenuPanelView {
                             shortcut,
                             disabled,
                             checked,
+                            icon,
                         } => {
                             let is_highlighted = highlighted == Some(idx);
+                            let icon_color = if disabled {
+                                theme.muted_foreground.opacity(0.5)
+                            } else if is_highlighted {
+                                theme.popover_foreground
+                            } else {
+                                theme.muted_foreground
+                            };
                             let row = h_flex()
                                 .id(("menu-item", (idx as u64) << 32 | u64::from(id)))
                                 .w_full()
@@ -1258,19 +1399,20 @@ impl Render for MenuPanelView {
                                 row
                             };
 
+                            let icon_el = render_icon_slot(
+                                icon.as_ref(),
+                                cached_image,
+                                &label,
+                                checked,
+                                disabled,
+                                icon_color,
+                            );
                             let left = h_flex()
                                 .flex_1()
                                 .min_w_0()
                                 .gap(px(8.))
                                 .items_center()
-                                .child(
-                                    div()
-                                        .w(px(12.))
-                                        .flex_shrink_0()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(if checked { "✓" } else { "" }),
-                                )
+                                .child(icon_el)
                                 .child(div().truncate().min_w_0().child(SharedString::from(label)));
 
                             let row = row.child(left);
@@ -1291,10 +1433,18 @@ impl Render for MenuPanelView {
                             label,
                             disabled,
                             children,
+                            icon,
                         } => {
                             let is_highlighted =
                                 highlighted == Some(idx) || open_child_row == Some(idx);
                             let can_open = !disabled && !children.is_empty();
+                            let icon_color = if !can_open {
+                                theme.muted_foreground.opacity(0.5)
+                            } else if is_highlighted {
+                                theme.popover_foreground
+                            } else {
+                                theme.muted_foreground
+                            };
 
                             let row = h_flex()
                                 .id(("menu-sub", idx))
@@ -1333,6 +1483,15 @@ impl Render for MenuPanelView {
                                 row
                             };
 
+                            let icon_el = render_icon_slot(
+                                icon.as_ref(),
+                                cached_image,
+                                &label,
+                                false,
+                                !can_open,
+                                icon_color,
+                            );
+
                             list = list.child(
                                 row.child(
                                     h_flex()
@@ -1340,7 +1499,7 @@ impl Render for MenuPanelView {
                                         .min_w_0()
                                         .gap(px(8.))
                                         .items_center()
-                                        .child(div().w(px(12.)).flex_shrink_0())
+                                        .child(icon_el)
                                         .child(
                                             div()
                                                 .truncate()
@@ -1349,11 +1508,9 @@ impl Render for MenuPanelView {
                                         ),
                                 )
                                 .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child("›"),
+                                    Icon::new(IconName::ChevronRight)
+                                        .size(px(14.))
+                                        .text_color(theme.muted_foreground),
                                 ),
                             );
                         }

@@ -2,8 +2,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 
-use rustclick_protocol::{FALLBACK_CONTEXTMENU_MSG, MenuEntry, clean_menu_label, tidy_entries};
+use rustclick_protocol::{
+    FALLBACK_CONTEXTMENU_MSG, MenuEntry, MenuIcon, clean_menu_label, tidy_entries,
+};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, GetDIBits, GetObjectW,
+    HBITMAP, HGDIOBJ, ReleaseDC,
+};
 use windows::Win32::System::Com::{
     CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize, IServiceProvider,
@@ -26,8 +32,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, DestroyMenu, GetMenuItemCount, GetMenuItemInfoW, HMENU, MENUITEMINFOW,
-    MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_SEPARATOR, MIIM_FTYPE, MIIM_ID, MIIM_STATE,
-    MIIM_STRING, MIIM_SUBMENU, PostMessageW, RegisterWindowMessageW, SW_SHOWNORMAL,
+    MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_SEPARATOR, MIIM_BITMAP, MIIM_FTYPE, MIIM_ID,
+    MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, PostMessageW, RegisterWindowMessageW, SW_SHOWNORMAL,
     SetForegroundWindow, WM_COMMAND, WM_INITMENUPOPUP,
 };
 use windows::core::{Interface as _, PCSTR, PCWSTR, PWSTR, w};
@@ -215,12 +221,14 @@ pub fn build_instant_entries(target: &ExplorerTarget, can_paste: bool) -> Vec<Me
     let more_options = MenuEntry::Submenu {
         label: MORE_OPTIONS_LABEL.into(),
         disabled: false,
+        icon: Some(MenuIcon::Named("ellipsis".into())),
         children: vec![MenuEntry::Item {
             id: 0,
             label: "Loading…".into(),
             shortcut: None,
             disabled: true,
             checked: false,
+            icon: None,
         }],
     };
 
@@ -228,32 +236,57 @@ pub fn build_instant_entries(target: &ExplorerTarget, can_paste: bool) -> Vec<Me
         let new_sub = MenuEntry::Submenu {
             label: "New".into(),
             disabled: false,
+            icon: Some(MenuIcon::Named("plus".into())),
             children: vec![
-                item(CMD_NEW_FOLDER, "Folder", None, false),
-                item(CMD_NEW_TEXT_FILE, "Text Document", None, false),
+                item(CMD_NEW_FOLDER, "Folder", None, false, "folder-plus"),
+                item(CMD_NEW_TEXT_FILE, "Text Document", None, false, "file-text"),
             ],
         };
 
         let mut entries = vec![
             new_sub,
-            item(CMD_PASTE, "Paste", Some("Ctrl+V"), !can_paste),
-            item(CMD_UNDO, "Undo", Some("Ctrl+Z"), false),
+            item(
+                CMD_PASTE,
+                "Paste",
+                Some("Ctrl+V"),
+                !can_paste,
+                "clipboard-paste",
+            ),
+            item(CMD_UNDO, "Undo", Some("Ctrl+Z"), false, "undo-2"),
             MenuEntry::Separator,
-            item(CMD_REFRESH, "Refresh", Some("F5"), false),
-            item(CMD_OPEN_TERMINAL, "Open in Terminal", None, false),
+            item(CMD_REFRESH, "Refresh", Some("F5"), false, "refresh-cw"),
+            item(
+                CMD_OPEN_TERMINAL,
+                "Open in Terminal",
+                None,
+                false,
+                "square-terminal",
+            ),
         ];
 
         if target.is_desktop {
             entries.extend([
                 MenuEntry::Separator,
-                item(CMD_DISPLAY_SETTINGS, "Display settings", None, false),
-                item(CMD_PERSONALIZE, "Personalize", None, false),
+                item(
+                    CMD_DISPLAY_SETTINGS,
+                    "Display settings",
+                    None,
+                    false,
+                    "monitor",
+                ),
+                item(CMD_PERSONALIZE, "Personalize", None, false, "palette"),
             ]);
         } else {
             entries.extend([
-                item(CMD_COPY_PATH, "Copy folder path", None, false),
+                item(CMD_COPY_PATH, "Copy folder path", None, false, "link"),
                 MenuEntry::Separator,
-                item(CMD_PROPERTIES, "Properties", Some("Alt+Enter"), false),
+                item(
+                    CMD_PROPERTIES,
+                    "Properties",
+                    Some("Alt+Enter"),
+                    false,
+                    "sliders-horizontal",
+                ),
             ]);
         }
 
@@ -264,27 +297,50 @@ pub fn build_instant_entries(target: &ExplorerTarget, can_paste: bool) -> Vec<Me
 
     let single = target.selected.len() == 1;
     let single_dir = single && target.selected[0].is_dir();
+    let open_icon = if single_dir {
+        "folder-open"
+    } else {
+        "external-link"
+    };
 
-    let mut entries = vec![item(CMD_OPEN, "Open", Some("Enter"), false)];
+    let mut entries = vec![item(CMD_OPEN, "Open", Some("Enter"), false, open_icon)];
     if single_dir {
-        entries.push(item(CMD_OPEN_TERMINAL, "Open in Terminal", None, false));
+        entries.push(item(
+            CMD_OPEN_TERMINAL,
+            "Open in Terminal",
+            None,
+            false,
+            "square-terminal",
+        ));
     }
 
     entries.extend([
         MenuEntry::Separator,
-        item(CMD_CUT, "Cut", Some("Ctrl+X"), false),
-        item(CMD_COPY, "Copy", Some("Ctrl+C"), false),
-        item(CMD_COPY_PATH, "Copy as path", Some("Ctrl+Shift+C"), false),
+        item(CMD_CUT, "Cut", Some("Ctrl+X"), false, "scissors"),
+        item(CMD_COPY, "Copy", Some("Ctrl+C"), false, "copy"),
+        item(
+            CMD_COPY_PATH,
+            "Copy as path",
+            Some("Ctrl+Shift+C"),
+            false,
+            "link",
+        ),
         MenuEntry::Separator,
     ]);
 
     if single {
-        entries.push(item(CMD_RENAME, "Rename", Some("F2"), false));
+        entries.push(item(CMD_RENAME, "Rename", Some("F2"), false, "pencil"));
     }
     entries.extend([
-        item(CMD_DELETE, "Delete", Some("Del"), false),
+        item(CMD_DELETE, "Delete", Some("Del"), false, "trash"),
         MenuEntry::Separator,
-        item(CMD_PROPERTIES, "Properties", Some("Alt+Enter"), false),
+        item(
+            CMD_PROPERTIES,
+            "Properties",
+            Some("Alt+Enter"),
+            false,
+            "sliders-horizontal",
+        ),
         MenuEntry::Separator,
         more_options,
     ]);
@@ -292,13 +348,20 @@ pub fn build_instant_entries(target: &ExplorerTarget, can_paste: bool) -> Vec<Me
     entries
 }
 
-fn item(id: u32, label: &str, shortcut: Option<&str>, disabled: bool) -> MenuEntry {
+fn item(
+    id: u32,
+    label: &str,
+    shortcut: Option<&str>,
+    disabled: bool,
+    icon_name: &str,
+) -> MenuEntry {
     MenuEntry::Item {
         id,
         label: label.into(),
         shortcut: shortcut.map(str::to_owned),
         disabled,
         checked: false,
+        icon: Some(MenuIcon::Named(icon_name.into())),
     }
 }
 
@@ -825,7 +888,7 @@ unsafe fn read_ext_hmenu(
         }
         let mut info = MENUITEMINFOW {
             cbSize: size_of::<MENUITEMINFOW>() as u32,
-            fMask: MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_STRING,
+            fMask: MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_STRING | MIIM_BITMAP,
             dwTypeData: PWSTR(stack_buf.as_mut_ptr()),
             cch: stack_buf.len() as u32,
             ..Default::default()
@@ -870,6 +933,7 @@ unsafe fn read_ext_hmenu(
 
         let disabled = (info.fState & (MFS_DISABLED | MFS_GRAYED)).0 != 0;
         let checked = (info.fState & MFS_CHECKED) == MFS_CHECKED;
+        let icon = hbitmap_to_ico(info.hbmpItem).map(MenuIcon::Ico);
         *budget -= 1;
 
         if !info.hSubMenu.is_invalid() {
@@ -891,6 +955,7 @@ unsafe fn read_ext_hmenu(
                 label,
                 disabled,
                 children,
+                icon,
             });
         } else if info.wID >= 1 {
             out.push(MenuEntry::Item {
@@ -899,6 +964,7 @@ unsafe fn read_ext_hmenu(
                 shortcut,
                 disabled,
                 checked,
+                icon,
             });
         }
     }
@@ -925,6 +991,149 @@ fn invoke_ext_command(session: &ExtSession, win32_id: u32) {
             .cm
             .InvokeCommand((&raw const info).cast::<CMINVOKECOMMANDINFO>())
     };
+}
+
+/// Extracts a shell extension menu item's `HBITMAP` (e.g. WinRAR, Notepad++, Zed, PowerRename)
+/// into a 32-bit BGRA `.ico` byte buffer that GPUI's `Image::from_bytes(ImageFormat::Ico, ...)`
+/// renders with full alpha transparency.
+fn hbitmap_to_ico(hbmp: HBITMAP) -> Option<Vec<u8>> {
+    // Skip NULL, HBMMENU_CALLBACK (-1), and system pseudo-bitmap sentinels (1..=11).
+    let raw = hbmp.0 as isize;
+    if raw <= 11 {
+        return None;
+    }
+
+    let mut bm = BITMAP::default();
+    let got = unsafe {
+        GetObjectW(
+            HGDIOBJ(hbmp.0),
+            size_of::<BITMAP>() as i32,
+            Some((&raw mut bm).cast()),
+        )
+    };
+    if got == 0 || bm.bmWidth <= 0 || bm.bmHeight == 0 {
+        return None;
+    }
+    let w = bm.bmWidth as u32;
+    let h = bm.bmHeight.unsigned_abs();
+    if w > 128 || h > 128 {
+        return None;
+    }
+
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w as i32,
+            biHeight: h as i32, // Positive = bottom-up, matching ICO DIB layout.
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let hdc = unsafe { GetDC(None) };
+    if hdc.is_invalid() {
+        return None;
+    }
+    let lines = unsafe {
+        GetDIBits(
+            hdc,
+            hbmp,
+            0,
+            h,
+            Some(pixels.as_mut_ptr().cast()),
+            &raw mut bmi,
+            DIB_RGB_COLORS,
+        )
+    };
+    unsafe { ReleaseDC(None, hdc) };
+    if lines == 0 {
+        return None;
+    }
+
+    encode_bgra_as_ico(w, h, &mut pixels)
+}
+
+/// Encodes bottom-up 32-bit BGRA pixels (handling Win32 `PARGB32` premultiplied alpha and legacy
+/// all-zero-alpha bitmaps) into a minimal 1-image `.ico` buffer.
+fn encode_bgra_as_ico(width: u32, height: u32, bgra: &mut [u8]) -> Option<Vec<u8>> {
+    if width == 0 || height == 0 || width > 256 || height > 256 {
+        return None;
+    }
+    if bgra.len() != (width * height * 4) as usize {
+        return None;
+    }
+
+    let mut any_alpha = false;
+    let mut any_rgb = false;
+    for px in bgra.chunks_exact(4) {
+        if px[3] != 0 {
+            any_alpha = true;
+        }
+        if px[0] != 0 || px[1] != 0 || px[2] != 0 {
+            any_rgb = true;
+        }
+    }
+    if !any_alpha && !any_rgb {
+        return None;
+    }
+
+    if !any_alpha {
+        // Legacy 24/32-bit opaque GDI bitmap without alpha channel.
+        for px in bgra.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+    } else {
+        // Win32 menu bitmaps (Vista+) are typically premultiplied PARGB32; un-premultiply for
+        // straight-alpha decoding when all channels fit within their pixel's alpha.
+        let looks_premultiplied = bgra
+            .chunks_exact(4)
+            .all(|px| px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3]);
+        if looks_premultiplied {
+            for px in bgra.chunks_exact_mut(4) {
+                let a = u32::from(px[3]);
+                if a > 0 && a < 255 {
+                    px[0] = ((u32::from(px[0]) * 255 + a / 2) / a).min(255) as u8;
+                    px[1] = ((u32::from(px[1]) * 255 + a / 2) / a).min(255) as u8;
+                    px[2] = ((u32::from(px[2]) * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+        }
+    }
+
+    let and_stride = (width as usize).div_ceil(32) * 4;
+    let and_size = and_stride * height as usize;
+    let image_size = 40 + bgra.len() + and_size;
+
+    let mut out = Vec::with_capacity(22 + image_size);
+    // ICONDIR (6 bytes): reserved=0, type=1 (ICO), count=1
+    out.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
+    // ICONDIRENTRY (16 bytes)
+    out.push(if width == 256 { 0 } else { width as u8 });
+    out.push(if height == 256 { 0 } else { height as u8 });
+    out.push(0); // color count
+    out.push(0); // reserved
+    out.extend_from_slice(&1u16.to_le_bytes()); // planes
+    out.extend_from_slice(&32u16.to_le_bytes()); // bit count
+    out.extend_from_slice(&(image_size as u32).to_le_bytes());
+    out.extend_from_slice(&22u32.to_le_bytes()); // image offset
+
+    // BITMAPINFOHEADER (40 bytes)
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(width as i32).to_le_bytes());
+    out.extend_from_slice(&((height * 2) as i32).to_le_bytes()); // XOR + AND height
+    out.extend_from_slice(&1u16.to_le_bytes()); // planes
+    out.extend_from_slice(&32u16.to_le_bytes()); // bit count
+    out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+    out.extend_from_slice(&((bgra.len() + and_size) as u32).to_le_bytes());
+    out.extend_from_slice(&[0u8; 16]); // ppm + colors
+
+    out.extend_from_slice(bgra);
+    out.resize(out.len() + and_size, 0);
+    Some(out)
 }
 
 #[cfg(test)]
@@ -954,5 +1163,23 @@ mod tests {
         let file_items = build_instant_entries(&file, true);
         assert!(file_items.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_OPEN, .. })));
         assert!(file_items.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_RENAME, .. })));
+    }
+
+    #[test]
+    fn encodes_premultiplied_and_legacy_bgra_bitmaps_as_ico() {
+        // Premultiplied 2x2 pixel (B=64, G=0, R=128, A=128 -> straight B=128, G=0, R=255, A=128).
+        let mut premul = vec![
+            64, 0, 128, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let ico = encode_bgra_as_ico(2, 2, &mut premul).expect("valid ico");
+        assert_eq!(&ico[0..6], &[0, 0, 1, 0, 1, 0]);
+        assert_eq!(ico[6], 2);
+        assert_eq!(ico[7], 2);
+        assert_eq!(&ico[62..66], &[128, 0, 255, 128]);
+
+        // Legacy 1x1 opaque bitmap with alpha=0 becomes alpha=255.
+        let mut legacy = vec![10, 20, 30, 0];
+        let legacy_ico = encode_bgra_as_ico(1, 1, &mut legacy).expect("legacy ico");
+        assert_eq!(&legacy_ico[62..66], &[10, 20, 30, 255]);
     }
 }

@@ -21,7 +21,7 @@ use gpui_kit::{
     Styled as _, Task, TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
     px, size,
 };
-use rustclick_protocol::{MenuEntry, MenuRequest};
+use rustclick_protocol::{MenuEntry, MenuIcon, MenuRequest};
 
 struct RustClickApp {
     installed: bool,
@@ -414,6 +414,7 @@ impl RustClickApp {
                     shortcut: Some("Enter".into()),
                     disabled: false,
                     checked: false,
+                    icon: Some(MenuIcon::Named("external-link".into())),
                 },
                 MenuEntry::Item {
                     id: 102,
@@ -421,6 +422,7 @@ impl RustClickApp {
                     shortcut: None,
                     disabled: false,
                     checked: false,
+                    icon: Some(MenuIcon::Named("square-terminal".into())),
                 },
                 MenuEntry::Separator,
                 MenuEntry::Item {
@@ -429,6 +431,7 @@ impl RustClickApp {
                     shortcut: Some("Ctrl+X".into()),
                     disabled: false,
                     checked: false,
+                    icon: Some(MenuIcon::Named("scissors".into())),
                 },
                 MenuEntry::Item {
                     id: 104,
@@ -436,6 +439,7 @@ impl RustClickApp {
                     shortcut: Some("Ctrl+C".into()),
                     disabled: false,
                     checked: false,
+                    icon: Some(MenuIcon::Named("copy".into())),
                 },
                 MenuEntry::Item {
                     id: 105,
@@ -443,11 +447,13 @@ impl RustClickApp {
                     shortcut: Some("Ctrl+V".into()),
                     disabled: true,
                     checked: false,
+                    icon: Some(MenuIcon::Named("clipboard-paste".into())),
                 },
                 MenuEntry::Separator,
                 MenuEntry::Submenu {
                     label: "New".into(),
                     disabled: false,
+                    icon: Some(MenuIcon::Named("plus".into())),
                     children: vec![
                         MenuEntry::Item {
                             id: 201,
@@ -455,6 +461,7 @@ impl RustClickApp {
                             shortcut: None,
                             disabled: false,
                             checked: false,
+                            icon: Some(MenuIcon::Named("folder-plus".into())),
                         },
                         MenuEntry::Item {
                             id: 202,
@@ -462,6 +469,7 @@ impl RustClickApp {
                             shortcut: None,
                             disabled: false,
                             checked: false,
+                            icon: Some(MenuIcon::Named("file-text".into())),
                         },
                     ],
                 },
@@ -472,6 +480,7 @@ impl RustClickApp {
                     shortcut: Some("Alt+Enter".into()),
                     disabled: false,
                     checked: false,
+                    icon: Some(MenuIcon::Named("sliders-horizontal".into())),
                 },
             ],
         };

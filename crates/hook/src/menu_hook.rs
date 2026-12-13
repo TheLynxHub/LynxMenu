@@ -523,6 +523,7 @@ unsafe fn read_hmenu(hmenu: HMENU, depth: usize, budget: &mut usize) -> Vec<Menu
                 label,
                 disabled,
                 children,
+                icon: None,
             });
         } else {
             out.push(MenuEntry::Item {
@@ -531,6 +532,7 @@ unsafe fn read_hmenu(hmenu: HMENU, depth: usize, budget: &mut usize) -> Vec<Menu
                 shortcut,
                 disabled,
                 checked,
+                icon: None,
             });
         }
     }
