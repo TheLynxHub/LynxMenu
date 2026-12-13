@@ -117,11 +117,23 @@ pub extern "system" fn DllMain(
             if is_exp {
                 IN_EXPLORER.store(true, Ordering::Relaxed);
                 let ok = unsafe { iat::install(menu_hook::hooked_track_popup_menu_ex as *const c_void) };
+                let (qs_ok, cci_ok) = if ok {
+                    unsafe {
+                        iat::install_shell_hooks(
+                            menu_hook::hooked_iunknown_query_service as *const c_void,
+                            menu_hook::hooked_co_create_instance as *const c_void,
+                        )
+                    }
+                } else {
+                    (false, false)
+                };
                 HOOK_INSTALLED.store(ok, Ordering::Relaxed);
                 if ok {
                     pin_self();
                 }
-                trace(&format!("ATTACH explorer={proc_path} iat_ok={ok}"));
+                trace(&format!(
+                    "ATTACH explorer={proc_path} iat_ok={ok} qs_ok={qs_ok} cci_ok={cci_ok}"
+                ));
             }
         }
         DLL_PROCESS_DETACH => {

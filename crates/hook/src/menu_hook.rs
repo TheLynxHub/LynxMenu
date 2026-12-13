@@ -4,7 +4,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rustclick_protocol::{
     MenuEntry, MenuRequest, MenuResponse, PIPE_NAME, clean_menu_label, tidy_entries,
 };
-use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, E_FAIL, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, LPARAM, REGDB_E_CLASSNOTREG,
+    WPARAM,
+};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING, ReadFile, WriteFile,
 };
@@ -15,12 +18,82 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_SEPARATOR, MIIM_FTYPE, MIIM_ID,
     MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, PostMessageW, TPM_RETURNCMD, TPMPARAMS, WM_COMMAND,
 };
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::{GUID, HRESULT, PCWSTR, PWSTR};
 
 use crate::{iat, should_intercept, trace, wide_null};
 
 type TrackPopupMenuExFn =
     unsafe extern "system" fn(HMENU, u32, i32, i32, HWND, *const TPMPARAMS) -> i32;
+type IUnknownQueryServiceFn =
+    unsafe extern "system" fn(*mut c_void, *const GUID, *const GUID, *mut *mut c_void) -> HRESULT;
+type CoCreateInstanceFn = unsafe extern "system" fn(
+    *const GUID,
+    *mut c_void,
+    u32,
+    *const GUID,
+    *mut *mut c_void,
+) -> HRESULT;
+
+/// `CDefView::TryGetContextMenuPresenter` service GUID (`{B306C5B1-B4F2-473C-B6FF-701B246CE2D2}`).
+const SID_CONTEXT_MENU_PRESENTER: GUID =
+    GUID::from_u128(0xB306C5B1_B4F2_473C_B6FF_701B246CE2D2);
+/// Windows 11 modern XAML context menu CLSIDs (`Windows.UI.FileExplorer.dll`).
+const CLSID_WIN11_MENU_1: GUID = GUID::from_u128(0x86ca1aa0_34aa_4e8b_a509_50c905bae2a2);
+const CLSID_WIN11_MENU_2: GUID = GUID::from_u128(0x51668040_5e31_4023_bbe3_149163bd80f1);
+
+pub unsafe extern "system" fn hooked_iunknown_query_service(
+    punk: *mut c_void,
+    guid_service: *const GUID,
+    riid: *const GUID,
+    ppv_out: *mut *mut c_void,
+) -> HRESULT {
+    if !guid_service.is_null() && unsafe { *guid_service } == SID_CONTEXT_MENU_PRESENTER {
+        let intercept = std::panic::catch_unwind(should_intercept).unwrap_or(false);
+        if intercept {
+            if !ppv_out.is_null() {
+                unsafe { *ppv_out = std::ptr::null_mut() };
+            }
+            return E_FAIL;
+        }
+    }
+
+    let orig = iat::original_query_service();
+    if orig.is_null() {
+        return E_FAIL;
+    }
+    let func: IUnknownQueryServiceFn =
+        unsafe { std::mem::transmute::<*const c_void, IUnknownQueryServiceFn>(orig) };
+    unsafe { func(punk, guid_service, riid, ppv_out) }
+}
+
+pub unsafe extern "system" fn hooked_co_create_instance(
+    rclsid: *const GUID,
+    punk_outer: *mut c_void,
+    dw_cls_context: u32,
+    riid: *const GUID,
+    ppv: *mut *mut c_void,
+) -> HRESULT {
+    if !rclsid.is_null() {
+        let clsid = unsafe { *rclsid };
+        if clsid == CLSID_WIN11_MENU_1 || clsid == CLSID_WIN11_MENU_2 {
+            let intercept = std::panic::catch_unwind(should_intercept).unwrap_or(false);
+            if intercept {
+                if !ppv.is_null() {
+                    unsafe { *ppv = std::ptr::null_mut() };
+                }
+                return REGDB_E_CLASSNOTREG;
+            }
+        }
+    }
+
+    let orig = iat::original_co_create_instance();
+    if orig.is_null() {
+        return REGDB_E_CLASSNOTREG;
+    }
+    let func: CoCreateInstanceFn =
+        unsafe { std::mem::transmute::<*const c_void, CoCreateInstanceFn>(orig) };
+    unsafe { func(rclsid, punk_outer, dw_cls_context, riid, ppv) }
+}
 
 const FALLBACK_WINDOW_MS: u64 = 3000;
 const MAX_MENU_DEPTH: usize = 3;

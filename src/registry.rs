@@ -88,18 +88,36 @@ fn hkcu_key_exists(subkey: &str) -> bool {
     }
 }
 
-pub fn is_hook_installed() -> bool {
+fn has_handler_registered() -> bool {
     registered_dll_path().is_some_and(|p| Path::new(&p).exists())
-        && REG_WIN11_MENU_KEYS
-            .iter()
-            .all(|(_, inproc)| hkcu_key_exists(inproc))
+}
+
+fn has_win11_classic_override() -> bool {
+    REG_WIN11_MENU_KEYS
+        .iter()
+        .all(|(_, inproc)| hkcu_key_exists(inproc))
+}
+
+/// Adds or removes the HKCU empty `InprocServer32` overrides for Windows 11's modern XAML menu CLSIDs.
+fn set_win11_classic_override(enable: bool) -> Result<(), String> {
+    for &(clsid_key, inproc_key) in REG_WIN11_MENU_KEYS {
+        delete_hkcu_tree(clsid_key)?;
+        if enable {
+            write_hkcu_sz(inproc_key, None, "")?;
+        }
+    }
+    Ok(())
+}
+
+pub fn is_hook_installed() -> bool {
+    has_handler_registered() && (!is_enabled() || has_win11_classic_override())
 }
 
 /// Installs the per-user HKCU registration (no Administrator elevation required):
-/// 1. Sets both Windows 11 modern context menu CLSIDs' `InprocServer32` to `""` so Explorer uses
-///    the fast `TrackPopupMenuEx` pipeline instead of its XAML flyout.
-/// 2. Registers RustClick's own ContextMenuHandler CLSID so Explorer loads `rustclick_hook.dll`
+/// 1. Registers RustClick's own ContextMenuHandler CLSID so Explorer loads `rustclick_hook.dll`
 ///    automatically on the first right-click on files, folders, drives, or desktop.
+/// 2. Enables RustClick and sets both Windows 11 modern context menu CLSIDs' `InprocServer32`
+///    to `""` so Explorer uses the fast `TrackPopupMenuEx` pipeline instead of its XAML flyout.
 pub fn install_hook() -> Result<PathBuf, String> {
     let dll = hook_dll_path();
     if !dll.exists() {
@@ -109,23 +127,18 @@ pub fn install_hook() -> Result<PathBuf, String> {
         ));
     }
 
-    // 1. Tell Windows 11 Explorer to skip the XAML context menu flyout (clean empty keys, no ThreadingModel).
-    for &(clsid_key, inproc_key) in REG_WIN11_MENU_KEYS {
-        delete_hkcu_tree(clsid_key)?;
-        write_hkcu_sz(inproc_key, None, "")?;
-    }
-
-    // 2. Register RustClick's own shell extension CLSID pointing to our hook DLL.
+    // 1. Register RustClick's own shell extension CLSID pointing to our hook DLL.
     let dll_str = dll.to_string_lossy();
     write_hkcu_sz(REG_HANDLER_CLSID_SUBKEY, None, "RustClick Context Menu")?;
     write_hkcu_sz(REG_HANDLER_INPROC_SUBKEY, None, &dll_str)?;
     write_hkcu_sz(REG_HANDLER_INPROC_SUBKEY, Some("ThreadingModel"), "Apartment")?;
 
-    // 3. Attach handler to files, folders, backgrounds, desktop, and drives.
+    // 2. Attach handler to files, folders, backgrounds, desktop, and drives.
     for scope in CONTEXT_MENU_SCOPES {
         write_hkcu_sz(scope, None, RUSTCLICK_HANDLER_CLSID)?;
     }
 
+    // 3. Enable RustClick and switch Explorer to the TrackPopupMenuEx pipeline.
     set_enabled(true)?;
     Ok(dll)
 }
@@ -137,9 +150,7 @@ pub fn uninstall_hook() -> Result<(), String> {
         delete_hkcu_tree(scope)?;
     }
     delete_hkcu_tree(REG_HANDLER_CLSID_SUBKEY)?;
-    for &(clsid_key, _) in REG_WIN11_MENU_KEYS {
-        delete_hkcu_tree(clsid_key)?;
-    }
+    set_win11_classic_override(false)?;
     Ok(())
 }
 
@@ -201,11 +212,19 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
     };
     let _ = unsafe { RegCloseKey(hkey) };
 
-    if set_status.is_ok() {
-        Ok(())
-    } else {
-        Err(format!("Failed to write Enabled flag: {:?}", set_status))
+    if set_status.is_err() {
+        return Err(format!("Failed to write Enabled flag: {:?}", set_status));
     }
+
+    // Restore the default Windows 11 XAML menu while paused; only redirect when installed and enabled.
+    if enabled {
+        if has_handler_registered() {
+            set_win11_classic_override(true)?;
+        }
+    } else {
+        set_win11_classic_override(false)?;
+    }
+    Ok(())
 }
 
 /// Restarts `explorer.exe` so Explorer picks up a freshly installed or uninstalled registration.

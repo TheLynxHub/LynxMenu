@@ -2,21 +2,128 @@ use std::ffi::{CStr, c_void};
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 use windows::Win32::System::Diagnostics::Debug::{
-    IMAGE_DIRECTORY_ENTRY_IMPORT, IMAGE_NT_HEADERS64,
+    IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT, IMAGE_DIRECTORY_ENTRY_IMPORT, IMAGE_NT_HEADERS64,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Memory::{PAGE_PROTECTION_FLAGS, PAGE_READWRITE, VirtualProtect};
 use windows::Win32::System::SystemServices::{
     IMAGE_DOS_HEADER, IMAGE_DOS_SIGNATURE, IMAGE_IMPORT_BY_NAME, IMAGE_IMPORT_DESCRIPTOR,
     IMAGE_NT_SIGNATURE, IMAGE_ORDINAL_FLAG64,
 };
-use windows::core::w;
+use windows::core::{PCSTR, PCWSTR, s, w};
 
-static IAT_SLOT: AtomicPtr<*const c_void> = AtomicPtr::new(std::ptr::null_mut());
-static ORIGINAL_FN: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+#[repr(C)]
+struct ImageDelayloadDescriptor {
+    attributes: u32,
+    dll_name_rva: u32,
+    module_handle_rva: u32,
+    import_address_table_rva: u32,
+    import_name_table_rva: u32,
+    bound_import_address_table_rva: u32,
+    unload_information_table_rva: u32,
+    time_date_stamp: u32,
+}
+
+pub struct IatPatch {
+    slot: AtomicPtr<*const c_void>,
+    original: AtomicPtr<c_void>,
+}
+
+impl IatPatch {
+    const fn new() -> Self {
+        Self {
+            slot: AtomicPtr::new(std::ptr::null_mut()),
+            original: AtomicPtr::new(std::ptr::null_mut()),
+        }
+    }
+
+    pub fn original(&self) -> *const c_void {
+        self.original.load(Ordering::Acquire)
+    }
+
+    unsafe fn patch(
+        &self,
+        slot: *mut *const c_void,
+        orig_override: Option<*const c_void>,
+        hook_fn: *const c_void,
+    ) -> bool {
+        let mut old_protect = PAGE_PROTECTION_FLAGS(0);
+        if unsafe {
+            VirtualProtect(
+                slot.cast(),
+                size_of::<*const c_void>(),
+                PAGE_READWRITE,
+                &raw mut old_protect,
+            )
+        }
+        .is_err()
+        {
+            return false;
+        }
+
+        let orig = orig_override.unwrap_or_else(|| unsafe { *slot });
+        self.original.store(orig.cast_mut(), Ordering::Release);
+        self.slot.store(slot, Ordering::Release);
+        unsafe { *slot = hook_fn };
+
+        let mut ignored = PAGE_PROTECTION_FLAGS(0);
+        let _ = unsafe {
+            VirtualProtect(
+                slot.cast(),
+                size_of::<*const c_void>(),
+                old_protect,
+                &raw mut ignored,
+            )
+        };
+        true
+    }
+
+    unsafe fn restore(&self) {
+        let slot = self.slot.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        let orig = self.original.load(Ordering::Acquire);
+        if slot.is_null() || orig.is_null() {
+            return;
+        }
+
+        let mut old_protect = PAGE_PROTECTION_FLAGS(0);
+        if unsafe {
+            VirtualProtect(
+                slot.cast(),
+                size_of::<*const c_void>(),
+                PAGE_READWRITE,
+                &raw mut old_protect,
+            )
+        }
+        .is_ok()
+        {
+            unsafe { *slot = orig };
+            let mut ignored = PAGE_PROTECTION_FLAGS(0);
+            let _ = unsafe {
+                VirtualProtect(
+                    slot.cast(),
+                    size_of::<*const c_void>(),
+                    old_protect,
+                    &raw mut ignored,
+                )
+            };
+        }
+    }
+}
+
+static TRACK_POPUP_PATCH: IatPatch = IatPatch::new();
+static QUERY_SERVICE_PATCH: IatPatch = IatPatch::new();
+static CO_CREATE_PATCH: IatPatch = IatPatch::new();
 
 pub fn original_fn() -> *const c_void {
-    ORIGINAL_FN.load(Ordering::Acquire)
+    TRACK_POPUP_PATCH.original()
+}
+
+pub fn original_query_service() -> *const c_void {
+    QUERY_SERVICE_PATCH.original()
+}
+
+pub fn original_co_create_instance() -> *const c_void {
+    CO_CREATE_PATCH.original()
 }
 
 /// Patches `user32.dll`'s Import Address Table entry for `NtUserTrackPopupMenuEx`.
@@ -28,74 +135,55 @@ pub unsafe fn install(hook_fn: *const c_void) -> bool {
     let Ok(module) = (unsafe { GetModuleHandleW(w!("user32.dll")) }) else {
         return false;
     };
-    let base = module.0 as *const u8;
-    let Some(slot) = (unsafe { find_import_slot(base, "NtUserTrackPopupMenuEx") }) else {
+    let Some(slot) = (unsafe { find_import_slot(module.0 as *const u8, "NtUserTrackPopupMenuEx") })
+    else {
         return false;
     };
+    unsafe { TRACK_POPUP_PATCH.patch(slot, None, hook_fn) }
+}
 
-    let mut old_protect = PAGE_PROTECTION_FLAGS(0);
-    if unsafe {
-        VirtualProtect(
-            slot.cast(),
-            size_of::<*const c_void>(),
-            PAGE_READWRITE,
-            &raw mut old_protect,
-        )
-    }
-    .is_err()
-    {
-        return false;
-    }
-
-    let orig = unsafe { *slot };
-    ORIGINAL_FN.store(orig.cast_mut(), Ordering::Release);
-    IAT_SLOT.store(slot, Ordering::Release);
-    unsafe { *slot = hook_fn };
-
-    let mut ignored = PAGE_PROTECTION_FLAGS(0);
-    let _ = unsafe {
-        VirtualProtect(
-            slot.cast(),
-            size_of::<*const c_void>(),
-            old_protect,
-            &raw mut ignored,
-        )
+/// Patches `shell32.dll`'s delay-load IAT entries for `IUnknown_QueryService` and
+/// `CoCreateInstance` so RustClick can dynamically toggle between the default Windows 11 XAML
+/// menu and the intercepted `TrackPopupMenuEx` pipeline without restarting `explorer.exe`.
+pub unsafe fn install_shell_hooks(
+    query_service_hook: *const c_void,
+    co_create_hook: *const c_void,
+) -> (bool, bool) {
+    let Ok(shell32) = (unsafe { GetModuleHandleW(w!("shell32.dll")) }) else {
+        return (false, false);
     };
-    true
+    let base = shell32.0 as *const u8;
+
+    let qs_ok = unsafe {
+        resolve_export(w!("shcore.dll"), s!("IUnknown_QueryService"))
+            .zip(find_delay_import_slot(base, "IUnknown_QueryService"))
+            .is_some_and(|(orig, slot)| QUERY_SERVICE_PATCH.patch(slot, Some(orig), query_service_hook))
+    };
+
+    let cci_ok = unsafe {
+        resolve_export(w!("combase.dll"), s!("CoCreateInstance"))
+            .zip(find_delay_import_slot(base, "CoCreateInstance"))
+            .is_some_and(|(orig, slot)| CO_CREATE_PATCH.patch(slot, Some(orig), co_create_hook))
+    };
+
+    (qs_ok, cci_ok)
 }
 
 pub unsafe fn uninstall() {
-    let slot = IAT_SLOT.swap(std::ptr::null_mut(), Ordering::AcqRel);
-    let orig = ORIGINAL_FN.load(Ordering::Acquire);
-    if slot.is_null() || orig.is_null() {
-        return;
-    }
-
-    let mut old_protect = PAGE_PROTECTION_FLAGS(0);
-    if unsafe {
-        VirtualProtect(
-            slot.cast(),
-            size_of::<*const c_void>(),
-            PAGE_READWRITE,
-            &raw mut old_protect,
-        )
-    }
-    .is_ok()
-    {
-        unsafe { *slot = orig };
-        let mut ignored = PAGE_PROTECTION_FLAGS(0);
-        let _ = unsafe {
-            VirtualProtect(
-                slot.cast(),
-                size_of::<*const c_void>(),
-                old_protect,
-                &raw mut ignored,
-            )
-        };
+    unsafe {
+        CO_CREATE_PATCH.restore();
+        QUERY_SERVICE_PATCH.restore();
+        TRACK_POPUP_PATCH.restore();
     }
 }
 
-unsafe fn find_import_slot(base: *const u8, target_func: &str) -> Option<*mut *const c_void> {
+unsafe fn resolve_export(module_name: PCWSTR, func_name: PCSTR) -> Option<*const c_void> {
+    let hmod = unsafe { GetModuleHandleW(module_name) }.ok()?;
+    let proc = unsafe { GetProcAddress(hmod, func_name) }?;
+    Some(proc as *const c_void)
+}
+
+unsafe fn nt_headers(base: *const u8) -> Option<&'static IMAGE_NT_HEADERS64> {
     let dos = unsafe { &*(base.cast::<IMAGE_DOS_HEADER>()) };
     if dos.e_magic != IMAGE_DOS_SIGNATURE {
         return None;
@@ -104,7 +192,42 @@ unsafe fn find_import_slot(base: *const u8, target_func: &str) -> Option<*mut *c
     if nt.Signature != IMAGE_NT_SIGNATURE {
         return None;
     }
+    Some(nt)
+}
 
+unsafe fn walk_thunks(
+    base: *const u8,
+    name_table_rva: u32,
+    iat_rva: u32,
+    target_func: &str,
+) -> Option<*mut *const c_void> {
+    if name_table_rva == 0 || iat_rva == 0 {
+        return None;
+    }
+    let mut orig_thunk = unsafe { base.add(name_table_rva as usize).cast::<u64>() };
+    let mut iat_thunk =
+        unsafe { base.add(iat_rva as usize).cast_mut().cast::<*const c_void>() };
+
+    while unsafe { *orig_thunk } != 0 {
+        let val = unsafe { *orig_thunk };
+        if (val & IMAGE_ORDINAL_FLAG64) == 0 {
+            let import_by_name =
+                unsafe { base.add(val as usize).cast::<IMAGE_IMPORT_BY_NAME>() };
+            let name_ptr = unsafe { (*import_by_name).Name.as_ptr().cast::<i8>() };
+            if let Ok(name) = unsafe { CStr::from_ptr(name_ptr) }.to_str()
+                && name == target_func
+            {
+                return Some(iat_thunk);
+            }
+        }
+        orig_thunk = unsafe { orig_thunk.add(1) };
+        iat_thunk = unsafe { iat_thunk.add(1) };
+    }
+    None
+}
+
+unsafe fn find_import_slot(base: *const u8, target_func: &str) -> Option<*mut *const c_void> {
+    let nt = unsafe { nt_headers(base) }?;
     let import_dir = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT.0 as usize];
     if import_dir.VirtualAddress == 0 {
         return None;
@@ -114,27 +237,48 @@ unsafe fn find_import_slot(base: *const u8, target_func: &str) -> Option<*mut *c
         unsafe { base.add(import_dir.VirtualAddress as usize).cast::<IMAGE_IMPORT_DESCRIPTOR>() };
 
     while unsafe { (*desc).Name } != 0 {
-        let orig_thunk_rva = unsafe { (*desc).Anonymous.OriginalFirstThunk };
-        let first_thunk_rva = unsafe { (*desc).FirstThunk };
-        if orig_thunk_rva != 0 && first_thunk_rva != 0 {
-            let mut orig_thunk = unsafe { base.add(orig_thunk_rva as usize).cast::<u64>() };
-            let mut iat_thunk =
-                unsafe { base.add(first_thunk_rva as usize).cast_mut().cast::<*const c_void>() };
+        let found = unsafe {
+            walk_thunks(
+                base,
+                (*desc).Anonymous.OriginalFirstThunk,
+                (*desc).FirstThunk,
+                target_func,
+            )
+        };
+        if found.is_some() {
+            return found;
+        }
+        desc = unsafe { desc.add(1) };
+    }
 
-            while unsafe { *orig_thunk } != 0 {
-                let val = unsafe { *orig_thunk };
-                if (val & IMAGE_ORDINAL_FLAG64) == 0 {
-                    let import_by_name =
-                        unsafe { base.add(val as usize).cast::<IMAGE_IMPORT_BY_NAME>() };
-                    let name_ptr = unsafe { (*import_by_name).Name.as_ptr().cast::<i8>() };
-                    if let Ok(name) = unsafe { CStr::from_ptr(name_ptr) }.to_str()
-                        && name == target_func
-                    {
-                        return Some(iat_thunk);
-                    }
-                }
-                orig_thunk = unsafe { orig_thunk.add(1) };
-                iat_thunk = unsafe { iat_thunk.add(1) };
+    None
+}
+
+unsafe fn find_delay_import_slot(base: *const u8, target_func: &str) -> Option<*mut *const c_void> {
+    let nt = unsafe { nt_headers(base) }?;
+    let delay_dir = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT.0 as usize];
+    if delay_dir.VirtualAddress == 0 {
+        return None;
+    }
+
+    let mut desc = unsafe {
+        base.add(delay_dir.VirtualAddress as usize)
+            .cast::<ImageDelayloadDescriptor>()
+    };
+
+    while unsafe { (*desc).dll_name_rva } != 0 {
+        // Bit 0 indicates RVA-based descriptors (standard on PE64).
+        if (unsafe { (*desc).attributes } & 1) != 0 {
+            let found = unsafe {
+                walk_thunks(
+                    base,
+                    (*desc).import_name_table_rva,
+                    (*desc).import_address_table_rva,
+                    target_func,
+                )
+            };
+            if found.is_some() {
+                return found;
             }
         }
         desc = unsafe { desc.add(1) };
@@ -187,5 +331,24 @@ mod tests {
         assert_eq!(ret_ex.0, 12345);
         assert!(caught_plain, "TrackPopupMenu did NOT go through NtUserTrackPopupMenuEx IAT (ret={ret_plain:?})");
         assert_eq!(ret_plain.0, 12345);
+    }
+
+    #[test]
+    fn shell32_delay_imports_exist_for_dynamic_toggle() {
+        let shell32 = unsafe { LoadLibraryW(w!("shell32.dll")) }.expect("load shell32.dll");
+        let _shcore = unsafe { LoadLibraryW(w!("shcore.dll")) }.expect("load shcore.dll");
+        let _combase = unsafe { LoadLibraryW(w!("combase.dll")) }.expect("load combase.dll");
+
+        let base = shell32.0 as *const u8;
+        assert!(
+            unsafe { find_delay_import_slot(base, "IUnknown_QueryService") }.is_some(),
+            "expected IUnknown_QueryService in shell32.dll delay-IAT"
+        );
+        assert!(
+            unsafe { find_delay_import_slot(base, "CoCreateInstance") }.is_some(),
+            "expected CoCreateInstance in shell32.dll delay-IAT"
+        );
+        assert!(unsafe { resolve_export(w!("shcore.dll"), s!("IUnknown_QueryService")) }.is_some());
+        assert!(unsafe { resolve_export(w!("combase.dll"), s!("CoCreateInstance")) }.is_some());
     }
 }
