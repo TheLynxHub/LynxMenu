@@ -3,8 +3,9 @@
 mod pipe_server;
 mod popup_menu;
 mod registry;
+mod shell_menu;
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
 use gpui_kit::base::StyledExt as _;
@@ -16,9 +17,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Task, TaskExt as _, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, px, size,
+    AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Task, TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
+    px, size,
 };
 use rustclick_protocol::{MenuEntry, MenuRequest};
 
@@ -28,12 +29,25 @@ struct RustClickApp {
     status_note: SharedString,
     last_event: SharedString,
     intercepted_count: u64,
-    active_popup: Option<AnyWindowHandle>,
+    popup_window: Option<popup_menu::PopupWindow>,
+    last_preshow: Option<(u64, Instant)>,
+    shell_backend: Arc<shell_menu::ShellBackend>,
     _pipe_task: Task<()>,
+    _more_task: Task<()>,
 }
 
 impl RustClickApp {
-    fn new(rx: async_channel::Receiver<pipe_server::IncomingMenu>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        rx: async_channel::Receiver<pipe_server::PipeEvent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // Closing the control window exits cleanly so the hidden pre-warmed popup doesn't linger.
+        window.on_window_should_close(cx, |_window, cx| {
+            cx.quit();
+            true
+        });
+
         let installed = registry::is_hook_installed();
         let enabled = registry::is_enabled();
 
@@ -48,10 +62,74 @@ impl RustClickApp {
                 .into()
         };
 
-        let pipe_task = cx.spawn(async move |this, cx| {
-            while let Ok(incoming) = rx.recv().await {
+        let (backend, more_rx) = shell_menu::ShellBackend::start();
+        let shell_backend = Arc::new(backend);
+
+        let weak_warm = cx.weak_entity();
+        popup_menu::warm_up_popup(
+            move |handle, cx| {
+                let _ = weak_warm.update(cx, |app, _| {
+                    app.popup_window = Some(handle);
+                });
+            },
+            cx,
+        );
+
+        let more_task = cx.spawn(async move |this, cx| {
+            while let Ok(update) = more_rx.recv().await {
                 let _ = this.update(cx, |app, cx| {
-                    app.handle_incoming_menu(incoming, cx);
+                    if let Some(handle) = app.popup_window {
+                        popup_menu::update_submenu_items(
+                            handle,
+                            update.seq,
+                            shell_menu::MORE_OPTIONS_LABEL,
+                            update.entries,
+                            cx,
+                        );
+                    }
+                });
+            }
+        });
+
+        let pipe_task = cx.spawn(async move |this, cx| {
+            while let Ok(event) = rx.recv().await {
+                let _ = this.update(cx, |app, cx| match event {
+                    pipe_server::PipeEvent::InstantMenu {
+                        seq,
+                        x,
+                        y,
+                        defview_hwnd,
+                        top_hwnd,
+                        source_hwnd,
+                        lparam,
+                        is_desktop,
+                        extended,
+                        received_at,
+                    } => app.handle_instant_menu(
+                        seq,
+                        x,
+                        y,
+                        defview_hwnd,
+                        top_hwnd,
+                        source_hwnd,
+                        lparam,
+                        is_desktop,
+                        extended,
+                        received_at,
+                        cx,
+                    ),
+                    pipe_server::PipeEvent::PreShow {
+                        seq,
+                        x,
+                        y,
+                        received_at,
+                    } => app.handle_pre_show(seq, x, y, received_at, cx),
+                    pipe_server::PipeEvent::ShowMenu {
+                        seq,
+                        request,
+                        reply,
+                        received_at,
+                    } => app.handle_show_menu(seq, request, reply, received_at, cx),
                 });
             }
         });
@@ -62,41 +140,163 @@ impl RustClickApp {
             status_note,
             last_event: "Waiting for right-click…".into(),
             intercepted_count: 0,
-            active_popup: None,
+            popup_window: None,
+            last_preshow: None,
+            shell_backend,
             _pipe_task: pipe_task,
+            _more_task: more_task,
         }
     }
 
-    fn handle_incoming_menu(
+    #[allow(clippy::too_many_arguments)]
+    fn handle_instant_menu(
         &mut self,
-        incoming: pipe_server::IncomingMenu,
+        seq: u64,
+        x: i32,
+        y: i32,
+        defview_hwnd: isize,
+        top_hwnd: isize,
+        source_hwnd: isize,
+        lparam: isize,
+        is_desktop: bool,
+        extended: bool,
+        received_at: Instant,
         cx: &mut Context<Self>,
     ) {
-        self.close_existing_popup(cx);
+        let backend = Arc::clone(&self.shell_backend);
+        let weak = cx.weak_entity();
+        cx.spawn(async move |_this, cx| {
+            let resolved = cx
+                .background_executor()
+                .spawn(async move { backend.resolve_target(defview_hwnd, top_hwnd, is_desktop) })
+                .await;
 
-        let started = Instant::now();
-        let item_count = incoming.request.items.len();
+            let Some((target, can_paste)) = resolved else {
+                // Virtual folder / special Desktop icon (Recycle Bin, This PC, etc.):
+                // replay WM_CONTEXTMENU into Explorer's classic TrackPopupMenuEx fallback.
+                shell_menu::post_fallback_context_menu(defview_hwnd, source_hwnd, lparam);
+                return;
+            };
+
+            let items = shell_menu::build_instant_entries(&target, can_paste);
+            let item_count = items.len();
+            let (ui_reply_tx, ui_reply_rx) = mpsc::sync_channel::<u32>(1);
+
+            let mut started_ok = false;
+            let _ = weak.update(cx, |app, cx| {
+                let Some(handle) = app.popup_window else {
+                    return;
+                };
+                app.shell_backend
+                    .load_more_options(seq, target.clone(), extended);
+                popup_menu::show_menu_popup(
+                    handle,
+                    seq,
+                    MenuRequest { x, y, items },
+                    ui_reply_tx,
+                    cx,
+                );
+                started_ok = true;
+                app.intercepted_count += 1;
+                app.last_event = format!(
+                    "Instant Menu #{}: {} items shown in {} ms (More options async)",
+                    app.intercepted_count,
+                    item_count,
+                    received_at.elapsed().as_millis()
+                )
+                .into();
+                cx.notify();
+            });
+
+            if !started_ok {
+                return;
+            }
+
+            let selected = cx
+                .background_executor()
+                .spawn(async move { ui_reply_rx.recv().unwrap_or(0) })
+                .await;
+
+            let backend_exec = weak
+                .update(cx, |app, _| Arc::clone(&app.shell_backend))
+                .ok();
+            if let Some(backend_exec) = backend_exec {
+                cx.background_executor()
+                    .spawn(async move {
+                        shell_menu::execute_action(selected, seq, &target, &backend_exec);
+                    })
+                    .detach();
+            }
+
+            let _ = weak.update(cx, |app, cx| {
+                app.last_event = if selected == 0 {
+                    format!(
+                        "Instant Menu #{}: dismissed ({item_count} items)",
+                        app.intercepted_count
+                    )
+                    .into()
+                } else {
+                    format!(
+                        "Instant Menu #{}: ran command {selected} ({item_count} items)",
+                        app.intercepted_count
+                    )
+                    .into()
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn handle_pre_show(
+        &mut self,
+        seq: u64,
+        x: i32,
+        y: i32,
+        received_at: Instant,
+        cx: &mut Context<Self>,
+    ) {
+        self.last_preshow = Some((seq, received_at));
+        if let Some(handle) = self.popup_window {
+            popup_menu::pre_show_popup(handle, seq, x, y, cx);
+        }
+    }
+
+    fn handle_show_menu(
+        &mut self,
+        seq: u64,
+        request: MenuRequest,
+        pipe_reply: mpsc::SyncSender<u32>,
+        received_at: Instant,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(handle) = self.popup_window else {
+            let _ = pipe_reply.send(0);
+            return;
+        };
+
+        let item_count = request.items.len();
         let (ui_reply_tx, ui_reply_rx) = mpsc::sync_channel::<u32>(1);
-        let pipe_reply = incoming.reply;
+        popup_menu::show_menu_popup(handle, seq, request, ui_reply_tx, cx);
 
-        let weak_open = cx.weak_entity();
-        popup_menu::open_popup(
-            incoming.request,
-            ui_reply_tx,
-            move |handle, cx| {
-                let _ = weak_open.update(cx, |app, _| {
-                    app.active_popup = Some(handle);
-                });
-            },
-            cx,
-        );
+        let ui_ms = received_at.elapsed().as_millis();
+        let explorer_ms = self
+            .last_preshow
+            .take()
+            .filter(|(s, _)| seq != 0 && *s == seq)
+            .map(|(_, at)| received_at.saturating_duration_since(at).as_millis());
+
         self.intercepted_count += 1;
-        self.last_event = format!(
-            "Menu #{}: {} items shown ({} ms)",
-            self.intercepted_count,
-            item_count,
-            started.elapsed().as_millis()
-        )
+        self.last_event = match explorer_ms {
+            Some(exp_ms) => format!(
+                "Menu #{}: {} items · instant pre-show, Explorer {} ms + UI {} ms",
+                self.intercepted_count, item_count, exp_ms, ui_ms
+            ),
+            None => format!(
+                "Menu #{}: {} items · UI {} ms",
+                self.intercepted_count, item_count, ui_ms
+            ),
+        }
         .into();
         cx.notify();
 
@@ -108,9 +308,12 @@ impl RustClickApp {
                 .await;
             let _ = pipe_reply.send(selected);
             let _ = weak.update(cx, |app, cx| {
-                app.active_popup = None;
                 app.last_event = if selected == 0 {
-                    format!("Menu #{}: dismissed ({item_count} items)", app.intercepted_count).into()
+                    format!(
+                        "Menu #{}: dismissed ({item_count} items)",
+                        app.intercepted_count
+                    )
+                    .into()
                 } else {
                     format!(
                         "Menu #{}: ran command ID {selected} ({item_count} items)",
@@ -122,12 +325,6 @@ impl RustClickApp {
             });
         })
         .detach();
-    }
-
-    fn close_existing_popup(&mut self, cx: &mut Context<Self>) {
-        if let Some(handle) = self.active_popup.take() {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
-        }
     }
 
     fn toggle_enabled(&mut self, next: bool, cx: &mut Context<Self>) {
@@ -201,7 +398,11 @@ impl RustClickApp {
     }
 
     fn open_preview(&mut self, cx: &mut Context<Self>) {
-        self.close_existing_popup(cx);
+        let Some(handle) = self.popup_window else {
+            self.last_event = "Popup window still warming up…".into();
+            cx.notify();
+            return;
+        };
         let (x, y) = popup_menu::cursor_pos();
         let sample = MenuRequest {
             x,
@@ -276,17 +477,7 @@ impl RustClickApp {
         };
 
         let (tx, rx) = mpsc::sync_channel::<u32>(1);
-        let weak_open = cx.weak_entity();
-        popup_menu::open_popup(
-            sample,
-            tx,
-            move |handle, cx| {
-                let _ = weak_open.update(cx, |app, _| {
-                    app.active_popup = Some(handle);
-                });
-            },
-            cx,
-        );
+        popup_menu::show_menu_popup(handle, 0, sample, tx, cx);
         let weak = cx.weak_entity();
         cx.spawn(async move |_this, cx| {
             let selected = cx
@@ -294,7 +485,6 @@ impl RustClickApp {
                 .spawn(async move { rx.recv().unwrap_or(0) })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                app.active_popup = None;
                 app.last_event = if selected == 0 {
                     "Preview popup dismissed".into()
                 } else {
@@ -481,8 +671,8 @@ fn main() {
                 ..Default::default()
             };
 
-            gpui_kit::open_window(options, cx, move |_window, cx| {
-                cx.new(|cx| RustClickApp::new(pipe_rx, cx))
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| RustClickApp::new(pipe_rx, window, cx))
             })
             .detach_and_log_err(cx);
         });

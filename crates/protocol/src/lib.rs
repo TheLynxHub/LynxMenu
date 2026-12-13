@@ -16,6 +16,8 @@ pub const RUSTCLICK_HANDLER_CLSID: &str = "{E7A9C310-5F42-4B8E-9C1A-7B2D4E8F1A01
 /// Per-user registry key storing runtime toggle state (`HKCU\Software\RustClick`).
 pub const REG_CONFIG_KEY: &str = r"Software\RustClick";
 pub const REG_ENABLED_VALUE: &str = "Enabled";
+/// Optional DWORD (`1`) under `HKCU\Software\RustClick` to enable per-click hook trace logging.
+pub const REG_DEBUG_LOG_VALUE: &str = "DebugLog";
 
 /// Per-user COM registration keys under `HKCU\Software\Classes` (no Admin required).
 /// Pairs of `(CLSID key, InprocServer32 subkey)`.
@@ -44,6 +46,35 @@ pub const CONTEXT_MENU_SCOPES: &[&str] = &[
     r"Software\Classes\DesktopBackground\shellex\ContextMenuHandlers\RustClick",
     r"Software\Classes\Drive\shellex\ContextMenuHandlers\RustClick",
 ];
+
+/// Registered Win32 window message posted by `rust-click.exe` back to `SHELLDLL_DefView` when
+/// an `InstantMenu` target turns out to be a virtual folder (Recycle Bin, This PC, etc.) so
+/// Explorer replays `WM_CONTEXTMENU` through our classic `TrackPopupMenuEx` fallback.
+pub const FALLBACK_CONTEXTMENU_MSG: &str = "RustClick.FallbackContextMenu";
+
+/// Wire message sent from `rustclick_hook.dll` to `rust-click.exe` over `PIPE_NAME`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PipeMessage {
+    /// Instant Arke-style intercept from `SHELLDLL_DefView`'s `WM_CONTEXTMENU` BEFORE Explorer
+    /// runs slow COM shell extensions (fire-and-forget, never blocks Explorer).
+    InstantMenu {
+        seq: u64,
+        x: i32,
+        y: i32,
+        defview_hwnd: isize,
+        top_hwnd: isize,
+        source_hwnd: isize,
+        lparam: isize,
+        is_desktop: bool,
+        extended: bool,
+    },
+    /// Fire-and-forget signal sent at `t = 0 ms` when Explorer starts building a fallback classic
+    /// menu, allowing `rust-click.exe` to reveal its pre-warmed popup immediately.
+    PreShow { seq: u64, x: i32, y: i32 },
+    /// Full menu payload sent once Explorer calls `TrackPopupMenuEx` (expects `MenuResponse`).
+    ShowMenu { seq: u64, request: MenuRequest },
+}
 
 /// Request sent from the hook DLL to the GPUI app when Explorer opens a context menu.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -198,5 +229,23 @@ mod tests {
         let json = serde_json::to_vec(&req).unwrap();
         let back: MenuRequest = serde_json::from_slice(&json).unwrap();
         assert_eq!(req, back);
+
+        let pre = PipeMessage::PreShow {
+            seq: 7,
+            x: 320,
+            y: 480,
+        };
+        let pre_json = serde_json::to_vec(&pre).unwrap();
+        assert_eq!(serde_json::from_slice::<PipeMessage>(&pre_json).unwrap(), pre);
+
+        let show = PipeMessage::ShowMenu {
+            seq: 7,
+            request: req,
+        };
+        let show_json = serde_json::to_vec(&show).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<PipeMessage>(&show_json).unwrap(),
+            show
+        );
     }
 }

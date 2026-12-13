@@ -3,9 +3,9 @@ mod menu_hook;
 
 use std::ffi::c_void;
 use std::io::Write as _;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use rustclick_protocol::{PIPE_NAME, REG_CONFIG_KEY, REG_ENABLED_VALUE};
+use rustclick_protocol::{PIPE_NAME, REG_CONFIG_KEY, REG_DEBUG_LOG_VALUE, REG_ENABLED_VALUE};
 use windows::Win32::Foundation::{CLASS_E_CLASSNOTAVAILABLE, E_NOTIMPL, HINSTANCE, HMODULE, S_FALSE, S_OK};
 use windows::Win32::System::LibraryLoader::{
     DisableThreadLibraryCalls, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
@@ -24,13 +24,16 @@ pub const CLSID_RUSTCLICK_HANDLER: GUID =
 
 static IN_EXPLORER: AtomicBool = AtomicBool::new(false);
 static HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
+/// Short-lived cache packing `(timestamp_ms << 2) | (debug_log << 1) | intercept_ready` so a single
+/// right-click doesn't repeat Registry + WaitNamedPipeW across 4-5 hook entrypoints.
+static INTERCEPT_CACHE: AtomicU64 = AtomicU64::new(0);
+const INTERCEPT_CACHE_TTL_MS: u64 = 200;
 
 pub(crate) fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Best-effort lightweight diagnostic trace to `%TEMP%\rustclick_hook.log`.
-pub(crate) fn trace(msg: &str) {
+fn write_trace_line(msg: &str) {
     let path = std::env::temp_dir().join("rustclick_hook.log");
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
@@ -41,6 +44,22 @@ pub(crate) fn trace(msg: &str) {
         let ms = unsafe { GetTickCount64() };
         let _ = writeln!(f, "[{ms} pid={pid}] {msg}");
     }
+}
+
+/// Lifecycle trace (ATTACH/DETACH); runs once per Explorer process.
+pub(crate) fn trace_lifecycle(msg: &str) {
+    write_trace_line(msg);
+}
+
+/// Hot-path trace; skipped unless `HKCU\Software\RustClick\DebugLog == 1` to avoid disk I/O.
+pub(crate) fn trace(msg: &str) {
+    if (INTERCEPT_CACHE.load(Ordering::Relaxed) & 0b10) != 0 {
+        write_trace_line(msg);
+    }
+}
+
+pub(crate) fn invalidate_intercept_cache() {
+    INTERCEPT_CACHE.store(0, Ordering::Relaxed);
 }
 
 fn current_process_path() -> String {
@@ -61,15 +80,25 @@ pub(crate) fn should_intercept() -> bool {
     if unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) } < 0 {
         return false;
     }
-    if !is_enabled_in_registry() {
-        return false;
+
+    let now = unsafe { GetTickCount64() };
+    let cached = INTERCEPT_CACHE.load(Ordering::Relaxed);
+    let cached_ts = cached >> 2;
+    if cached_ts != 0 && now.saturating_sub(cached_ts) <= INTERCEPT_CACHE_TTL_MS {
+        return (cached & 1) != 0;
     }
-    is_daemon_pipe_available()
+
+    let enabled = read_hkcu_dword(REG_CONFIG_KEY, REG_ENABLED_VALUE) != 0;
+    let ready = enabled && is_daemon_pipe_available();
+    let debug = read_hkcu_dword(REG_CONFIG_KEY, REG_DEBUG_LOG_VALUE) != 0;
+    let packed = (now.max(1) << 2) | (u64::from(debug) << 1) | u64::from(ready);
+    INTERCEPT_CACHE.store(packed, Ordering::Relaxed);
+    ready
 }
 
-fn is_enabled_in_registry() -> bool {
-    let subkey = wide_null(REG_CONFIG_KEY);
-    let value = wide_null(REG_ENABLED_VALUE);
+fn read_hkcu_dword(subkey_str: &str, value_str: &str) -> u32 {
+    let subkey = wide_null(subkey_str);
+    let value = wide_null(value_str);
     let mut data: u32 = 0;
     let mut size: u32 = size_of::<u32>() as u32;
     let err = unsafe {
@@ -83,13 +112,13 @@ fn is_enabled_in_registry() -> bool {
             Some(&raw mut size),
         )
     };
-    err.is_ok() && data != 0
+    if err.is_ok() { data } else { 0 }
 }
 
 fn is_daemon_pipe_available() -> bool {
     let pipe = wide_null(PIPE_NAME);
-    // 5ms non-blocking probe: returns immediately when server is not running (`ERROR_FILE_NOT_FOUND`).
-    unsafe { WaitNamedPipeW(PCWSTR(pipe.as_ptr()), 5) }.as_bool()
+    // 1ms non-blocking probe: returns immediately when server is not running (`ERROR_FILE_NOT_FOUND`).
+    unsafe { WaitNamedPipeW(PCWSTR(pipe.as_ptr()), 1) }.as_bool()
 }
 
 fn pin_self() {
@@ -131,7 +160,7 @@ pub extern "system" fn DllMain(
                 if ok {
                     pin_self();
                 }
-                trace(&format!(
+                trace_lifecycle(&format!(
                     "ATTACH explorer={proc_path} iat_ok={ok} qs_ok={qs_ok} cci_ok={cci_ok}"
                 ));
             }
@@ -139,7 +168,7 @@ pub extern "system" fn DllMain(
         DLL_PROCESS_DETACH => {
             if HOOK_INSTALLED.swap(false, Ordering::SeqCst) {
                 unsafe { iat::uninstall() };
-                trace("DETACH unhooked");
+                trace_lifecycle("DETACH unhooked");
             }
         }
         _ => {}
@@ -149,9 +178,9 @@ pub extern "system" fn DllMain(
 
 /// Called by Explorer right as it builds a file/folder/desktop context menu.
 ///
-/// We arm the process-wide fallback timestamp (when RustClick is enabled) and return `E_NOTIMPL`
-/// so Explorer adds no extra items, finishes building `HMENU`, and calls `TrackPopupMenuEx`
-/// milliseconds later — where our IAT hook intercepts it.
+/// We arm the process-wide fallback timestamp (when RustClick is enabled), trigger an early
+/// `PreShow` if not already sent, and return `E_NOTIMPL` so Explorer adds no extra items,
+/// finishes building `HMENU`, and calls `TrackPopupMenuEx` — where our IAT hook intercepts it.
 #[unsafe(no_mangle)]
 pub extern "system" fn DllGetClassObject(
     rclsid: *const GUID,
@@ -171,14 +200,12 @@ pub extern "system" fn DllGetClassObject(
         }
         let intercept = should_intercept();
         if intercept {
+            menu_hook::ensure_defview_subclassed(None);
             menu_hook::arm_fallback();
+            menu_hook::maybe_send_pre_show(false);
         }
         if IN_EXPLORER.load(Ordering::Relaxed) {
-            trace(&format!(
-                "DllGetClassObject intercept={intercept} enabled={} pipe={}",
-                is_enabled_in_registry(),
-                is_daemon_pipe_available()
-            ));
+            trace(&format!("DllGetClassObject intercept={intercept}"));
         }
         E_NOTIMPL
     })

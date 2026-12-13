@@ -1,26 +1,33 @@
+use std::cell::Cell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use rustclick_protocol::{
-    MenuEntry, MenuRequest, MenuResponse, PIPE_NAME, clean_menu_label, tidy_entries,
+    FALLBACK_CONTEXTMENU_MSG, MenuEntry, MenuRequest, MenuResponse, PIPE_NAME, PipeMessage,
+    clean_menu_label, tidy_entries,
 };
 use windows::Win32::Foundation::{
-    CloseHandle, E_FAIL, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, LPARAM, REGDB_E_CLASSNOTREG,
-    WPARAM,
+    CloseHandle, E_FAIL, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, LPARAM, LRESULT, POINT,
+    REGDB_E_CLASSNOTREG, WPARAM,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING, ReadFile, WriteFile,
 };
 use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, GetClassNameW, GetMenuItemCount, GetMenuItemInfoW, HMENU,
-    MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_SEPARATOR, MIIM_FTYPE, MIIM_ID,
-    MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, PostMessageW, TPM_RETURNCMD, TPMPARAMS, WM_COMMAND,
+    ASFW_ANY, AllowSetForegroundWindow, GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos,
+    GetForegroundWindow, GetMenuItemCount, GetMenuItemInfoW, GetParent, GetWindowThreadProcessId,
+    HMENU, MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_SEPARATOR, MIIM_FTYPE,
+    MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, PostMessageW, RegisterWindowMessageW,
+    TPM_RETURNCMD, TPMPARAMS, WM_COMMAND, WM_CONTEXTMENU, WM_NCDESTROY, WindowFromPoint,
 };
 use windows::core::{GUID, HRESULT, PCWSTR, PWSTR};
 
-use crate::{iat, should_intercept, trace, wide_null};
+use crate::{iat, invalidate_intercept_cache, should_intercept, trace, wide_null};
 
 type TrackPopupMenuExFn =
     unsafe extern "system" fn(HMENU, u32, i32, i32, HWND, *const TPMPARAMS) -> i32;
@@ -48,7 +55,15 @@ pub unsafe extern "system" fn hooked_iunknown_query_service(
     ppv_out: *mut *mut c_void,
 ) -> HRESULT {
     if !guid_service.is_null() && unsafe { *guid_service } == SID_CONTEXT_MENU_PRESENTER {
-        let intercept = std::panic::catch_unwind(should_intercept).unwrap_or(false);
+        let intercept = std::panic::catch_unwind(|| {
+            if !should_intercept() {
+                return false;
+            }
+            ensure_defview_subclassed(None);
+            maybe_send_pre_show(true);
+            true
+        })
+        .unwrap_or(false);
         if intercept {
             if !ppv_out.is_null() {
                 unsafe { *ppv_out = std::ptr::null_mut() };
@@ -76,7 +91,14 @@ pub unsafe extern "system" fn hooked_co_create_instance(
     if !rclsid.is_null() {
         let clsid = unsafe { *rclsid };
         if clsid == CLSID_WIN11_MENU_1 || clsid == CLSID_WIN11_MENU_2 {
-            let intercept = std::panic::catch_unwind(should_intercept).unwrap_or(false);
+            let intercept = std::panic::catch_unwind(|| {
+                if !should_intercept() {
+                    return false;
+                }
+                maybe_send_pre_show(true);
+                true
+            })
+            .unwrap_or(false);
             if intercept {
                 if !ppv.is_null() {
                     unsafe { *ppv = std::ptr::null_mut() };
@@ -96,9 +118,142 @@ pub unsafe extern "system" fn hooked_co_create_instance(
 }
 
 const FALLBACK_WINDOW_MS: u64 = 3000;
+const PRESHOW_DEDUP_MS: u64 = 300;
 const MAX_MENU_DEPTH: usize = 3;
 const MAX_MENU_ITEMS: usize = 250;
 const TPM_SYSMENU: u32 = 0x0200;
+
+static MENU_SEQ: AtomicU64 = AtomicU64::new(0);
+static LAST_PRESHOW_MS: AtomicU64 = AtomicU64::new(0);
+static PENDING_SEQ: AtomicU64 = AtomicU64::new(0);
+static PENDING_SEQ_MS: AtomicU64 = AtomicU64::new(0);
+static FALLBACK_MSG_ID: AtomicU32 = AtomicU32::new(0);
+const DEFVIEW_SUBCLASS_ID: usize = 0x5243_4C4B;
+
+thread_local! {
+    static BYPASS_CONTEXTMENU: Cell<bool> = const { Cell::new(false) };
+}
+
+fn fallback_msg_id() -> u32 {
+    let cached = FALLBACK_MSG_ID.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
+    }
+    let name = wide_null(FALLBACK_CONTEXTMENU_MSG);
+    let id = unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) };
+    if id != 0 {
+        FALLBACK_MSG_ID.store(id, Ordering::Relaxed);
+    }
+    id
+}
+
+fn find_defview_ancestor(mut hwnd: HWND) -> Option<HWND> {
+    for _ in 0..8 {
+        if hwnd.is_invalid() {
+            return None;
+        }
+        if window_class_name(hwnd) == "SHELLDLL_DefView" {
+            return Some(hwnd);
+        }
+        hwnd = unsafe { GetParent(hwnd) }.unwrap_or_default();
+    }
+    None
+}
+
+/// Idempotently attaches our `WM_CONTEXTMENU` subclass to the `SHELLDLL_DefView` on the current
+/// Explorer UI thread so subsequent right-clicks bypass Explorer's 150-500 ms `QueryContextMenu`.
+pub fn ensure_defview_subclassed(hint: Option<HWND>) {
+    let defview = hint.and_then(find_defview_ancestor).or_else(|| {
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&raw mut pt) }.is_err() {
+            return None;
+        }
+        find_defview_ancestor(unsafe { WindowFromPoint(pt) })
+    });
+
+    let Some(defview) = defview else {
+        return;
+    };
+    let tid = unsafe { GetWindowThreadProcessId(defview, None) };
+    if tid == 0 || tid != unsafe { GetCurrentThreadId() } {
+        return;
+    }
+    let _ = fallback_msg_id();
+    let ok = unsafe { SetWindowSubclass(defview, Some(defview_subclass_proc), DEFVIEW_SUBCLASS_ID, 0) }
+        .as_bool();
+    trace(&format!("ensure_defview_subclassed hwnd=0x{:X} ok={ok}", defview.0 as usize));
+}
+
+unsafe extern "system" fn defview_subclass_proc(
+    hwnd: HWND,
+    umsg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    uid_subclass: usize,
+    _dw_ref_data: usize,
+) -> LRESULT {
+    if umsg == WM_NCDESTROY {
+        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(defview_subclass_proc), uid_subclass) };
+        return unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) };
+    }
+
+    let fb_msg = fallback_msg_id();
+    if fb_msg != 0 && umsg == fb_msg {
+        // rust-click.exe saw a virtual folder (Recycle Bin, This PC, etc.); replay WM_CONTEXTMENU
+        // directly to Explorer's classic handler (caught by our TrackPopupMenuEx fallback hook).
+        BYPASS_CONTEXTMENU.with(|b| b.set(true));
+        let res = unsafe { DefSubclassProc(hwnd, WM_CONTEXTMENU, wparam, lparam) };
+        BYPASS_CONTEXTMENU.with(|b| b.set(false));
+        return res;
+    }
+
+    if umsg == WM_CONTEXTMENU {
+        let bypassed = BYPASS_CONTEXTMENU.with(Cell::get);
+        if !bypassed {
+            let handled = std::panic::catch_unwind(|| {
+                let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                // Keyboard Shift+F10 / Menu key passes (-1, -1); let Explorer position it.
+                if x == -1 && y == -1 {
+                    return false;
+                }
+                if !should_intercept() {
+                    return false;
+                }
+
+                let top_hwnd = unsafe { GetAncestor(hwnd, GA_ROOT) };
+                let top_class = window_class_name(top_hwnd);
+                let is_desktop = matches!(top_class.as_str(), "Progman" | "WorkerW");
+                let extended = unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) } < 0;
+                let seq = MENU_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
+
+                let msg = PipeMessage::InstantMenu {
+                    seq,
+                    x,
+                    y,
+                    defview_hwnd: hwnd.0 as isize,
+                    top_hwnd: top_hwnd.0 as isize,
+                    source_hwnd: wparam.0 as isize,
+                    lparam: lparam.0,
+                    is_desktop,
+                    extended,
+                };
+                let ok = send_instant_menu(&msg).is_some();
+                trace(&format!(
+                    "WM_CONTEXTMENU instant seq={seq} desktop={is_desktop} at ({x},{y}) ok={ok}"
+                ));
+                ok
+            })
+            .unwrap_or(false);
+
+            if handled {
+                return LRESULT(0);
+            }
+        }
+    }
+
+    unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
+}
 
 fn window_class_name(hwnd: HWND) -> String {
     if hwnd.is_invalid() {
@@ -145,6 +300,74 @@ fn take_armed_fallback() -> bool {
     now.saturating_sub(armed) <= FALLBACK_WINDOW_MS
 }
 
+fn cursor_over_explorer_view(pt: POINT) -> bool {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() {
+        return false;
+    }
+    let mut fg_pid: u32 = 0;
+    unsafe { GetWindowThreadProcessId(fg, Some(&raw mut fg_pid)) };
+    if fg_pid != std::process::id() {
+        return false;
+    }
+    let under = unsafe { WindowFromPoint(pt) };
+    if under.is_invalid() {
+        return false;
+    }
+    if is_explorer_context_owner(&window_class_name(under)) {
+        return true;
+    }
+    let root = unsafe { GetAncestor(under, GA_ROOT) };
+    !root.is_invalid() && is_explorer_context_owner(&window_class_name(root))
+}
+
+/// Sends a non-blocking `PreShow` hint at `t = 0 ms` (before Explorer runs slow COM shell
+/// extensions) so `rust-click.exe` reveals its pre-warmed popup immediately under the cursor.
+pub fn maybe_send_pre_show(require_explorer_cursor: bool) {
+    let now = unsafe { GetTickCount64() }.max(1);
+    let last = LAST_PRESHOW_MS.load(Ordering::Acquire);
+    if last != 0 && now.saturating_sub(last) < PRESHOW_DEDUP_MS {
+        return;
+    }
+
+    let mut pt = POINT::default();
+    if unsafe { GetCursorPos(&raw mut pt) }.is_err() {
+        return;
+    }
+    if require_explorer_cursor && !cursor_over_explorer_view(pt) {
+        return;
+    }
+    if LAST_PRESHOW_MS
+        .compare_exchange(last, now, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+
+    let seq = MENU_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
+    PENDING_SEQ.store(seq, Ordering::Release);
+    PENDING_SEQ_MS.store(now, Ordering::Release);
+
+    let msg = PipeMessage::PreShow {
+        seq,
+        x: pt.x,
+        y: pt.y,
+    };
+    let _ = send_pre_show(&msg);
+}
+
+fn take_or_next_seq() -> u64 {
+    let seq = PENDING_SEQ.swap(0, Ordering::AcqRel);
+    let ts = PENDING_SEQ_MS.swap(0, Ordering::AcqRel);
+    if seq != 0 && ts != 0 {
+        let now = unsafe { GetTickCount64() };
+        if now.saturating_sub(ts) <= FALLBACK_WINDOW_MS {
+            return seq;
+        }
+    }
+    MENU_SEQ.fetch_add(1, Ordering::AcqRel) + 1
+}
+
 pub unsafe extern "system" fn hooked_track_popup_menu_ex(
     hmenu: HMENU,
     flags: u32,
@@ -178,20 +401,27 @@ pub unsafe extern "system" fn hooked_track_popup_menu_ex(
         ));
         return call_original();
     }
+    ensure_defview_subclassed(Some(hwnd));
 
     let result = std::panic::catch_unwind(|| {
+        let seq = take_or_next_seq();
         let mut budget = MAX_MENU_ITEMS;
         let items = tidy_entries(unsafe { read_hmenu(hmenu, 0, &mut budget) });
         trace(&format!(
-            "TrackPopupMenuEx intercepted class={owner_class} armed={armed} at ({x},{y}) flags=0x{flags:X} items={}",
+            "TrackPopupMenuEx intercepted seq={seq} class={owner_class} armed={armed} at ({x},{y}) flags=0x{flags:X} items={}",
             items.len()
         ));
         if items.is_empty() {
             return None;
         }
 
-        let req = MenuRequest { x, y, items };
-        let resp = request_gpui_menu(&req);
+        let msg = PipeMessage::ShowMenu {
+            seq,
+            request: MenuRequest { x, y, items },
+        };
+        let resp = request_gpui_menu(&msg);
+        // Allow an immediate back-to-back right-click to fire PreShow right after this menu closes.
+        LAST_PRESHOW_MS.store(0, Ordering::Release);
         trace(&format!("TrackPopupMenuEx pipe_resp={resp:?}"));
         resp
     })
@@ -229,6 +459,7 @@ unsafe fn read_hmenu(hmenu: HMENU, depth: usize, budget: &mut usize) -> Vec<Menu
     }
 
     let mut out = Vec::with_capacity(count as usize);
+    let mut stack_buf = [0u16; 128];
     for pos in 0..(count as u32) {
         if *budget == 0 {
             break;
@@ -236,6 +467,8 @@ unsafe fn read_hmenu(hmenu: HMENU, depth: usize, budget: &mut usize) -> Vec<Menu
         let mut info = MENUITEMINFOW {
             cbSize: size_of::<MENUITEMINFOW>() as u32,
             fMask: MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_STRING,
+            dwTypeData: PWSTR(stack_buf.as_mut_ptr()),
+            cch: stack_buf.len() as u32,
             ..Default::default()
         };
         if unsafe { GetMenuItemInfoW(hmenu, pos, true, &raw mut info) }.is_err() {
@@ -247,18 +480,31 @@ unsafe fn read_hmenu(hmenu: HMENU, depth: usize, budget: &mut usize) -> Vec<Menu
             continue;
         }
 
-        let raw_label = if info.cch > 0 {
-            let mut buf = vec![0u16; info.cch as usize + 1];
-            info.dwTypeData = PWSTR(buf.as_mut_ptr());
-            info.cch = buf.len() as u32;
-            info.fMask = MIIM_STRING;
-            if unsafe { GetMenuItemInfoW(hmenu, pos, true, &raw mut info) }.is_ok() {
-                String::from_utf16_lossy(&buf[..info.cch as usize])
-            } else {
-                String::new()
-            }
-        } else {
+        let raw_label = if info.cch == 0 {
             String::new()
+        } else if (info.cch as usize) < stack_buf.len() - 1 {
+            String::from_utf16_lossy(&stack_buf[..info.cch as usize])
+        } else {
+            // Label hit the 128-unit stack buffer limit; re-query exact length once.
+            let mut len_info = MENUITEMINFOW {
+                cbSize: size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_STRING,
+                ..Default::default()
+            };
+            if unsafe { GetMenuItemInfoW(hmenu, pos, true, &raw mut len_info) }.is_ok()
+                && len_info.cch > 0
+            {
+                let mut heap_buf = vec![0u16; len_info.cch as usize + 1];
+                len_info.dwTypeData = PWSTR(heap_buf.as_mut_ptr());
+                len_info.cch = heap_buf.len() as u32;
+                if unsafe { GetMenuItemInfoW(hmenu, pos, true, &raw mut len_info) }.is_ok() {
+                    String::from_utf16_lossy(&heap_buf[..len_info.cch as usize])
+                } else {
+                    String::new()
+                }
+            } else {
+                String::from_utf16_lossy(&stack_buf[..info.cch as usize])
+            }
         };
 
         let (label, shortcut) = clean_menu_label(&raw_label);
@@ -292,11 +538,9 @@ unsafe fn read_hmenu(hmenu: HMENU, depth: usize, budget: &mut usize) -> Vec<Menu
     out
 }
 
-fn request_gpui_menu(req: &MenuRequest) -> Option<MenuResponse> {
-    let payload = serde_json::to_vec(req).ok()?;
+fn open_pipe() -> Option<HANDLE> {
     let pipe_name = wide_null(PIPE_NAME);
-
-    let handle = unsafe {
+    match unsafe {
         CreateFileW(
             PCWSTR(pipe_name.as_ptr()),
             (GENERIC_READ | GENERIC_WRITE).0,
@@ -306,12 +550,16 @@ fn request_gpui_menu(req: &MenuRequest) -> Option<MenuResponse> {
             FILE_FLAGS_AND_ATTRIBUTES(0),
             None,
         )
+    } {
+        Ok(h) => Some(h),
+        Err(_) => {
+            invalidate_intercept_cache();
+            None
+        }
     }
-    .ok()?;
+}
 
-    let _guard = HandleGuard(handle);
-
-    // Let rust-click.exe bring its popup window to the foreground for keyboard focus & outside-click dismiss.
+fn allow_pipe_server_foreground(handle: HANDLE) {
     let mut server_pid: u32 = 0;
     if unsafe { GetNamedPipeServerProcessId(handle, &raw mut server_pid) }.is_ok() && server_pid != 0
     {
@@ -319,6 +567,30 @@ fn request_gpui_menu(req: &MenuRequest) -> Option<MenuResponse> {
     } else {
         let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     }
+}
+
+fn send_pre_show(msg: &PipeMessage) -> Option<()> {
+    let payload = serde_json::to_vec(msg).ok()?;
+    let handle = open_pipe()?;
+    let _guard = HandleGuard(handle);
+    write_frame(handle, &payload)
+}
+
+fn send_instant_menu(msg: &PipeMessage) -> Option<()> {
+    let payload = serde_json::to_vec(msg).ok()?;
+    let handle = open_pipe()?;
+    let _guard = HandleGuard(handle);
+    allow_pipe_server_foreground(handle);
+    write_frame(handle, &payload)
+}
+
+fn request_gpui_menu(msg: &PipeMessage) -> Option<MenuResponse> {
+    let payload = serde_json::to_vec(msg).ok()?;
+    let handle = open_pipe()?;
+    let _guard = HandleGuard(handle);
+
+    // Let rust-click.exe bring its popup window to the foreground for keyboard focus & outside-click dismiss.
+    allow_pipe_server_foreground(handle);
 
     write_frame(handle, &payload)?;
     let resp_bytes = read_frame(handle)?;

@@ -1,0 +1,955 @@
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
+
+use rustclick_protocol::{FALLBACK_CONTEXTMENU_MSG, MenuEntry, clean_menu_label, tidy_entries};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
+use windows::Win32::System::Com::{
+    CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoTaskMemFree, CoUninitialize, IServiceProvider,
+};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Ole::CF_HDROP;
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+use windows::Win32::UI::Shell::{
+    CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_NORMAL, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX,
+    CSIDL_DESKTOP, IContextMenu, IContextMenu2, IFolderView2, IPersistFolder2, IShellBrowser,
+    IShellFolder, IShellItem, IShellItemArray, IShellWindows, SEE_MASK_UNICODE, SHBindToObject,
+    SHCNE_CREATE, SHCNE_MKDIR, SHCNF_PATHW, SHChangeNotify, SHCreateItemFromIDList,
+    SHParseDisplayName, SID_STopLevelBrowser, SIGDN_FILESYSPATH, SVGIO_SELECTION, SWC_DESKTOP,
+    SWFO_NEEDDISPATCH, ShellExecuteW, ShellWindows,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreatePopupMenu, DestroyMenu, GetMenuItemCount, GetMenuItemInfoW, HMENU, MENUITEMINFOW,
+    MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_SEPARATOR, MIIM_FTYPE, MIIM_ID, MIIM_STATE,
+    MIIM_STRING, MIIM_SUBMENU, PostMessageW, RegisterWindowMessageW, SW_SHOWNORMAL,
+    SetForegroundWindow, WM_COMMAND, WM_INITMENUPOPUP,
+};
+use windows::core::{Interface as _, PCSTR, PCWSTR, PWSTR, w};
+
+/// Core instant action command IDs (below `CMD_SHELL_EXT_BASE`).
+pub const CMD_OPEN: u32 = 1;
+pub const CMD_OPEN_TERMINAL: u32 = 2;
+pub const CMD_CUT: u32 = 3;
+pub const CMD_COPY: u32 = 4;
+pub const CMD_COPY_PATH: u32 = 5;
+pub const CMD_PASTE: u32 = 6;
+pub const CMD_UNDO: u32 = 7;
+pub const CMD_RENAME: u32 = 8;
+pub const CMD_DELETE: u32 = 9;
+pub const CMD_REFRESH: u32 = 10;
+pub const CMD_PROPERTIES: u32 = 11;
+pub const CMD_NEW_FOLDER: u32 = 12;
+pub const CMD_NEW_TEXT_FILE: u32 = 13;
+pub const CMD_DISPLAY_SETTINGS: u32 = 14;
+pub const CMD_PERSONALIZE: u32 = 15;
+
+/// Any selected command ID `>= CMD_SHELL_EXT_BASE` maps to a live Windows `IContextMenu` item
+/// (`win32_id = id - CMD_SHELL_EXT_BASE`) held by the background STA thread.
+pub const CMD_SHELL_EXT_BASE: u32 = 0x10000;
+
+/// Label of the asynchronously populated Windows shell extensions submenu.
+pub const MORE_OPTIONS_LABEL: &str = "More options";
+
+// Standard Windows ShellView (`SHELLDLL_DefView`) WM_COMMAND IDs (shlobj/shell32).
+const FCIDM_SHVIEW_DELETE: usize = 0x7011;
+const FCIDM_SHVIEW_RENAME: usize = 0x7012;
+const FCIDM_SHVIEW_PROPERTIES: usize = 0x7013;
+const FCIDM_SHVIEW_CUT: usize = 0x7018;
+const FCIDM_SHVIEW_COPY: usize = 0x7019;
+const FCIDM_SHVIEW_PASTE: usize = 0x701A;
+const FCIDM_SHVIEW_UNDO: usize = 0x701B;
+const FCIDM_SHVIEW_REFRESH: usize = 0x7103;
+
+const CF_UNICODETEXT_FMT: u32 = 13;
+const MAX_EXT_DEPTH: usize = 3;
+const MAX_EXT_ITEMS: usize = 200;
+
+static FALLBACK_MSG_ID: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Clone, Debug)]
+pub struct ExplorerTarget {
+    pub folder: PathBuf,
+    pub selected: Vec<PathBuf>,
+    pub is_desktop: bool,
+    pub defview_hwnd: isize,
+    pub top_hwnd: isize,
+}
+
+pub struct MoreOptionsUpdate {
+    pub seq: u64,
+    pub entries: Vec<MenuEntry>,
+}
+
+struct ResolveJob {
+    defview_hwnd: isize,
+    top_hwnd: isize,
+    is_desktop: bool,
+    reply: mpsc::SyncSender<Option<(ExplorerTarget, bool)>>,
+}
+
+enum ExtJob {
+    Load {
+        seq: u64,
+        target: ExplorerTarget,
+        extended: bool,
+    },
+    Invoke {
+        seq: u64,
+        win32_id: u32,
+    },
+    Release {
+        seq: u64,
+    },
+}
+
+/// Persistent two-thread COM STA backend:
+/// - `resolve_tx`: resolves Explorer's current folder & selection in ~1-3 ms (never blocked by extensions).
+/// - `ext_tx`: loads Windows `IContextMenu` (`7-Zip`, `PowerRename`, `Open with`, `Send to`, etc.)
+///   asynchronously and invokes chosen extension commands.
+pub struct ShellBackend {
+    resolve_tx: mpsc::Sender<ResolveJob>,
+    ext_tx: mpsc::Sender<ExtJob>,
+}
+
+impl ShellBackend {
+    pub fn start() -> (Self, async_channel::Receiver<MoreOptionsUpdate>) {
+        let (resolve_tx, resolve_rx) = mpsc::channel::<ResolveJob>();
+        let (ext_tx, ext_rx) = mpsc::channel::<ExtJob>();
+        let (more_tx, more_rx) = async_channel::unbounded::<MoreOptionsUpdate>();
+
+        std::thread::Builder::new()
+            .name("rustclick-shell-resolve".into())
+            .spawn(move || resolve_sta_loop(resolve_rx))
+            .expect("spawn shell resolve STA thread");
+
+        std::thread::Builder::new()
+            .name("rustclick-shell-ext".into())
+            .spawn(move || ext_sta_loop(ext_rx, more_tx))
+            .expect("spawn shell ext STA thread");
+
+        (Self { resolve_tx, ext_tx }, more_rx)
+    }
+
+    /// Resolves `(ExplorerTarget, can_paste)` for `defview_hwnd` on the warm COM STA thread.
+    /// Returns `None` for virtual folders (Recycle Bin, This PC, Home, etc.).
+    pub fn resolve_target(
+        &self,
+        defview_hwnd: isize,
+        top_hwnd: isize,
+        is_desktop: bool,
+    ) -> Option<(ExplorerTarget, bool)> {
+        let (reply, rx) = mpsc::sync_channel(1);
+        self.resolve_tx
+            .send(ResolveJob {
+                defview_hwnd,
+                top_hwnd,
+                is_desktop,
+                reply,
+            })
+            .ok()?;
+        rx.recv().ok().flatten()
+    }
+
+    /// Starts loading Windows `IContextMenu` extensions asynchronously for `"More options ›"`.
+    pub fn load_more_options(&self, seq: u64, target: ExplorerTarget, extended: bool) {
+        let _ = self.ext_tx.send(ExtJob::Load {
+            seq,
+            target,
+            extended,
+        });
+    }
+
+    /// Invokes a Windows `IContextMenu` extension item from `"More options ›"`.
+    pub fn invoke_extension(&self, seq: u64, win32_id: u32) {
+        let _ = self.ext_tx.send(ExtJob::Invoke { seq, win32_id });
+    }
+
+    /// Releases the active `IContextMenu` COM session once a menu is dismissed.
+    pub fn release_extensions(&self, seq: u64) {
+        let _ = self.ext_tx.send(ExtJob::Release { seq });
+    }
+}
+
+/// Replays `WM_CONTEXTMENU` back into `SHELLDLL_DefView` when the target is a virtual shell object
+/// so Explorer's classic pipeline + our `TrackPopupMenuEx` fallback handle it natively.
+pub fn post_fallback_context_menu(defview_hwnd: isize, source_hwnd: isize, lparam: isize) {
+    if defview_hwnd == 0 {
+        return;
+    }
+    let msg = fallback_msg_id();
+    if msg == 0 {
+        return;
+    }
+    unsafe {
+        let _ = PostMessageW(
+            Some(HWND(defview_hwnd as *mut _)),
+            msg,
+            WPARAM(source_hwnd as usize),
+            LPARAM(lparam),
+        );
+    }
+}
+
+fn fallback_msg_id() -> u32 {
+    let cached = FALLBACK_MSG_ID.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
+    }
+    let name = wide_null(FALLBACK_CONTEXTMENU_MSG);
+    let id = unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) };
+    if id != 0 {
+        FALLBACK_MSG_ID.store(id, Ordering::Relaxed);
+    }
+    id
+}
+
+/// Builds the instant core menu in < 0.05 ms with real clickable items and an async
+/// `"More options ›"` submenu that fills in from Windows `IContextMenu` in the background.
+pub fn build_instant_entries(target: &ExplorerTarget, can_paste: bool) -> Vec<MenuEntry> {
+    let more_options = MenuEntry::Submenu {
+        label: MORE_OPTIONS_LABEL.into(),
+        disabled: false,
+        children: vec![MenuEntry::Item {
+            id: 0,
+            label: "Loading…".into(),
+            shortcut: None,
+            disabled: true,
+            checked: false,
+        }],
+    };
+
+    if target.selected.is_empty() {
+        let new_sub = MenuEntry::Submenu {
+            label: "New".into(),
+            disabled: false,
+            children: vec![
+                item(CMD_NEW_FOLDER, "Folder", None, false),
+                item(CMD_NEW_TEXT_FILE, "Text Document", None, false),
+            ],
+        };
+
+        let mut entries = vec![
+            new_sub,
+            item(CMD_PASTE, "Paste", Some("Ctrl+V"), !can_paste),
+            item(CMD_UNDO, "Undo", Some("Ctrl+Z"), false),
+            MenuEntry::Separator,
+            item(CMD_REFRESH, "Refresh", Some("F5"), false),
+            item(CMD_OPEN_TERMINAL, "Open in Terminal", None, false),
+        ];
+
+        if target.is_desktop {
+            entries.extend([
+                MenuEntry::Separator,
+                item(CMD_DISPLAY_SETTINGS, "Display settings", None, false),
+                item(CMD_PERSONALIZE, "Personalize", None, false),
+            ]);
+        } else {
+            entries.extend([
+                item(CMD_COPY_PATH, "Copy folder path", None, false),
+                MenuEntry::Separator,
+                item(CMD_PROPERTIES, "Properties", Some("Alt+Enter"), false),
+            ]);
+        }
+
+        entries.push(MenuEntry::Separator);
+        entries.push(more_options);
+        return entries;
+    }
+
+    let single = target.selected.len() == 1;
+    let single_dir = single && target.selected[0].is_dir();
+
+    let mut entries = vec![item(CMD_OPEN, "Open", Some("Enter"), false)];
+    if single_dir {
+        entries.push(item(CMD_OPEN_TERMINAL, "Open in Terminal", None, false));
+    }
+
+    entries.extend([
+        MenuEntry::Separator,
+        item(CMD_CUT, "Cut", Some("Ctrl+X"), false),
+        item(CMD_COPY, "Copy", Some("Ctrl+C"), false),
+        item(CMD_COPY_PATH, "Copy as path", Some("Ctrl+Shift+C"), false),
+        MenuEntry::Separator,
+    ]);
+
+    if single {
+        entries.push(item(CMD_RENAME, "Rename", Some("F2"), false));
+    }
+    entries.extend([
+        item(CMD_DELETE, "Delete", Some("Del"), false),
+        MenuEntry::Separator,
+        item(CMD_PROPERTIES, "Properties", Some("Alt+Enter"), false),
+        MenuEntry::Separator,
+        more_options,
+    ]);
+
+    entries
+}
+
+fn item(id: u32, label: &str, shortcut: Option<&str>, disabled: bool) -> MenuEntry {
+    MenuEntry::Item {
+        id,
+        label: label.into(),
+        shortcut: shortcut.map(str::to_owned),
+        disabled,
+        checked: false,
+    }
+}
+
+/// Executes a chosen instant menu item (`CMD_*` natively, or delegates `>= CMD_SHELL_EXT_BASE`
+/// to the live `IContextMenu` session).
+pub fn execute_action(id: u32, seq: u64, target: &ExplorerTarget, backend: &ShellBackend) {
+    if id == 0 {
+        backend.release_extensions(seq);
+        return;
+    }
+    if id >= CMD_SHELL_EXT_BASE {
+        backend.invoke_extension(seq, id - CMD_SHELL_EXT_BASE);
+        return;
+    }
+
+    backend.release_extensions(seq);
+
+    match id {
+        CMD_OPEN => {
+            for path in &target.selected {
+                shell_open(path, None);
+            }
+        }
+        CMD_OPEN_TERMINAL => {
+            let dir = if target.selected.len() == 1 && target.selected[0].is_dir() {
+                &target.selected[0]
+            } else {
+                &target.folder
+            };
+            open_terminal_in(dir);
+        }
+        CMD_CUT => send_defview_cmd(target, FCIDM_SHVIEW_CUT),
+        CMD_COPY => send_defview_cmd(target, FCIDM_SHVIEW_COPY),
+        CMD_COPY_PATH => copy_paths_to_clipboard(target),
+        CMD_PASTE => send_defview_cmd(target, FCIDM_SHVIEW_PASTE),
+        CMD_UNDO => send_defview_cmd(target, FCIDM_SHVIEW_UNDO),
+        CMD_RENAME => send_defview_cmd(target, FCIDM_SHVIEW_RENAME),
+        CMD_DELETE => send_defview_cmd(target, FCIDM_SHVIEW_DELETE),
+        CMD_REFRESH => send_defview_cmd(target, FCIDM_SHVIEW_REFRESH),
+        CMD_PROPERTIES => send_defview_cmd(target, FCIDM_SHVIEW_PROPERTIES),
+        CMD_NEW_FOLDER => create_new_folder(&target.folder),
+        CMD_NEW_TEXT_FILE => create_new_text_file(&target.folder),
+        CMD_DISPLAY_SETTINGS => shell_open_str("ms-settings:display", None),
+        CMD_PERSONALIZE => shell_open_str("ms-settings:personalization", None),
+        _ => {}
+    }
+}
+
+fn send_defview_cmd(target: &ExplorerTarget, cmd: usize) {
+    if target.top_hwnd != 0 {
+        unsafe {
+            let _ = SetForegroundWindow(HWND(target.top_hwnd as *mut _));
+        }
+    }
+    if target.defview_hwnd != 0 {
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(target.defview_hwnd as *mut _)),
+                WM_COMMAND,
+                WPARAM(cmd),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
+fn shell_open(path: &Path, args: Option<&str>) {
+    shell_open_str(&path.to_string_lossy(), args);
+}
+
+fn shell_open_str(target: &str, args: Option<&str>) {
+    let file_w = wide_null(target);
+    let args_w = args.map(wide_null);
+    let args_ptr = args_w
+        .as_ref()
+        .map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr()));
+    unsafe {
+        let _ = ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(file_w.as_ptr()),
+            args_ptr,
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+fn open_terminal_in(dir: &Path) {
+    let dir_str = dir.to_string_lossy();
+    let wt_args = format!("-d \"{dir_str}\"");
+    let wt_w = wide_null("wt.exe");
+    let wt_args_w = wide_null(&wt_args);
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(wt_w.as_ptr()),
+            PCWSTR(wt_args_w.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res.0 as isize) <= 32 {
+        let ps_w = wide_null("powershell.exe");
+        let dir_w = wide_null(&dir_str);
+        unsafe {
+            let _ = ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(ps_w.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR(dir_w.as_ptr()),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+}
+
+fn copy_paths_to_clipboard(target: &ExplorerTarget) {
+    let text = if target.selected.is_empty() {
+        format!("\"{}\"", target.folder.display())
+    } else {
+        target
+            .selected
+            .iter()
+            .map(|p| format!("\"{}\"", p.display()))
+            .collect::<Vec<_>>()
+            .join("\r\n")
+    };
+    set_clipboard_text(&text);
+}
+
+fn set_clipboard_text(text: &str) {
+    let wide = wide_null(text);
+    let bytes = wide.len() * size_of::<u16>();
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return;
+        }
+        let _ = EmptyClipboard();
+        if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, bytes) {
+            let ptr = GlobalLock(hmem);
+            if !ptr.is_null() {
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr.cast::<u16>(), wide.len());
+                let _ = GlobalUnlock(hmem);
+                let _ = SetClipboardData(CF_UNICODETEXT_FMT, Some(HANDLE(hmem.0)));
+            }
+        }
+        let _ = CloseClipboard();
+    }
+}
+
+fn unique_child_path(dir: &Path, stem: &str, ext: Option<&str>) -> PathBuf {
+    let make = |n: usize| match (n, ext) {
+        (0, None) => dir.join(stem),
+        (0, Some(e)) => dir.join(format!("{stem}.{e}")),
+        (i, None) => dir.join(format!("{stem} ({i})")),
+        (i, Some(e)) => dir.join(format!("{stem} ({i}).{e}")),
+    };
+    for i in 0..10_000 {
+        let candidate = make(i);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    make(10_000)
+}
+
+fn create_new_folder(dir: &Path) {
+    let path = unique_child_path(dir, "New folder", None);
+    if std::fs::create_dir(&path).is_ok() {
+        let wide = wide_null(&path.to_string_lossy());
+        unsafe {
+            SHChangeNotify(SHCNE_MKDIR, SHCNF_PATHW, Some(wide.as_ptr().cast()), None);
+        }
+    }
+}
+
+fn create_new_text_file(dir: &Path) {
+    let path = unique_child_path(dir, "New Text Document", Some("txt"));
+    if std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .is_ok()
+    {
+        let wide = wide_null(&path.to_string_lossy());
+        unsafe {
+            SHChangeNotify(SHCNE_CREATE, SHCNF_PATHW, Some(wide.as_ptr().cast()), None);
+        }
+    }
+}
+
+fn wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+// ───────────────────── Thread 1: Fast Explorer Resolver STA ─────────────────────
+
+fn resolve_sta_loop(rx: mpsc::Receiver<ResolveJob>) {
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let mut shell_windows = create_shell_windows();
+
+    while let Ok(job) = rx.recv() {
+        let mut resolved = shell_windows
+            .as_ref()
+            .and_then(|sw| resolve_via_shell_windows(sw, &job));
+
+        // If Explorer restarted, IShellWindows proxy goes stale; reconnect once.
+        if resolved.is_none() {
+            shell_windows = create_shell_windows();
+            resolved = shell_windows
+                .as_ref()
+                .and_then(|sw| resolve_via_shell_windows(sw, &job));
+        }
+
+        let can_paste = unsafe { IsClipboardFormatAvailable(u32::from(CF_HDROP.0)) }.is_ok();
+        let _ = job.reply.send(resolved.map(|t| (t, can_paste)));
+    }
+
+    drop(shell_windows);
+    unsafe { CoUninitialize() };
+}
+
+fn create_shell_windows() -> Option<IShellWindows> {
+    unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER) }.ok()
+}
+
+fn resolve_via_shell_windows(sw: &IShellWindows, job: &ResolveJob) -> Option<ExplorerTarget> {
+    let view = if job.is_desktop {
+        find_desktop_folder_view(sw)?
+    } else {
+        find_tab_folder_view(sw, HWND(job.defview_hwnd as *mut _))?
+    };
+
+    let folder_persist: IPersistFolder2 = unsafe { view.GetFolder() }.ok()?;
+    let folder_pidl = unsafe { folder_persist.GetCurFolder() }.ok()?;
+    let folder_path = pidl_to_fs_path(folder_pidl);
+    unsafe { CoTaskMemFree(Some(folder_pidl.cast())) };
+    let folder = folder_path?;
+
+    let mut selected = Vec::new();
+    if let Ok(items) = unsafe { view.Items::<IShellItemArray>(SVGIO_SELECTION) } {
+        let count = unsafe { items.GetCount() }.unwrap_or(0);
+        for i in 0..count {
+            let Ok(shell_item) = (unsafe { items.GetItemAt(i) }) else {
+                return None;
+            };
+            // Any virtual item (e.g. Recycle Bin / This PC icon on Desktop) triggers classic fallback.
+            let path = shell_item_fs_path(&shell_item)?;
+            selected.push(path);
+        }
+    }
+
+    Some(ExplorerTarget {
+        folder,
+        selected,
+        is_desktop: job.is_desktop,
+        defview_hwnd: job.defview_hwnd,
+        top_hwnd: job.top_hwnd,
+    })
+}
+
+fn find_desktop_folder_view(sw: &IShellWindows) -> Option<IFolderView2> {
+    let mut hwnd = 0i32;
+    let loc = VARIANT::from(CSIDL_DESKTOP as i32);
+    let empty = VARIANT::default();
+    let disp = unsafe {
+        sw.FindWindowSW(
+            &loc,
+            &empty,
+            SWC_DESKTOP,
+            &raw mut hwnd,
+            SWFO_NEEDDISPATCH,
+        )
+    }
+    .ok()?;
+    let sp: IServiceProvider = disp.cast().ok()?;
+    let browser: IShellBrowser = unsafe { sp.QueryService(&SID_STopLevelBrowser) }.ok()?;
+    let shell_view = unsafe { browser.QueryActiveShellView() }.ok()?;
+    shell_view.cast::<IFolderView2>().ok()
+}
+
+fn find_tab_folder_view(sw: &IShellWindows, target_defview: HWND) -> Option<IFolderView2> {
+    let count = unsafe { sw.Count() }.ok()?;
+    for i in 0..count {
+        let Ok(disp) = (unsafe { sw.Item(&VARIANT::from(i)) }) else {
+            continue;
+        };
+        let Ok(sp) = disp.cast::<IServiceProvider>() else {
+            continue;
+        };
+        let Ok(browser) = (unsafe { sp.QueryService::<IShellBrowser>(&SID_STopLevelBrowser) })
+        else {
+            continue;
+        };
+        let Ok(shell_view) = (unsafe { browser.QueryActiveShellView() }) else {
+            continue;
+        };
+        if let Ok(view_hwnd) = unsafe { shell_view.GetWindow() }
+            && view_hwnd == target_defview
+        {
+            return shell_view.cast::<IFolderView2>().ok();
+        }
+    }
+    None
+}
+
+fn pidl_to_fs_path(pidl: *const ITEMIDLIST) -> Option<PathBuf> {
+    if pidl.is_null() {
+        return None;
+    }
+    let item: IShellItem = unsafe { SHCreateItemFromIDList(pidl) }.ok()?;
+    shell_item_fs_path(&item)
+}
+
+fn shell_item_fs_path(item: &IShellItem) -> Option<PathBuf> {
+    let pwstr = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }.ok()?;
+    let path = unsafe { pwstr.to_string() }.ok();
+    unsafe { CoTaskMemFree(Some(pwstr.0.cast())) };
+    path.filter(|s| !s.is_empty()).map(PathBuf::from)
+}
+
+// ────────────────── Thread 2: Background IContextMenu STA ──────────────────
+
+struct ExtSession {
+    seq: u64,
+    cm: IContextMenu,
+    hmenu: HMENU,
+    top_hwnd: HWND,
+}
+
+impl Drop for ExtSession {
+    fn drop(&mut self) {
+        if !self.hmenu.is_invalid() {
+            let _ = unsafe { DestroyMenu(self.hmenu) };
+        }
+    }
+}
+
+fn ext_sta_loop(rx: mpsc::Receiver<ExtJob>, more_tx: async_channel::Sender<MoreOptionsUpdate>) {
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let mut active: Option<ExtSession> = None;
+
+    while let Ok(mut job) = rx.recv() {
+        // Drain superseded queued Load jobs so we only build the latest right-click's extensions.
+        while let Ok(next) = rx.try_recv() {
+            match (&job, &next) {
+                (ExtJob::Load { .. }, ExtJob::Load { .. }) => job = next,
+                _ => {
+                    handle_ext_job(job, &mut active, &more_tx);
+                    job = next;
+                }
+            }
+        }
+        handle_ext_job(job, &mut active, &more_tx);
+    }
+
+    drop(active);
+    unsafe { CoUninitialize() };
+}
+
+fn handle_ext_job(
+    job: ExtJob,
+    active: &mut Option<ExtSession>,
+    more_tx: &async_channel::Sender<MoreOptionsUpdate>,
+) {
+    match job {
+        ExtJob::Load {
+            seq,
+            target,
+            extended,
+        } => {
+            *active = None;
+            let entries = match build_ext_session(seq, &target, extended) {
+                Some((session, entries)) => {
+                    *active = Some(session);
+                    entries
+                }
+                None => Vec::new(),
+            };
+            let _ = more_tx.send_blocking(MoreOptionsUpdate { seq, entries });
+        }
+        ExtJob::Invoke { seq, win32_id } => {
+            if let Some(session) = active.as_ref().filter(|s| s.seq == seq) {
+                invoke_ext_command(session, win32_id);
+            }
+            *active = None;
+        }
+        ExtJob::Release { seq } => {
+            if active.as_ref().is_some_and(|s| s.seq == seq) {
+                *active = None;
+            }
+        }
+    }
+}
+
+fn build_ext_session(
+    seq: u64,
+    target: &ExplorerTarget,
+    extended: bool,
+) -> Option<(ExtSession, Vec<MenuEntry>)> {
+    let top_hwnd = HWND(target.top_hwnd as *mut _);
+    let cm = query_context_menu_interface(target, top_hwnd)?;
+    let hmenu = unsafe { CreatePopupMenu() }.ok()?;
+
+    let mut flags = CMF_NORMAL | CMF_EXPLORE;
+    if extended {
+        flags |= CMF_EXTENDEDVERBS;
+    }
+    let hr = unsafe { cm.QueryContextMenu(hmenu, 0, 1, 0x7FFF, flags) };
+    if hr.is_err() {
+        let _ = unsafe { DestroyMenu(hmenu) };
+        return None;
+    }
+
+    let cm2 = cm.cast::<IContextMenu2>().ok();
+    let mut budget = MAX_EXT_ITEMS;
+    let raw = unsafe { read_ext_hmenu(hmenu, cm2.as_ref(), 0, &mut budget) };
+    let entries = tidy_entries(raw);
+
+    Some((
+        ExtSession {
+            seq,
+            cm,
+            hmenu,
+            top_hwnd,
+        },
+        entries,
+    ))
+}
+
+fn query_context_menu_interface(
+    target: &ExplorerTarget,
+    top_hwnd: HWND,
+) -> Option<IContextMenu> {
+    let folder_pidl = parse_pidl(&target.folder)?;
+    let folder: IShellFolder = unsafe { SHBindToObject(None, folder_pidl.ptr, None) }.ok()?;
+
+    if target.selected.is_empty() {
+        return unsafe { folder.CreateViewObject::<IContextMenu>(top_hwnd) }.ok();
+    }
+
+    // Parse full PIDLs for all selected items; keep them alive while child pointers reference them.
+    let mut owned_pidls = Vec::with_capacity(target.selected.len());
+    let mut child_ptrs: Vec<*const ITEMIDLIST> = Vec::with_capacity(target.selected.len());
+    for path in &target.selected {
+        let full = parse_pidl(path)?;
+        let last = il_find_last_id(full.ptr);
+        if last.is_null() {
+            return None;
+        }
+        child_ptrs.push(last);
+        owned_pidls.push(full);
+    }
+
+    let cm = unsafe { folder.GetUIObjectOf::<IContextMenu>(top_hwnd, &child_ptrs, None) }.ok();
+    drop(owned_pidls);
+    cm
+}
+
+struct OwnedPidl {
+    ptr: *mut ITEMIDLIST,
+}
+
+impl Drop for OwnedPidl {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe { CoTaskMemFree(Some(self.ptr.cast())) };
+        }
+    }
+}
+
+fn parse_pidl(path: &Path) -> Option<OwnedPidl> {
+    let wide = wide_null(&path.to_string_lossy());
+    let mut ptr: *mut ITEMIDLIST = std::ptr::null_mut();
+    let res = unsafe { SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &raw mut ptr, 0, None) };
+    if res.is_ok() && !ptr.is_null() {
+        Some(OwnedPidl { ptr })
+    } else {
+        None
+    }
+}
+
+/// Pure-Rust equivalent of `ILFindLastID`: walks a PIDL chain to the final child `SHITEMID`.
+fn il_find_last_id(mut pidl: *const ITEMIDLIST) -> *const ITEMIDLIST {
+    if pidl.is_null() {
+        return std::ptr::null();
+    }
+    let mut last = pidl;
+    loop {
+        let cb = unsafe { (*pidl).mkid.cb };
+        if cb == 0 {
+            break;
+        }
+        last = pidl;
+        pidl = unsafe { (pidl.cast::<u8>()).add(usize::from(cb)).cast() };
+    }
+    last
+}
+
+unsafe fn read_ext_hmenu(
+    hmenu: HMENU,
+    cm2: Option<&IContextMenu2>,
+    depth: usize,
+    budget: &mut usize,
+) -> Vec<MenuEntry> {
+    if hmenu.is_invalid() || depth > MAX_EXT_DEPTH || *budget == 0 {
+        return Vec::new();
+    }
+    let count = unsafe { GetMenuItemCount(Some(hmenu)) };
+    if count <= 0 {
+        return Vec::new();
+    }
+
+    let mut out = Vec::with_capacity(count as usize);
+    let mut stack_buf = [0u16; 128];
+    for pos in 0..(count as u32) {
+        if *budget == 0 {
+            break;
+        }
+        let mut info = MENUITEMINFOW {
+            cbSize: size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_STRING,
+            dwTypeData: PWSTR(stack_buf.as_mut_ptr()),
+            cch: stack_buf.len() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetMenuItemInfoW(hmenu, pos, true, &raw mut info) }.is_err() {
+            continue;
+        }
+        if (info.fType & MFT_SEPARATOR) == MFT_SEPARATOR {
+            out.push(MenuEntry::Separator);
+            continue;
+        }
+        let raw_label = if info.cch == 0 {
+            String::new()
+        } else if (info.cch as usize) < stack_buf.len() - 1 {
+            String::from_utf16_lossy(&stack_buf[..info.cch as usize])
+        } else {
+            let mut len_info = MENUITEMINFOW {
+                cbSize: size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_STRING,
+                ..Default::default()
+            };
+            if unsafe { GetMenuItemInfoW(hmenu, pos, true, &raw mut len_info) }.is_ok()
+                && len_info.cch > 0
+            {
+                let mut heap_buf = vec![0u16; len_info.cch as usize + 1];
+                len_info.dwTypeData = PWSTR(heap_buf.as_mut_ptr());
+                len_info.cch = heap_buf.len() as u32;
+                if unsafe { GetMenuItemInfoW(hmenu, pos, true, &raw mut len_info) }.is_ok() {
+                    String::from_utf16_lossy(&heap_buf[..len_info.cch as usize])
+                } else {
+                    String::new()
+                }
+            } else {
+                String::from_utf16_lossy(&stack_buf[..info.cch as usize])
+            }
+        };
+
+        let (label, shortcut) = clean_menu_label(&raw_label);
+        if label.is_empty() {
+            continue;
+        }
+
+        let disabled = (info.fState & (MFS_DISABLED | MFS_GRAYED)).0 != 0;
+        let checked = (info.fState & MFS_CHECKED) == MFS_CHECKED;
+        *budget -= 1;
+
+        if !info.hSubMenu.is_invalid() {
+            // Initialize lazy submenus (Open with, Send to, New) once on this background thread.
+            if depth == 0
+                && unsafe { GetMenuItemCount(Some(info.hSubMenu)) } <= 0
+                && let Some(cm2) = cm2
+            {
+                let _ = unsafe {
+                    cm2.HandleMenuMsg(
+                        WM_INITMENUPOPUP,
+                        WPARAM(info.hSubMenu.0 as usize),
+                        LPARAM(pos as isize),
+                    )
+                };
+            }
+            let children = unsafe { read_ext_hmenu(info.hSubMenu, cm2, depth + 1, budget) };
+            out.push(MenuEntry::Submenu {
+                label,
+                disabled,
+                children,
+            });
+        } else if info.wID >= 1 {
+            out.push(MenuEntry::Item {
+                id: CMD_SHELL_EXT_BASE.saturating_add(info.wID),
+                label,
+                shortcut,
+                disabled,
+                checked,
+            });
+        }
+    }
+    out
+}
+
+fn invoke_ext_command(session: &ExtSession, win32_id: u32) {
+    if win32_id == 0 {
+        return;
+    }
+    // QueryContextMenu was called with idCmdFirst = 1, so verb offset is (win32_id - 1).
+    let offset = (win32_id - 1) as usize;
+    let info = CMINVOKECOMMANDINFOEX {
+        cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+        fMask: SEE_MASK_UNICODE,
+        hwnd: session.top_hwnd,
+        lpVerb: PCSTR(offset as *const u8),
+        lpVerbW: PCWSTR(offset as *const u16),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    let _ = unsafe {
+        session
+            .cm
+            .InvokeCommand((&raw const info).cast::<CMINVOKECOMMANDINFO>())
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_file_folder_and_desktop_instant_menus() {
+        let bg = ExplorerTarget {
+            folder: PathBuf::from(r"C:\Users\Test\Desktop"),
+            selected: Vec::new(),
+            is_desktop: true,
+            defview_hwnd: 0,
+            top_hwnd: 0,
+        };
+        let bg_items = build_instant_entries(&bg, false);
+        assert!(bg_items.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_PERSONALIZE, .. })));
+        assert!(bg_items.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == MORE_OPTIONS_LABEL)));
+
+        let file = ExplorerTarget {
+            folder: PathBuf::from(r"C:\Temp"),
+            selected: vec![PathBuf::from(r"C:\Temp\demo.txt")],
+            is_desktop: false,
+            defview_hwnd: 0,
+            top_hwnd: 0,
+        };
+        let file_items = build_instant_entries(&file, true);
+        assert!(file_items.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_OPEN, .. })));
+        assert!(file_items.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_RENAME, .. })));
+    }
+}
