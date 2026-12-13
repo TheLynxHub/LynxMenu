@@ -5726,7 +5726,12 @@ dependencies = [
 name = "rust-click"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "gpui-kit",
+ "raw-window-handle",
+ "rustclick-protocol",
+ "serde_json",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -5839,6 +5844,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
+]
+
+[[package]]
+name = "rustclick-hook"
+version = "0.1.0"
+dependencies = [
+ "rustclick-protocol",
+ "serde_json",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "rustclick-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

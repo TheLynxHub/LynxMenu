@@ -1,10 +1,40 @@
+[workspace]
+members = [".", "crates/protocol", "crates/hook"]
+resolver = "2"
+
 [package]
 name = "rust-click"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+async-channel = "2"
 gpui-kit = "0.13.0"
+raw-window-handle = "0.6"
+rustclick-protocol = { path = "crates/protocol" }
+serde_json = "1"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.dev.package."*"]
 opt-level = 2
+
+[profile.dev.package.gpui-pre]
+opt-level = 3
+
+[profile.dev.package.gpui-component]
+opt-level = 3
+
+[profile.dev.package.gpui-kit]
+opt-level = 3
+
+[profile.dev.package.taffy]
+opt-level = 3

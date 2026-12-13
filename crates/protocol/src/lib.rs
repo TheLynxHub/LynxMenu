@@ -1,0 +1,202 @@
+use serde::{Deserialize, Serialize};
+
+/// Named pipe used by `rustclick_hook.dll` (inside `explorer.exe`) to talk to `rust-click.exe`.
+pub const PIPE_NAME: &str = r"\\.\pipe\RustClickMenu";
+
+/// Windows 11 modern XAML File Explorer context menu CLSIDs.
+/// Setting both `InprocServer32` default values to `""` makes Explorer fall back to the
+/// classic `TrackPopupMenuEx` pipeline (since the Nov 2026 Win11 25H2/26300 update, both are needed).
+pub const WIN11_MENU_CLSID: &str = "{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}";
+pub const WIN11_MENU_CLSID_2: &str = "{51668040-5e31-4023-bbe3-149163bd80f1}";
+
+/// RustClick's own per-user COM shell extension CLSID so Explorer loads `rustclick_hook.dll`
+/// on every file, folder, and desktop right-click.
+pub const RUSTCLICK_HANDLER_CLSID: &str = "{E7A9C310-5F42-4B8E-9C1A-7B2D4E8F1A01}";
+
+/// Per-user registry key storing runtime toggle state (`HKCU\Software\RustClick`).
+pub const REG_CONFIG_KEY: &str = r"Software\RustClick";
+pub const REG_ENABLED_VALUE: &str = "Enabled";
+
+/// Per-user COM registration keys under `HKCU\Software\Classes` (no Admin required).
+/// Pairs of `(CLSID key, InprocServer32 subkey)`.
+pub const REG_WIN11_MENU_KEYS: &[(&str, &str)] = &[
+    (
+        r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}",
+        r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32",
+    ),
+    (
+        r"Software\Classes\CLSID\{51668040-5e31-4023-bbe3-149163bd80f1}",
+        r"Software\Classes\CLSID\{51668040-5e31-4023-bbe3-149163bd80f1}\InprocServer32",
+    ),
+];
+
+pub const REG_HANDLER_CLSID_SUBKEY: &str =
+    r"Software\Classes\CLSID\{E7A9C310-5F42-4B8E-9C1A-7B2D4E8F1A01}";
+pub const REG_HANDLER_INPROC_SUBKEY: &str =
+    r"Software\Classes\CLSID\{E7A9C310-5F42-4B8E-9C1A-7B2D4E8F1A01}\InprocServer32";
+
+/// Explorer right-click targets where `RustClick` registers its lightweight handler.
+pub const CONTEXT_MENU_SCOPES: &[&str] = &[
+    r"Software\Classes\*\shellex\ContextMenuHandlers\RustClick",
+    r"Software\Classes\Directory\shellex\ContextMenuHandlers\RustClick",
+    r"Software\Classes\Directory\Background\shellex\ContextMenuHandlers\RustClick",
+    r"Software\Classes\Folder\shellex\ContextMenuHandlers\RustClick",
+    r"Software\Classes\DesktopBackground\shellex\ContextMenuHandlers\RustClick",
+    r"Software\Classes\Drive\shellex\ContextMenuHandlers\RustClick",
+];
+
+/// Request sent from the hook DLL to the GPUI app when Explorer opens a context menu.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MenuRequest {
+    /// Cursor / anchor X position in physical screen pixels.
+    pub x: i32,
+    /// Cursor / anchor Y position in physical screen pixels.
+    pub y: i32,
+    /// Extracted menu items from Explorer's `HMENU`.
+    pub items: Vec<MenuEntry>,
+}
+
+/// One entry in a context menu.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MenuEntry {
+    Item {
+        id: u32,
+        label: String,
+        shortcut: Option<String>,
+        disabled: bool,
+        checked: bool,
+    },
+    Submenu {
+        label: String,
+        disabled: bool,
+        children: Vec<MenuEntry>,
+    },
+    Separator,
+}
+
+/// Response sent from the GPUI app back to the hook DLL.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MenuResponse {
+    /// Selected Win32 command ID, or `0` if dismissed/cancelled.
+    pub selected_id: u32,
+}
+
+/// Strips Win32 `&` mnemonic markers (`&&` -> `&`) and splits optional `\tShortcut` text.
+pub fn clean_menu_label(raw: &str) -> (String, Option<String>) {
+    let mut parts = raw.splitn(2, '\t');
+    let text = parts.next().unwrap_or_default();
+    let shortcut = parts
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let mut clean = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '&' {
+            if matches!(chars.peek(), Some('&')) {
+                clean.push('&');
+                chars.next();
+            }
+            continue;
+        }
+        clean.push(c);
+    }
+
+    (clean.trim().to_owned(), shortcut)
+}
+
+/// Drops leading, trailing, and consecutive separators (recursively inside submenus).
+pub fn tidy_entries(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        match entry {
+            MenuEntry::Separator => {
+                if !out.is_empty() && !matches!(out.last(), Some(MenuEntry::Separator)) {
+                    out.push(MenuEntry::Separator);
+                }
+            }
+            MenuEntry::Submenu {
+                label,
+                disabled,
+                children,
+            } => {
+                out.push(MenuEntry::Submenu {
+                    label,
+                    disabled,
+                    children: tidy_entries(children),
+                });
+            }
+            item @ MenuEntry::Item { .. } => out.push(item),
+        }
+    }
+    while matches!(out.last(), Some(MenuEntry::Separator)) {
+        out.pop();
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleans_mnemonics_and_shortcuts() {
+        assert_eq!(
+            clean_menu_label("&Copy\tCtrl+C"),
+            ("Copy".into(), Some("Ctrl+C".into()))
+        );
+        assert_eq!(
+            clean_menu_label("Open && &Edit"),
+            ("Open & Edit".into(), None)
+        );
+        assert_eq!(clean_menu_label("  &Delete  "), ("Delete".into(), None));
+    }
+
+    #[test]
+    fn tidies_duplicate_and_edge_separators() {
+        let raw = vec![
+            MenuEntry::Separator,
+            MenuEntry::Item {
+                id: 1,
+                label: "Open".into(),
+                shortcut: None,
+                disabled: false,
+                checked: false,
+            },
+            MenuEntry::Separator,
+            MenuEntry::Separator,
+            MenuEntry::Item {
+                id: 2,
+                label: "Copy".into(),
+                shortcut: Some("Ctrl+C".into()),
+                disabled: false,
+                checked: false,
+            },
+            MenuEntry::Separator,
+        ];
+        let clean = tidy_entries(raw);
+        assert_eq!(clean.len(), 3);
+        assert!(matches!(clean[1], MenuEntry::Separator));
+    }
+
+    #[test]
+    fn roundtrips_ipc_payload() {
+        let req = MenuRequest {
+            x: 320,
+            y: 480,
+            items: vec![MenuEntry::Item {
+                id: 42,
+                label: "Properties".into(),
+                shortcut: Some("Alt+Enter".into()),
+                disabled: false,
+                checked: false,
+            }],
+        };
+        let json = serde_json::to_vec(&req).unwrap();
+        let back: MenuRequest = serde_json::from_slice(&json).unwrap();
+        assert_eq!(req, back);
+    }
+}
