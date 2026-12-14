@@ -19,19 +19,22 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rustclick_protocol::{MenuEntry, MenuIcon, MenuRequest, TopAction};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
-    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT,
+    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_TRANSIENTWINDOW,
+    DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
     DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetForegroundWindow, GetWindowRect, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, WM_NCACTIVATE,
 };
-use windows::core::BOOL;
+use windows::core::{BOOL, w};
+use windows::Win32::Foundation::{LPARAM, WPARAM};
 
 use crate::shell_menu::CMD_SHOW_MORE_OPTIONS;
 
@@ -80,8 +83,8 @@ pub fn warm_up_popup(
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
-            // ACCENT_ENABLE_ACRYLICBLURBEHIND: instant Acrylic from Frame 0 on both active root
-            // and SWP_NOACTIVATE submenus (unlike DWMSBT_TRANSIENTWINDOW, never flashes flat grey).
+            // Kept for its transparent D3D clear; `configure_persistent_dwm` swaps the accent blur
+            // for the native DWMSBT_TRANSIENTWINDOW Acrylic.
             window_background: WindowBackgroundAppearance::Blurred,
             ..Default::default()
         };
@@ -196,13 +199,22 @@ fn extract_hwnd_raw(window: &Window) -> isize {
     }
 }
 
-/// Configures 8px Windows 11 rounded corners and disables DWM's slow ~150ms open/close fade.
-/// Acrylic blur is owned by `WindowBackgroundAppearance::Blurred` (`ACCENT_ENABLE_ACRYLICBLURBEHIND`)
-/// so both active root popups and `SWP_NOACTIVATE` submenus render Acrylic immediately with zero grey flash.
+/// Configures 8px Windows 11 rounded corners, disables DWM's slow ~150ms open/close fade, and
+/// swaps GPUI's plain accent blur for the real Win11 menu material (`DWMSBT_TRANSIENTWINDOW`):
+/// only it has Acrylic's luminosity/saturation layer, which `SrcOver` tints can't reproduce.
 fn configure_persistent_dwm(hwnd: HWND) {
     let corner = DWM_WINDOW_CORNER_PREFERENCE(DWMWCP_ROUND.0);
     let disable_transitions = BOOL(1);
+    let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW;
+    disable_accent_blur(hwnd);
+    keep_backdrop_active(hwnd);
     unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&raw const backdrop).cast(),
+            size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+        );
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -215,6 +227,50 @@ fn configure_persistent_dwm(hwnd: HWND) {
             (&raw const disable_transitions).cast(),
             size_of::<BOOL>() as u32,
         );
+    }
+}
+
+/// Clears the `ACCENT_ENABLE_ACRYLICBLURBEHIND` policy GPUI's `Blurred` set, so only the system
+/// backdrop draws (same as gpui-fast's `backdrop::blur`). We keep `Blurred` for its transparent clear.
+fn disable_accent_blur(hwnd: HWND) {
+    #[repr(C)]
+    struct AccentPolicy {
+        state: u32,
+        flags: u32,
+        gradient: u32,
+        animation: u32,
+    }
+    #[repr(C)]
+    struct CompositionData {
+        attrib: u32,
+        data: *mut std::ffi::c_void,
+        size: usize,
+    }
+    type Swca = unsafe extern "system" fn(HWND, *mut CompositionData) -> BOOL;
+    unsafe {
+        let Ok(user32) = GetModuleHandleW(w!("user32.dll")) else {
+            return;
+        };
+        let Some(proc) = GetProcAddress(user32, windows::core::s!("SetWindowCompositionAttribute"))
+        else {
+            return;
+        };
+        let swca: Swca = std::mem::transmute(proc);
+        let mut accent = AccentPolicy { state: 0, flags: 0, gradient: 0, animation: 0 };
+        let mut data = CompositionData {
+            attrib: 0x13, // WCA_ACCENT_POLICY
+            data: (&raw mut accent).cast(),
+            size: size_of::<AccentPolicy>(),
+        };
+        let _ = swca(hwnd, &raw mut data);
+    }
+}
+
+/// DWM renders system backdrops flat grey on inactive windows; `SWP_NOACTIVATE` popups are never
+/// active, so mark the frame active (like native menus) to keep Acrylic on.
+fn keep_backdrop_active(hwnd: HWND) {
+    unsafe {
+        let _ = SendMessageW(hwnd, WM_NCACTIVATE, Some(WPARAM(1)), Some(LPARAM(0)));
     }
 }
 
@@ -289,7 +345,6 @@ fn panel_leading_layout(entries: &[MenuEntry]) -> LeadingLayout {
 }
 
 fn compute_surface_tint(
-    popover: Hsla,
     is_dark: bool,
     adapt_accent: bool,
     accent_palette: Option<crate::registry::WindowsAccentPalette>,
@@ -317,17 +372,8 @@ fn compute_surface_tint(
         .into();
     }
 
-    if is_dark {
-        // Near-black tint acts like a neutral-density filter over the blurred wallpaper,
-        // preserving full wallpaper saturation instead of washing it out with grey.
-        let mut base = popover;
-        base.s = 0.0;
-        base.l = 0.035;
-        base.a = 0.62;
-        base
-    } else {
-        popover.opacity(0.72)
-    }
+    // The system Acrylic backdrop already carries the native tint; any overlay re-washes it.
+    transparent_black()
 }
 
 fn estimate_width(top_actions: &[TopAction], entries: &[MenuEntry], is_root: bool) -> f32 {
@@ -1628,6 +1674,8 @@ impl PopupCoordinator {
                 } else {
                     SWP_SHOWWINDOW | SWP_NOACTIVATE
                 };
+                // Flip to active *before* showing; flipping after makes DWM crossfade grey -> Acrylic.
+                keep_backdrop_active(hwnd);
                 unsafe {
                     let _ = SetWindowPos(
                         hwnd,
@@ -1904,8 +1952,7 @@ impl Render for MenuPanelView {
             let coord = self.coordinator.read(cx);
             (coord.adapt_accent, coord.accent_palette)
         };
-        let surface_tint =
-            compute_surface_tint(theme.popover, is_dark, adapt_accent, accent_palette);
+        let surface_tint = compute_surface_tint(is_dark, adapt_accent, accent_palette);
         let fg = theme.foreground;
         let disabled_fg = fg.opacity(0.38);
         let secondary_fg = fg.opacity(0.62);
@@ -2307,6 +2354,7 @@ impl Render for MenuPanelView {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     #[test]
