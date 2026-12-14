@@ -61,6 +61,7 @@ struct RustClickApp {
     installed: bool,
     enabled: bool,
     theme_pref: registry::ThemePreference,
+    adapt_accent: bool,
     popup_window: Option<popup_menu::PopupWindow>,
     shell_backend: Arc<shell_menu::ShellBackend>,
     _appearance_sub: Subscription,
@@ -95,6 +96,7 @@ impl RustClickApp {
 
         let installed = registry::is_hook_installed();
         let enabled = registry::is_enabled();
+        let adapt_accent = registry::adapt_accent_color();
 
         let (backend, more_rx) = shell_menu::ShellBackend::start();
         let shell_backend = Arc::new(backend);
@@ -102,6 +104,7 @@ impl RustClickApp {
         let weak_warm = cx.weak_entity();
         popup_menu::warm_up_popup(
             move |handle, cx| {
+                popup_menu::set_adapt_accent(&handle, adapt_accent, cx);
                 popup_menu::sync_popup_theme(&handle, cx);
                 let _ = weak_warm.update(cx, |app, _| {
                     app.popup_window = Some(handle);
@@ -168,6 +171,7 @@ impl RustClickApp {
             installed,
             enabled,
             theme_pref,
+            adapt_accent,
             popup_window: None,
             shell_backend,
             _appearance_sub: appearance_sub,
@@ -299,6 +303,15 @@ impl RustClickApp {
     fn toggle_enabled(&mut self, next: bool, cx: &mut Context<Self>) {
         if registry::set_enabled(next).is_ok() {
             self.enabled = next;
+        }
+        cx.notify();
+    }
+
+    fn toggle_adapt_accent(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.adapt_accent = next;
+        let _ = registry::set_adapt_accent_color(next);
+        if let Some(handle) = self.popup_window.as_ref() {
+            popup_menu::set_adapt_accent(handle, next, cx);
         }
         cx.notify();
     }
@@ -463,6 +476,35 @@ impl Render for RustClickApp {
                     .child(div().w_full().h(px(1.)).bg(theme.border))
                     .child(
                         h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_medium()
+                                            .child("Adapt to accent color"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child("Tint menu glass with your Windows accent color"),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("adapt-accent")
+                                    .checked(self.adapt_accent)
+                                    .on_change(cx.listener(|this, next, _, cx| {
+                                        this.toggle_adapt_accent(*next, cx);
+                                    })),
+                            ),
+                    )
+                    .child(div().w_full().h(px(1.)).bg(theme.border))
+                    .child(
+                        h_flex()
                             .gap_2()
                             .child(if !self.installed {
                                 Button::new("install-hook")
@@ -499,7 +541,7 @@ fn main() {
             gpui_kit::init(cx);
             apply_theme_preference(registry::theme_preference(), None, cx);
 
-            let bounds = Bounds::centered(None, size(px(520.), px(295.)), cx);
+            let bounds = Bounds::centered(None, size(px(520.), px(355.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {

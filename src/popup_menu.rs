@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Image, ImageFormat,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Render,
-    RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Subscription, Task, WeakEntity, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, img, point, px, size,
-    transparent_black,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Hsla, Image,
+    ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit, ParentElement as _,
+    Render, RenderImage, Rgba, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, Subscription, Task, WeakEntity, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, img,
+    point, px, size, transparent_black,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rustclick_protocol::{MenuEntry, MenuIcon, MenuRequest, TopAction};
@@ -37,7 +37,7 @@ use crate::shell_menu::CMD_SHOW_MORE_OPTIONS;
 
 const MAX_LEVELS: usize = 4;
 const BASE_MENU_WIDTH: f32 = 220.0;
-const MIN_SUBMENU_WIDTH: f32 = 184.0;
+const MIN_SUBMENU_WIDTH: f32 = 120.0;
 const MAX_MENU_WIDTH: f32 = 328.0;
 const TOP_BAR_HEIGHT: f32 = 54.0;
 const ROW_HEIGHT: f32 = 30.0;
@@ -162,11 +162,28 @@ pub fn apply_shell_update(
 /// Updates DWM dark-mode Acrylic tint and native Windows 11 border on all pre-warmed popup windows.
 pub fn sync_popup_theme(handle: &PopupWindow, cx: &mut App) {
     let is_dark = cx.theme().is_dark();
+    let accent_palette = crate::registry::windows_accent_palette();
+    handle.update(cx, |coord, cx| {
+        coord.accent_palette = accent_palette;
+        cx.notify();
+    });
     for slot in handle.read(cx).panels.iter().flatten() {
         if slot.hwnd_raw != 0 {
             apply_dwm_theme(HWND(slot.hwnd_raw as *mut _), is_dark);
         }
     }
+}
+
+/// Enables or disables tinting the popup glass with the Windows accent color.
+pub fn set_adapt_accent(handle: &PopupWindow, adapt: bool, cx: &mut App) {
+    let accent_palette = adapt
+        .then(crate::registry::windows_accent_palette)
+        .flatten();
+    handle.update(cx, |coord, cx| {
+        coord.adapt_accent = adapt;
+        coord.accent_palette = accent_palette;
+        cx.notify();
+    });
 }
 
 fn extract_hwnd_raw(window: &Window) -> isize {
@@ -221,6 +238,98 @@ fn apply_dwm_theme(hwnd: HWND, is_dark: bool) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeadingLayout {
+    /// No icons and no checked items (e.g. Desktop `Sort by`): zero wasted left gutter.
+    None,
+    /// Either icons or check/radio indicators, but not both.
+    Single,
+    /// Both check/radio indicators and icons (e.g. `View` submenu).
+    CheckAndIcon,
+}
+
+fn panel_leading_layout(entries: &[MenuEntry]) -> LeadingLayout {
+    let mut has_icon = false;
+    let mut has_checked = false;
+    let mut has_radio = false;
+    for entry in entries {
+        match entry {
+            MenuEntry::Item {
+                checked,
+                radio,
+                icon,
+                label,
+                ..
+            } => {
+                if *checked {
+                    has_checked = true;
+                }
+                if *radio {
+                    has_radio = true;
+                }
+                if icon.is_some() || fallback_icon_for_label(label).is_some() {
+                    has_icon = true;
+                }
+            }
+            MenuEntry::Submenu { icon, label, .. } => {
+                if icon.is_some() || fallback_icon_for_label(label).is_some() {
+                    has_icon = true;
+                }
+            }
+            MenuEntry::Separator => {}
+        }
+    }
+    if has_icon && (has_checked || has_radio) {
+        LeadingLayout::CheckAndIcon
+    } else if has_icon || has_checked {
+        LeadingLayout::Single
+    } else {
+        LeadingLayout::None
+    }
+}
+
+fn compute_surface_tint(
+    popover: Hsla,
+    is_dark: bool,
+    adapt_accent: bool,
+    accent_palette: Option<crate::registry::WindowsAccentPalette>,
+) -> Hsla {
+    if adapt_accent && let Some(palette) = accent_palette {
+        if is_dark {
+            // Deep Dark2 stop (~42% brightness) at 0.65 alpha keeps Win11's rich accent hue
+            // while letting ~35% of the blurred wallpaper shine through (not solid).
+            let (r, g, b) = palette.dark;
+            return Rgba {
+                r: f32::from(r) * 0.42 / 255.0,
+                g: f32::from(g) * 0.42 / 255.0,
+                b: f32::from(b) * 0.42 / 255.0,
+                a: 0.65,
+            }
+            .into();
+        }
+        let (r, g, b) = palette.light;
+        return Rgba {
+            r: f32::from(r) / 255.0,
+            g: f32::from(g) / 255.0,
+            b: f32::from(b) / 255.0,
+            a: 0.68,
+        }
+        .into();
+    }
+
+    if is_dark {
+        // Near-black tint acts like a neutral-density filter over the blurred wallpaper,
+        // preserving full wallpaper saturation instead of washing it out with grey.
+        let mut base = popover;
+        base.s = 0.0;
+        base.l = 0.035;
+        base.a = 0.62;
+        base
+    } else {
+        popover.opacity(0.72)
+    }
+}
+
 fn estimate_width(top_actions: &[TopAction], entries: &[MenuEntry], is_root: bool) -> f32 {
     let mut w = if is_root {
         BASE_MENU_WIDTH
@@ -232,6 +341,12 @@ fn estimate_width(top_actions: &[TopAction], entries: &[MenuEntry], is_root: boo
         w = w.max(top_actions.len() as f32 * 64.0 + 8.0);
     }
 
+    let leading_chrome = match panel_leading_layout(entries) {
+        LeadingLayout::None => 32.0,
+        LeadingLayout::Single => 56.0,
+        LeadingLayout::CheckAndIcon => 82.0,
+    };
+
     for entry in entries {
         let needed = match entry {
             MenuEntry::Item {
@@ -239,13 +354,12 @@ fn estimate_width(top_actions: &[TopAction], entries: &[MenuEntry], is_root: boo
             } => {
                 let sc_w = shortcut
                     .as_deref()
-                    .map_or(0.0, |s| s.chars().count() as f32 * 6.0 + 16.0);
-                // Left margin+pad (12) + icon (16) + gap (12) + text + right pad+margin (16).
-                56.0 + label.chars().count() as f32 * 6.4 + sc_w
+                    .map_or(0.0, |s| s.chars().count() as f32 * 6.5 + 24.0);
+                leading_chrome + label.chars().count() as f32 * 6.6 + sc_w
             }
             MenuEntry::Submenu { label, .. } => {
                 // Extra 20px for right chevron.
-                76.0 + label.chars().count() as f32 * 6.4
+                leading_chrome + 20.0 + label.chars().count() as f32 * 6.6
             }
             MenuEntry::Separator => 0.0,
         };
@@ -541,6 +655,15 @@ fn resolve_named_icon(name: &str) -> Option<IconName> {
         "folder-plus" => IconName::FolderPlus,
         "file-text" => IconName::FileText,
         "monitor" => IconName::Monitor,
+        "monitor-dot" => IconName::MonitorDot,
+        "tv-minimal" => IconName::TvMinimal,
+        "square" => IconName::Square,
+        "frame" => IconName::Frame,
+        "crop" => IconName::Crop,
+        "list" => IconName::List,
+        "table-properties" => IconName::TableProperties,
+        "layout-dashboard" => IconName::LayoutDashboard,
+        "rows-3" => IconName::Rows3,
         "palette" => IconName::Palette,
         "ellipsis" => IconName::Ellipsis,
         "folder" => IconName::Folder,
@@ -591,11 +714,39 @@ fn fallback_icon_for_label(label: &str) -> Option<IconName> {
     })
 }
 
+fn render_check_indicator(checked: bool, radio: bool, icon_color: gpui_kit::Hsla) -> AnyElement {
+    let inner = if checked && radio {
+        div()
+            .size(px(5.))
+            .rounded_full()
+            .bg(icon_color)
+            .into_any_element()
+    } else if checked {
+        Icon::new(IconName::Check)
+            .size(px(13.))
+            .text_color(icon_color)
+            .into_any_element()
+    } else {
+        div().size(px(16.)).into_any_element()
+    };
+
+    h_flex()
+        .w(px(16.))
+        .h(px(16.))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .child(inner)
+        .into_any_element()
+}
+
 fn render_icon_slot(
     icon: Option<&MenuIcon>,
     cached_image: Option<&Arc<RenderImage>>,
     label: &str,
     checked: bool,
+    radio: bool,
+    separate_check_gutter: bool,
     disabled: bool,
     icon_color: gpui_kit::Hsla,
 ) -> AnyElement {
@@ -616,11 +767,8 @@ fn render_icon_slot(
             .size(px(16.))
             .text_color(icon_color)
             .into_any_element()
-    } else if checked {
-        Icon::new(IconName::Check)
-            .size(px(13.))
-            .text_color(icon_color)
-            .into_any_element()
+    } else if !separate_check_gutter && checked {
+        return render_check_indicator(checked, radio, icon_color);
     } else if let Some(icon_name) = fallback_icon_for_label(label) {
         Icon::new(icon_name)
             .size(px(16.))
@@ -666,6 +814,8 @@ pub struct PopupCoordinator {
     last_logical_height: f32,
     next_version: u64,
     icon_cache: HashMap<u64, Arc<RenderImage>>,
+    adapt_accent: bool,
+    accent_palette: Option<crate::registry::WindowsAccentPalette>,
     _watchdog: Option<Task<()>>,
     _hover_task: Option<Task<()>>,
     _blur_task: Option<Task<()>>,
@@ -688,6 +838,8 @@ impl PopupCoordinator {
             last_logical_height: DEFAULT_LOADING_HEIGHT,
             next_version: 1,
             icon_cache: HashMap::new(),
+            adapt_accent: false,
+            accent_palette: None,
             _watchdog: None,
             _hover_task: None,
             _blur_task: None,
@@ -793,6 +945,12 @@ impl PopupCoordinator {
         self._hover_task = None;
         self._blur_task = None;
         self.hide_panels_from(1, cx);
+
+        // Refresh Windows accent palette on each menu open when adaptation is enabled
+        // (covers slideshow wallpaper auto-accent changes automatically).
+        if self.adapt_accent {
+            self.accent_palette = crate::registry::windows_accent_palette();
+        }
 
         // Preserve PreShow's flip direction when hydrating the same click so the popup never jumps.
         let (anchor_x, anchor_y, lock) = match self.mode {
@@ -1742,7 +1900,12 @@ impl Render for MenuPanelView {
         let level = self.level;
 
         // Windows 11 WinUI 3 Acrylic tint & subtle surface tokens from `cx.theme()` semantic colors.
-        let surface_tint = theme.popover.opacity(if is_dark { 0.74 } else { 0.80 });
+        let (adapt_accent, accent_palette) = {
+            let coord = self.coordinator.read(cx);
+            (coord.adapt_accent, coord.accent_palette)
+        };
+        let surface_tint =
+            compute_surface_tint(theme.popover, is_dark, adapt_accent, accent_palette);
         let fg = theme.foreground;
         let disabled_fg = fg.opacity(0.38);
         let secondary_fg = fg.opacity(0.62);
@@ -1823,6 +1986,8 @@ impl Render for MenuPanelView {
                             cached_img,
                             &action.label,
                             false,
+                            false,
+                            false,
                             action.disabled,
                             btn_icon_color,
                         );
@@ -1880,6 +2045,14 @@ impl Render for MenuPanelView {
                     }
                 }
 
+                let leading_layout = panel_leading_layout(&items);
+                let separate_check_gutter = leading_layout == LeadingLayout::CheckAndIcon;
+                let row_px = if leading_layout == LeadingLayout::None {
+                    px(12.)
+                } else {
+                    px(8.)
+                };
+
                 for (idx, entry) in items.into_iter().enumerate() {
                     let cached_image = images.get(idx).and_then(|img| img.as_ref());
                     match entry {
@@ -1893,6 +2066,7 @@ impl Render for MenuPanelView {
                             shortcut,
                             disabled,
                             checked,
+                            radio,
                             icon,
                         } => {
                             let is_highlighted = highlighted == Some(idx);
@@ -1901,7 +2075,7 @@ impl Render for MenuPanelView {
                                 .id(("menu-item", (idx as u64) << 32 | u64::from(id)))
                                 .mx(px(ROW_MARGIN_X))
                                 .h(px(ROW_HEIGHT))
-                                .px(px(8.))
+                                .px(row_px)
                                 .gap(px(12.))
                                 .items_center()
                                 .justify_between()
@@ -1930,21 +2104,59 @@ impl Render for MenuPanelView {
                                 row
                             };
 
-                            let icon_el = render_icon_slot(
-                                icon.as_ref(),
-                                cached_image,
-                                &label,
-                                checked,
-                                disabled,
-                                icon_color,
-                            );
-                            let left = h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(12.))
-                                .items_center()
-                                .child(icon_el)
-                                .child(div().truncate().min_w_0().child(SharedString::from(label)));
+                            let mut left = h_flex().flex_1().min_w_0().items_center();
+                            match leading_layout {
+                                LeadingLayout::None => {
+                                    left = left.child(
+                                        div().truncate().min_w_0().child(SharedString::from(label)),
+                                    );
+                                }
+                                LeadingLayout::Single => {
+                                    let icon_el = render_icon_slot(
+                                        icon.as_ref(),
+                                        cached_image,
+                                        &label,
+                                        checked,
+                                        radio,
+                                        false,
+                                        disabled,
+                                        icon_color,
+                                    );
+                                    left = left.gap(px(12.)).child(icon_el).child(
+                                        div().truncate().min_w_0().child(SharedString::from(label)),
+                                    );
+                                }
+                                LeadingLayout::CheckAndIcon => {
+                                    let icon_el = render_icon_slot(
+                                        icon.as_ref(),
+                                        cached_image,
+                                        &label,
+                                        checked,
+                                        radio,
+                                        true,
+                                        disabled,
+                                        icon_color,
+                                    );
+                                    left = left
+                                        .child(
+                                            h_flex()
+                                                .gap(px(10.))
+                                                .items_center()
+                                                .flex_shrink_0()
+                                                .mr(px(12.))
+                                                .child(render_check_indicator(
+                                                    checked, radio, icon_color,
+                                                ))
+                                                .child(icon_el),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .min_w_0()
+                                                .child(SharedString::from(label)),
+                                        );
+                                }
+                            }
 
                             let row = row.child(left);
                             let row = if let Some(shortcut) = shortcut {
@@ -1975,7 +2187,7 @@ impl Render for MenuPanelView {
                                 .id(("menu-sub", idx))
                                 .mx(px(ROW_MARGIN_X))
                                 .h(px(ROW_HEIGHT))
-                                .px(px(8.))
+                                .px(row_px)
                                 .gap(px(12.))
                                 .items_center()
                                 .justify_between()
@@ -2004,30 +2216,62 @@ impl Render for MenuPanelView {
                                 row
                             };
 
-                            let icon_el = render_icon_slot(
-                                icon.as_ref(),
-                                cached_image,
-                                &label,
-                                false,
-                                !can_open,
-                                icon_color,
-                            );
-
-                            list = list.child(
-                                row.child(
-                                    h_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap(px(12.))
-                                        .items_center()
-                                        .child(icon_el)
+                            let mut sub_left = h_flex().flex_1().min_w_0().items_center();
+                            match leading_layout {
+                                LeadingLayout::None => {
+                                    sub_left = sub_left.child(
+                                        div().truncate().min_w_0().child(SharedString::from(label)),
+                                    );
+                                }
+                                LeadingLayout::Single => {
+                                    let icon_el = render_icon_slot(
+                                        icon.as_ref(),
+                                        cached_image,
+                                        &label,
+                                        false,
+                                        false,
+                                        false,
+                                        !can_open,
+                                        icon_color,
+                                    );
+                                    sub_left = sub_left.gap(px(12.)).child(icon_el).child(
+                                        div().truncate().min_w_0().child(SharedString::from(label)),
+                                    );
+                                }
+                                LeadingLayout::CheckAndIcon => {
+                                    let icon_el = render_icon_slot(
+                                        icon.as_ref(),
+                                        cached_image,
+                                        &label,
+                                        false,
+                                        false,
+                                        separate_check_gutter,
+                                        !can_open,
+                                        icon_color,
+                                    );
+                                    sub_left = sub_left
+                                        .child(
+                                            h_flex()
+                                                .gap(px(10.))
+                                                .items_center()
+                                                .flex_shrink_0()
+                                                .mr(px(12.))
+                                                .child(render_check_indicator(
+                                                    false, false, icon_color,
+                                                ))
+                                                .child(icon_el),
+                                        )
                                         .child(
                                             div()
                                                 .truncate()
                                                 .min_w_0()
                                                 .child(SharedString::from(label)),
-                                        ),
-                                )
+                                        );
+                                }
+                            }
+
+                            list = list.child(
+                                row.child(sub_left)
                                 .child(
                                     Icon::new(IconName::ChevronRight)
                                         .size(px(12.))
@@ -2116,6 +2360,7 @@ mod tests {
             shortcut: Some("Enter".into()),
             disabled: false,
             checked: false,
+            radio: false,
             icon: None,
         }];
         assert_eq!(estimate_width(&actions, &items, true), 328.0);
@@ -2123,5 +2368,75 @@ mod tests {
             row_logical_y(&actions, &items, 0),
             MENU_PAD_Y + TOP_BAR_HEIGHT + SEP_HEIGHT + ROW_GAP
         );
+    }
+
+    #[test]
+    fn view_submenu_uses_separate_check_gutter_and_fits_shortcuts() {
+        let view_items = vec![
+            MenuEntry::Item {
+                id: 1,
+                label: "Medium icons".into(),
+                shortcut: Some("Ctrl+Shift+3".into()),
+                disabled: false,
+                checked: true,
+                radio: true,
+                icon: Some(MenuIcon::Named("square".into())),
+            },
+            MenuEntry::Item {
+                id: 2,
+                label: "Show desktop icons".into(),
+                shortcut: None,
+                disabled: false,
+                checked: true,
+                radio: false,
+                icon: Some(MenuIcon::Named("monitor-dot".into())),
+            },
+        ];
+        assert_eq!(
+            panel_leading_layout(&view_items),
+            LeadingLayout::CheckAndIcon
+        );
+        let w = estimate_width(&[], &view_items, false);
+        assert!(w >= 260.0 && w <= MAX_MENU_WIDTH, "unexpected width {w}");
+
+        let explorer_sort_items = vec![MenuEntry::Item {
+            id: 3,
+            label: "Name".into(),
+            shortcut: None,
+            disabled: false,
+            checked: true,
+            radio: true,
+            icon: None,
+        }];
+        assert_eq!(
+            panel_leading_layout(&explorer_sort_items),
+            LeadingLayout::Single
+        );
+
+        let desktop_sort_items = vec![
+            MenuEntry::Item {
+                id: 4,
+                label: "Name".into(),
+                shortcut: None,
+                disabled: false,
+                checked: false,
+                radio: true,
+                icon: None,
+            },
+            MenuEntry::Item {
+                id: 5,
+                label: "Date modified".into(),
+                shortcut: None,
+                disabled: false,
+                checked: false,
+                radio: true,
+                icon: None,
+            },
+        ];
+        assert_eq!(
+            panel_leading_layout(&desktop_sort_items),
+            LeadingLayout::None
+        );
+        assert_eq!(estimate_width(&[], &desktop_sort_items, false), 120.0);
     }
 }

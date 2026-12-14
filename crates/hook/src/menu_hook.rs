@@ -21,7 +21,8 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindow
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos,
     GetForegroundWindow, GetMenuItemCount, GetMenuItemInfoW, GetParent, GetWindowThreadProcessId,
-    HMENU, MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_SEPARATOR, MIIM_FTYPE,
+    HMENU, MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_RADIOCHECK, MFT_SEPARATOR,
+    MIIM_FTYPE,
     MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, PostMessageW, RegisterWindowMessageW,
     TPM_RETURNCMD, TPMPARAMS, WM_COMMAND, WM_CONTEXTMENU, WM_NCDESTROY, WindowFromPoint,
 };
@@ -520,6 +521,7 @@ unsafe fn read_hmenu(hmenu: HMENU, depth: usize, budget: &mut usize) -> Vec<Menu
 
         let disabled = (info.fState & (MFS_DISABLED | MFS_GRAYED)).0 != 0;
         let checked = (info.fState & MFS_CHECKED) == MFS_CHECKED;
+        let radio = (info.fType & MFT_RADIOCHECK) == MFT_RADIOCHECK;
         *budget -= 1;
 
         if !info.hSubMenu.is_invalid() {
@@ -537,6 +539,7 @@ unsafe fn read_hmenu(hmenu: HMENU, depth: usize, budget: &mut usize) -> Vec<Menu
                 shortcut,
                 disabled,
                 checked,
+                radio,
                 icon: None,
             });
         }

@@ -239,6 +239,7 @@ mod tests {
                 shortcut: None,
                 disabled: false,
                 checked: false,
+                radio: false,
                 icon: None,
             }],
         };

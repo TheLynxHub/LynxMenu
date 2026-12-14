@@ -38,7 +38,8 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetIconInfo, GetMenuItemCount, GetMenuItemInfoW, HICON, HMENU, ICONINFO,
-    MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_SEPARATOR, MIIM_BITMAP,
+    MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_RADIOCHECK, MFT_SEPARATOR,
+    MIIM_BITMAP,
     MIIM_CHECKMARKS, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, MSG, PM_REMOVE,
     PeekMessageW, PostMessageW, RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL,
     SetForegroundWindow, TranslateMessage, WINDOW_EX_STYLE, WM_COMMAND, WM_INITMENUPOPUP,
@@ -332,18 +333,39 @@ fn loading_placeholder() -> MenuEntry {
         shortcut: None,
         disabled: true,
         checked: false,
+        radio: false,
         icon: None,
     }
 }
 
-fn checked_item(id: u32, label: &str, checked: bool) -> MenuEntry {
+fn radio_item(id: u32, label: &str, checked: bool) -> MenuEntry {
     MenuEntry::Item {
         id,
         label: label.into(),
         shortcut: None,
         disabled: false,
         checked,
+        radio: true,
         icon: None,
+    }
+}
+
+fn view_item(
+    id: u32,
+    label: &str,
+    shortcut: Option<&str>,
+    checked: bool,
+    radio: bool,
+    icon_name: &str,
+) -> MenuEntry {
+    MenuEntry::Item {
+        id,
+        label: label.into(),
+        shortcut: shortcut.map(str::to_owned),
+        disabled: false,
+        checked,
+        radio,
+        icon: Some(MenuIcon::Named(icon_name.into())),
     }
 }
 
@@ -360,6 +382,7 @@ fn item(
         shortcut: shortcut.map(str::to_owned),
         disabled,
         checked: false,
+        radio: false,
         icon: Some(MenuIcon::Named(icon_name.into())),
     }
 }
@@ -377,6 +400,7 @@ fn item_with_icon(
         shortcut: shortcut.map(str::to_owned),
         disabled,
         checked: false,
+        radio: false,
         icon,
     }
 }
@@ -432,49 +456,123 @@ fn build_view_submenu(target: &ExplorerTarget) -> MenuEntry {
         let is_small = mode == FVM_SMALLICON.0 || (mode == FVM_ICON.0 && icon_sz <= 36);
         let is_medium = !is_large && !is_small;
         vec![
-            checked_item(CMD_VIEW_LARGE, "Large icons", is_large),
-            checked_item(CMD_VIEW_MEDIUM, "Medium icons", is_medium),
-            checked_item(CMD_VIEW_SMALL, "Small icons", is_small),
+            view_item(
+                CMD_VIEW_LARGE,
+                "Large icons",
+                Some("Ctrl+Shift+2"),
+                is_large,
+                true,
+                "tv-minimal",
+            ),
+            view_item(
+                CMD_VIEW_MEDIUM,
+                "Medium icons",
+                Some("Ctrl+Shift+3"),
+                is_medium,
+                true,
+                "square",
+            ),
+            view_item(
+                CMD_VIEW_SMALL,
+                "Small icons",
+                Some("Ctrl+Shift+4"),
+                is_small,
+                true,
+                "layout-grid",
+            ),
             MenuEntry::Separator,
-            checked_item(
+            view_item(
                 CMD_VIEW_AUTO_ARRANGE,
                 "Auto arrange icons",
+                None,
                 (flags & FWF_AUTOARRANGE.0 as u32) != 0,
+                false,
+                "frame",
             ),
-            checked_item(
+            view_item(
                 CMD_VIEW_ALIGN_GRID,
                 "Align icons to grid",
+                None,
                 (flags & FWF_SNAPTOGRID.0 as u32) != 0,
+                false,
+                "crop",
             ),
             MenuEntry::Separator,
-            checked_item(
+            view_item(
                 CMD_VIEW_SHOW_DESKTOP_ICONS,
                 "Show desktop icons",
+                None,
                 (flags & FWF_NOICONS.0 as u32) == 0,
+                false,
+                "monitor-dot",
             ),
         ]
     } else {
         vec![
-            checked_item(
+            view_item(
                 CMD_VIEW_EXTRA_LARGE,
                 "Extra large icons",
+                Some("Ctrl+Shift+1"),
                 mode == FVM_ICON.0 && icon_sz >= 160,
+                true,
+                "monitor",
             ),
-            checked_item(
+            view_item(
                 CMD_VIEW_LARGE,
                 "Large icons",
+                Some("Ctrl+Shift+2"),
                 mode == FVM_ICON.0 && (72..160).contains(&icon_sz),
+                true,
+                "tv-minimal",
             ),
-            checked_item(
+            view_item(
                 CMD_VIEW_MEDIUM,
                 "Medium icons",
+                Some("Ctrl+Shift+3"),
                 mode == FVM_ICON.0 && icon_sz < 72,
+                true,
+                "square",
             ),
-            checked_item(CMD_VIEW_SMALL, "Small icons", mode == FVM_SMALLICON.0),
-            checked_item(CMD_VIEW_LIST, "List", mode == FVM_LIST.0),
-            checked_item(CMD_VIEW_DETAILS, "Details", mode == FVM_DETAILS.0),
-            checked_item(CMD_VIEW_TILES, "Tiles", mode == FVM_TILE.0),
-            checked_item(CMD_VIEW_CONTENT, "Content", mode == FVM_CONTENT.0),
+            view_item(
+                CMD_VIEW_SMALL,
+                "Small icons",
+                Some("Ctrl+Shift+4"),
+                mode == FVM_SMALLICON.0,
+                true,
+                "layout-grid",
+            ),
+            view_item(
+                CMD_VIEW_LIST,
+                "List",
+                Some("Ctrl+Shift+5"),
+                mode == FVM_LIST.0,
+                true,
+                "list",
+            ),
+            view_item(
+                CMD_VIEW_DETAILS,
+                "Details",
+                Some("Ctrl+Shift+6"),
+                mode == FVM_DETAILS.0,
+                true,
+                "table-properties",
+            ),
+            view_item(
+                CMD_VIEW_TILES,
+                "Tiles",
+                Some("Ctrl+Shift+7"),
+                mode == FVM_TILE.0,
+                true,
+                "layout-dashboard",
+            ),
+            view_item(
+                CMD_VIEW_CONTENT,
+                "Content",
+                Some("Ctrl+Shift+8"),
+                mode == FVM_CONTENT.0,
+                true,
+                "rows-3",
+            ),
         ]
     };
 
@@ -494,10 +592,10 @@ fn build_sort_submenu(target: &ExplorerTarget) -> MenuEntry {
 
     let mut children = if target.is_desktop {
         vec![
-            checked_item(CMD_SORT_NAME, "Name", active_key == PKEY_ITEM_NAME_DISPLAY),
-            checked_item(CMD_SORT_SIZE, "Size", active_key == PKEY_SIZE),
-            checked_item(CMD_SORT_TYPE, "Item type", active_key == PKEY_ITEM_TYPE_TEXT),
-            checked_item(
+            radio_item(CMD_SORT_NAME, "Name", active_key == PKEY_ITEM_NAME_DISPLAY),
+            radio_item(CMD_SORT_SIZE, "Size", active_key == PKEY_SIZE),
+            radio_item(CMD_SORT_TYPE, "Item type", active_key == PKEY_ITEM_TYPE_TEXT),
+            radio_item(
                 CMD_SORT_DATE,
                 "Date modified",
                 active_key == PKEY_DATE_MODIFIED,
@@ -505,17 +603,17 @@ fn build_sort_submenu(target: &ExplorerTarget) -> MenuEntry {
         ]
     } else {
         vec![
-            checked_item(CMD_SORT_NAME, "Name", active_key == PKEY_ITEM_NAME_DISPLAY),
-            checked_item(
+            radio_item(CMD_SORT_NAME, "Name", active_key == PKEY_ITEM_NAME_DISPLAY),
+            radio_item(
                 CMD_SORT_DATE,
                 "Date modified",
                 active_key == PKEY_DATE_MODIFIED,
             ),
-            checked_item(CMD_SORT_TYPE, "Type", active_key == PKEY_ITEM_TYPE_TEXT),
-            checked_item(CMD_SORT_SIZE, "Size", active_key == PKEY_SIZE),
+            radio_item(CMD_SORT_TYPE, "Type", active_key == PKEY_ITEM_TYPE_TEXT),
+            radio_item(CMD_SORT_SIZE, "Size", active_key == PKEY_SIZE),
             MenuEntry::Separator,
-            checked_item(CMD_SORT_ASC, "Ascending", active_dir >= 0),
-            checked_item(CMD_SORT_DESC, "Descending", active_dir < 0),
+            radio_item(CMD_SORT_ASC, "Ascending", active_dir >= 0),
+            radio_item(CMD_SORT_DESC, "Descending", active_dir < 0),
         ]
     };
 
@@ -598,6 +696,7 @@ fn build_menu_with_hoisted(
                 shortcut: None,
                 disabled: true,
                 checked: false,
+                radio: false,
                 icon: None,
             }],
             None => vec![loading_placeholder()],
@@ -1792,6 +1891,7 @@ fn with_fallback_icon(entry: MenuEntry, fallback_icon: &str) -> MenuEntry {
             shortcut,
             disabled,
             checked,
+            radio,
             icon,
         } => MenuEntry::Item {
             id,
@@ -1799,6 +1899,7 @@ fn with_fallback_icon(entry: MenuEntry, fallback_icon: &str) -> MenuEntry {
             shortcut,
             disabled,
             checked,
+            radio,
             icon: icon.or_else(|| Some(MenuIcon::Named(fallback_icon.into()))),
         },
         MenuEntry::Submenu {
@@ -2235,6 +2336,7 @@ unsafe fn read_ext_hmenu_tagged(
 
         let disabled = (info.fState & (MFS_DISABLED | MFS_GRAYED)).0 != 0;
         let checked = (info.fState & MFS_CHECKED) == MFS_CHECKED;
+        let radio = (info.fType & MFT_RADIOCHECK) == MFT_RADIOCHECK;
         let icon = hbitmap_to_ico(info.hbmpItem)
             .or_else(|| hbitmap_to_ico(info.hbmpUnchecked))
             .map(MenuIcon::Ico);
@@ -2268,6 +2370,7 @@ unsafe fn read_ext_hmenu_tagged(
                     shortcut,
                     disabled,
                     checked,
+                    radio,
                     icon,
                 },
                 verb,
@@ -2365,6 +2468,7 @@ unsafe fn read_ext_hmenu(
 
         let disabled = (info.fState & (MFS_DISABLED | MFS_GRAYED)).0 != 0;
         let checked = (info.fState & MFS_CHECKED) == MFS_CHECKED;
+        let radio = (info.fType & MFT_RADIOCHECK) == MFT_RADIOCHECK;
         let icon = hbitmap_to_ico(info.hbmpItem)
             .or_else(|| hbitmap_to_ico(info.hbmpUnchecked))
             .map(MenuIcon::Ico);
@@ -2392,6 +2496,7 @@ unsafe fn read_ext_hmenu(
                 shortcut,
                 disabled,
                 checked,
+                radio,
                 icon,
             });
         }

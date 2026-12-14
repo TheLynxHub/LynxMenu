@@ -2,14 +2,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use rustclick_protocol::{
-    CONTEXT_MENU_SCOPES, REG_CONFIG_KEY, REG_ENABLED_VALUE, REG_HANDLER_CLSID_SUBKEY,
-    REG_HANDLER_INPROC_SUBKEY, REG_THEME_MODE_VALUE, REG_WIN11_MENU_KEYS,
-    RUSTCLICK_HANDLER_CLSID,
+    CONTEXT_MENU_SCOPES, REG_ADAPT_ACCENT_VALUE, REG_CONFIG_KEY, REG_ENABLED_VALUE,
+    REG_HANDLER_CLSID_SUBKEY, REG_HANDLER_INPROC_SUBKEY, REG_THEME_MODE_VALUE,
+    REG_WIN11_MENU_KEYS, RUSTCLICK_HANDLER_CLSID,
 };
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
-    RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW,
-    RegOpenKeyExW, RegSetValueExW,
+    RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
+    RegDeleteTreeW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::core::PCWSTR;
 
@@ -257,6 +257,80 @@ pub fn theme_preference() -> ThemePreference {
 
 pub fn set_theme_preference(pref: ThemePreference) -> Result<(), String> {
     write_hkcu_dword(REG_CONFIG_KEY, REG_THEME_MODE_VALUE, pref.to_reg_dword())
+}
+
+pub fn adapt_accent_color() -> bool {
+    read_hkcu_dword(REG_CONFIG_KEY, REG_ADAPT_ACCENT_VALUE).is_some_and(|v| v != 0)
+}
+
+pub fn set_adapt_accent_color(enabled: bool) -> Result<(), String> {
+    write_hkcu_dword(REG_CONFIG_KEY, REG_ADAPT_ACCENT_VALUE, u32::from(enabled))
+}
+
+fn decode_abgr_rgb(raw: u32) -> (u8, u8, u8) {
+    (
+        (raw & 0xFF) as u8,
+        ((raw >> 8) & 0xFF) as u8,
+        ((raw >> 16) & 0xFF) as u8,
+    )
+}
+
+fn decode_argb_rgb(raw: u32) -> (u8, u8, u8) {
+    (
+        ((raw >> 16) & 0xFF) as u8,
+        ((raw >> 8) & 0xFF) as u8,
+        (raw & 0xFF) as u8,
+    )
+}
+
+/// Windows 11 `AccentPalette` stops used for Acrylic menu tinting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowsAccentPalette {
+    /// `SystemAccentColorLight3` (`AccentPalette[0]`) for light mode.
+    pub light: (u8, u8, u8),
+    /// `SystemAccentColorDark2` (`AccentPalette[5]`) for dark mode.
+    pub dark: (u8, u8, u8),
+}
+
+fn read_hkcu_binary(subkey: &str, value_name: &str, buf: &mut [u8]) -> Option<usize> {
+    let subkey = wide_null(subkey);
+    let value = wide_null(value_name);
+    let mut size: u32 = buf.len() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            RRF_RT_REG_BINARY,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&raw mut size),
+        )
+    };
+    status.is_ok().then_some(size as usize)
+}
+
+/// Reads Windows 11's precomputed `AccentPalette` (`Light3` & `Dark2`), falling back to DWM `AccentColor`.
+pub fn windows_accent_palette() -> Option<WindowsAccentPalette> {
+    const ACCENT_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent";
+    let mut buf = [0u8; 32];
+    if let Some(len) = read_hkcu_binary(ACCENT_KEY, "AccentPalette", &mut buf)
+        && len >= 24
+    {
+        return Some(WindowsAccentPalette {
+            light: (buf[0], buf[1], buf[2]),
+            dark: (buf[20], buf[21], buf[22]),
+        });
+    }
+
+    const DWM_KEY: &str = r"Software\Microsoft\Windows\DWM";
+    let base = read_hkcu_dword(DWM_KEY, "AccentColor")
+        .map(decode_abgr_rgb)
+        .or_else(|| read_hkcu_dword(DWM_KEY, "ColorizationColor").map(decode_argb_rgb))?;
+    Some(WindowsAccentPalette {
+        light: base,
+        dark: base,
+    })
 }
 
 pub fn set_enabled(enabled: bool) -> Result<(), String> {

@@ -18,6 +18,8 @@ pub const REG_CONFIG_KEY: &str = r"Software\RustClick";
 pub const REG_ENABLED_VALUE: &str = "Enabled";
 /// Optional DWORD under `HKCU\Software\RustClick` for theme mode (`0` = system, `1` = light, `2` = dark).
 pub const REG_THEME_MODE_VALUE: &str = "ThemeMode";
+/// Optional DWORD (`1`) under `HKCU\Software\RustClick` to tint the popup surface with the Windows accent color.
+pub const REG_ADAPT_ACCENT_VALUE: &str = "AdaptAccent";
 /// Optional DWORD (`1`) under `HKCU\Software\RustClick` to enable per-click hook trace logging.
 pub const REG_DEBUG_LOG_VALUE: &str = "DebugLog";
 
@@ -112,6 +114,10 @@ pub enum MenuIcon {
     Ico(Vec<u8>),
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// One entry in a context menu.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -122,6 +128,8 @@ pub enum MenuEntry {
         shortcut: Option<String>,
         disabled: bool,
         checked: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        radio: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         icon: Option<MenuIcon>,
     },
@@ -227,6 +235,7 @@ mod tests {
                 shortcut: None,
                 disabled: false,
                 checked: false,
+                radio: false,
                 icon: None,
             },
             MenuEntry::Separator,
@@ -237,6 +246,7 @@ mod tests {
                 shortcut: Some("Ctrl+C".into()),
                 disabled: false,
                 checked: false,
+                radio: false,
                 icon: Some(MenuIcon::Named("copy".into())),
             },
             MenuEntry::Separator,
@@ -263,6 +273,7 @@ mod tests {
                 shortcut: Some("Alt+Enter".into()),
                 disabled: false,
                 checked: false,
+                radio: false,
                 icon: Some(MenuIcon::Named("sliders-horizontal".into())),
             }],
         };
