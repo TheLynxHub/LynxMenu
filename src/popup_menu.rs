@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -8,9 +10,10 @@ use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Image, ImageFormat,
     InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    Subscription, Task, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, div, img, point, px, size, transparent_black,
+    RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Subscription, Task, WeakEntity, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, img, point, px, size,
+    transparent_black,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rustclick_protocol::{MenuEntry, MenuIcon, MenuRequest, TopAction};
@@ -48,6 +51,7 @@ const SUBMENU_OVERLAP: f32 = 2.0;
 const PRESHOW_WATCHDOG_MS: u64 = 900;
 const SUBMENU_OPEN_DELAY_MS: u64 = 120;
 const SUBMENU_CLOSE_DELAY_MS: u64 = 160;
+const MAX_ICON_CACHE: usize = 256;
 
 /// Handle to the pre-warmed cascading popup window pool (root + up to 3 nested submenu levels).
 pub type PopupWindow = Entity<PopupCoordinator>;
@@ -441,9 +445,9 @@ struct OpenLevel {
     parent_row: Option<usize>,
     submenu_label: Option<String>,
     top_actions: Vec<TopAction>,
-    top_images: Vec<Option<Arc<Image>>>,
+    top_images: Vec<Option<Arc<RenderImage>>>,
     items: Vec<MenuEntry>,
-    images: Vec<Option<Arc<Image>>>,
+    images: Vec<Option<Arc<RenderImage>>>,
     highlighted: Option<usize>,
     rect: (i32, i32, i32, i32),
     scale: f32,
@@ -451,19 +455,48 @@ struct OpenLevel {
     version: u64,
 }
 
-fn build_top_images(actions: &[TopAction]) -> Vec<Option<Arc<Image>>> {
+/// Synchronously decodes `.ico` bytes into a cached `Arc<RenderImage>` so `img(...)` paints on
+/// Frame 0 with zero async-decode blank flash and reuses the same GPU texture across updates.
+fn decode_ico_cached(
+    cache: &mut HashMap<u64, Arc<RenderImage>>,
+    bytes: &[u8],
+    cx: &App,
+) -> Option<Arc<RenderImage>> {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let key = hasher.finish();
+    if let Some(cached) = cache.get(&key) {
+        return Some(Arc::clone(cached));
+    }
+    let decoded = Image::from_bytes(ImageFormat::Ico, bytes.to_vec())
+        .to_image_data(cx.svg_renderer())
+        .ok()?;
+    if cache.len() >= MAX_ICON_CACHE {
+        cache.clear();
+    }
+    cache.insert(key, Arc::clone(&decoded));
+    Some(decoded)
+}
+
+fn build_top_images(
+    cache: &mut HashMap<u64, Arc<RenderImage>>,
+    actions: &[TopAction],
+    cx: &App,
+) -> Vec<Option<Arc<RenderImage>>> {
     actions
         .iter()
         .map(|a| match &a.icon {
-            Some(MenuIcon::Ico(bytes)) => {
-                Some(Arc::new(Image::from_bytes(ImageFormat::Ico, bytes.clone())))
-            }
+            Some(MenuIcon::Ico(bytes)) => decode_ico_cached(cache, bytes, cx),
             _ => None,
         })
         .collect()
 }
 
-fn build_level_images(items: &[MenuEntry]) -> Vec<Option<Arc<Image>>> {
+fn build_level_images(
+    cache: &mut HashMap<u64, Arc<RenderImage>>,
+    items: &[MenuEntry],
+    cx: &App,
+) -> Vec<Option<Arc<RenderImage>>> {
     items
         .iter()
         .map(|entry| match entry {
@@ -474,7 +507,7 @@ fn build_level_images(items: &[MenuEntry]) -> Vec<Option<Arc<Image>>> {
             | MenuEntry::Submenu {
                 icon: Some(MenuIcon::Ico(bytes)),
                 ..
-            } => Some(Arc::new(Image::from_bytes(ImageFormat::Ico, bytes.clone()))),
+            } => decode_ico_cached(cache, bytes, cx),
             _ => None,
         })
         .collect()
@@ -567,7 +600,7 @@ fn fallback_icon_for_label(label: &str) -> Option<IconName> {
 
 fn render_icon_slot(
     icon: Option<&MenuIcon>,
-    cached_image: Option<&Arc<Image>>,
+    cached_image: Option<&Arc<RenderImage>>,
     label: &str,
     checked: bool,
     disabled: bool,
@@ -639,6 +672,7 @@ pub struct PopupCoordinator {
     reply: Option<mpsc::SyncSender<u32>>,
     last_logical_height: f32,
     next_version: u64,
+    icon_cache: HashMap<u64, Arc<RenderImage>>,
     _watchdog: Option<Task<()>>,
     _hover_task: Option<Task<()>>,
     _blur_task: Option<Task<()>>,
@@ -660,6 +694,7 @@ impl PopupCoordinator {
             reply: None,
             last_logical_height: DEFAULT_LOADING_HEIGHT,
             next_version: 1,
+            icon_cache: HashMap::new(),
             _watchdog: None,
             _hover_task: None,
             _blur_task: None,
@@ -790,8 +825,8 @@ impl PopupCoordinator {
         let height_px = (logical_height * scale).ceil() as i32;
         let (x, y, flip) = place_rect(anchor_x, anchor_y, width_px, height_px, work, lock);
         let version = self.next_panel_version();
-        let top_images = build_top_images(&req.top_actions);
-        let images = build_level_images(&req.items);
+        let top_images = build_top_images(&mut self.icon_cache, &req.top_actions, cx);
+        let images = build_level_images(&mut self.icon_cache, &req.items, cx);
 
         self.reply = Some(reply);
         self.mode = SessionMode::Ready {
@@ -837,6 +872,9 @@ impl PopupCoordinator {
         let mut hide_from: Option<usize> = None;
 
         {
+            let Self {
+                mode, icon_cache, ..
+            } = self;
             let SessionMode::Ready {
                 seq: current_seq,
                 anchor,
@@ -845,7 +883,7 @@ impl PopupCoordinator {
                 classic_items: stored_classic,
                 active_level,
                 ..
-            } = &mut self.mode
+            } = mode
             else {
                 return;
             };
@@ -881,9 +919,9 @@ impl PopupCoordinator {
                 reposition_level0 = Some(new_rect);
             }
 
-            root.top_images = build_top_images(&top_actions);
+            root.top_images = build_top_images(icon_cache, &top_actions, cx);
             root.top_actions = top_actions;
-            root.images = build_level_images(&items);
+            root.images = build_level_images(icon_cache, &items, cx);
             root.items = items;
             root.highlighted = prev_highlight_label.and_then(|lbl| {
                 root.items
@@ -942,7 +980,7 @@ impl PopupCoordinator {
                             parent_work,
                         );
                         levels[1].parent_row = Some(new_parent_row);
-                        levels[1].images = build_level_images(&children);
+                        levels[1].images = build_level_images(icon_cache, &children, cx);
                         levels[1].items = children;
                         levels[1].highlighted = None;
                         levels[1].rect = (cx_pos, cy_pos, child_w, child_h);
@@ -982,6 +1020,9 @@ impl PopupCoordinator {
     fn switch_to_classic_in_place(&mut self, cx: &mut Context<Self>) -> bool {
         let next_ver = self.next_panel_version();
         let rect_to_show = {
+            let Self {
+                mode, icon_cache, ..
+            } = self;
             let SessionMode::Ready {
                 anchor,
                 flip,
@@ -989,7 +1030,7 @@ impl PopupCoordinator {
                 classic_items,
                 active_level,
                 ..
-            } = &mut self.mode
+            } = mode
             else {
                 return false;
             };
@@ -1008,7 +1049,7 @@ impl PopupCoordinator {
             let h_px = (estimate_height(&[], &classic, max_menu_height(work, scale)) * scale)
                 .ceil() as i32;
             let (x, y, _) = place_rect(anchor.0, anchor.1, w_px, h_px, work, Some(*flip));
-            let images = build_level_images(&classic);
+            let images = build_level_images(icon_cache, &classic, cx);
 
             levels.clear();
             levels.push(OpenLevel {
@@ -1204,11 +1245,14 @@ impl PopupCoordinator {
         let version = self.next_panel_version();
 
         let (child_level, rect_to_show, hide_from) = {
+            let Self {
+                mode, icon_cache, ..
+            } = self;
             let SessionMode::Ready {
                 levels,
                 active_level,
                 ..
-            } = &mut self.mode
+            } = mode
             else {
                 return;
             };
@@ -1262,7 +1306,7 @@ impl PopupCoordinator {
             };
 
             let had_deeper = levels.len() > child_level + 1;
-            let images = build_level_images(&children);
+            let images = build_level_images(icon_cache, &children, cx);
             levels.truncate(child_level);
             levels.push(OpenLevel {
                 parent_row: Some(row_idx),
@@ -1718,9 +1762,9 @@ impl Render for MenuPanelView {
             Loading,
             Ready {
                 top_actions: Vec<TopAction>,
-                top_images: Vec<Option<Arc<Image>>>,
+                top_images: Vec<Option<Arc<RenderImage>>>,
                 items: Vec<MenuEntry>,
-                images: Vec<Option<Arc<Image>>>,
+                images: Vec<Option<Arc<RenderImage>>>,
                 highlighted: Option<usize>,
                 open_child_row: Option<usize>,
                 needs_scroll: bool,

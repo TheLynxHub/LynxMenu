@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 
@@ -132,8 +132,13 @@ const CF_UNICODETEXT_FMT: u32 = 13;
 const MAX_EXT_DEPTH: usize = 3;
 const MAX_EXT_ITEMS: usize = 250;
 
+enum TerminalIconCache {
+    Uninit,
+    Cached(Option<MenuIcon>),
+}
+
 static FALLBACK_MSG_ID: AtomicU32 = AtomicU32::new(0);
-static TERMINAL_ICON_CACHE: OnceLock<Option<MenuIcon>> = OnceLock::new();
+static TERMINAL_ICON_CACHE: Mutex<TerminalIconCache> = Mutex::new(TerminalIconCache::Uninit);
 
 #[derive(Clone, Debug, Default)]
 pub struct ViewSnapshot {
@@ -386,26 +391,36 @@ fn top_action(id: u32, label: &str, disabled: bool, icon_name: &str) -> TopActio
 }
 
 fn terminal_icon(override_ico: Option<MenuIcon>) -> Option<MenuIcon> {
-    if override_ico.is_some() {
-        return override_ico;
-    }
-    let cached = TERMINAL_ICON_CACHE.get_or_init(|| {
-        if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            let wt = PathBuf::from(local)
-                .join("Microsoft")
-                .join("WindowsApps")
-                .join("wt.exe");
-            if wt.exists()
-                && let Some(icon) = extract_path_icon(&wt)
-            {
-                return Some(icon);
-            }
+    if let Some(ico) = override_ico {
+        // Persist the real IContextMenu bitmap icon so subsequent right-clicks show it at t = 0 ms
+        // instead of flashing the wt.exe alias / Lucide fallback before apply_shell_update arrives.
+        if matches!(ico, MenuIcon::Ico(_))
+            && let Ok(mut guard) = TERMINAL_ICON_CACHE.lock()
+        {
+            *guard = TerminalIconCache::Cached(Some(ico.clone()));
         }
-        None
-    });
-    cached
-        .clone()
-        .or_else(|| Some(MenuIcon::Named("square-terminal".into())))
+        return Some(ico);
+    }
+    let cached = TERMINAL_ICON_CACHE
+        .lock()
+        .ok()
+        .and_then(|mut guard| {
+            if matches!(*guard, TerminalIconCache::Uninit) {
+                let probed = std::env::var("LOCALAPPDATA").ok().and_then(|local| {
+                    let wt = PathBuf::from(local)
+                        .join("Microsoft")
+                        .join("WindowsApps")
+                        .join("wt.exe");
+                    wt.exists().then(|| extract_path_icon(&wt)).flatten()
+                });
+                *guard = TerminalIconCache::Cached(probed);
+            }
+            match &*guard {
+                TerminalIconCache::Cached(icon) => icon.clone(),
+                TerminalIconCache::Uninit => None,
+            }
+        });
+    cached.or_else(|| Some(MenuIcon::Named("square-terminal".into())))
 }
 
 fn build_view_submenu(target: &ExplorerTarget) -> MenuEntry {
@@ -2846,5 +2861,12 @@ mod tests {
             .position(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "New"))
             .unwrap();
         assert!(next_pos < new_pos);
+    }
+
+    #[test]
+    fn terminal_icon_persists_override_ico_for_subsequent_calls() {
+        let sample = MenuIcon::Ico(vec![0, 0, 1, 0, 1, 0]);
+        assert_eq!(terminal_icon(Some(sample.clone())), Some(sample.clone()));
+        assert_eq!(terminal_icon(None), Some(sample));
     }
 }
