@@ -1,5 +1,4 @@
 use std::sync::mpsc;
-use std::time::Instant;
 
 use rustclick_protocol::{MenuRequest, MenuResponse, PIPE_NAME, PipeMessage};
 use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, HANDLE};
@@ -25,21 +24,14 @@ pub enum PipeEvent {
         lparam: isize,
         is_desktop: bool,
         extended: bool,
-        received_at: Instant,
     },
     /// Early `t = 0 ms` signal so `rust-click.exe` reveals its pre-warmed popup immediately.
-    PreShow {
-        seq: u64,
-        x: i32,
-        y: i32,
-        received_at: Instant,
-    },
+    PreShow { seq: u64, x: i32, y: i32 },
     /// Full menu payload from `TrackPopupMenuEx`, paired with a one-shot reply channel.
     ShowMenu {
         seq: u64,
         request: MenuRequest,
         reply: mpsc::SyncSender<u32>,
-        received_at: Instant,
     },
 }
 
@@ -99,7 +91,6 @@ fn serve_loop(tx: async_channel::Sender<PipeEvent>) {
             continue;
         }
 
-        let received_at = Instant::now();
         let Some(bytes) = read_frame(pipe) else {
             close_pipe(pipe);
             continue;
@@ -127,18 +118,12 @@ fn serve_loop(tx: async_channel::Sender<PipeEvent>) {
                     lparam,
                     is_desktop,
                     extended,
-                    received_at,
                 });
                 close_pipe(pipe);
             }
             Some(PipeMessage::PreShow { seq, x, y }) => {
                 // Fire-and-forget: forward immediately and close without spawning a thread.
-                let _ = tx.send_blocking(PipeEvent::PreShow {
-                    seq,
-                    x,
-                    y,
-                    received_at,
-                });
+                let _ = tx.send_blocking(PipeEvent::PreShow { seq, x, y });
                 close_pipe(pipe);
             }
             Some(PipeMessage::ShowMenu { seq, request }) => {
@@ -148,7 +133,6 @@ fn serve_loop(tx: async_channel::Sender<PipeEvent>) {
                         seq,
                         request,
                         reply: reply_tx,
-                        received_at,
                     })
                     .is_err()
                 {

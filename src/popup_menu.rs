@@ -28,8 +28,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect, HWND_TOPMOST, SW_HIDE,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    GetClientRect, GetForegroundWindow, GetWindowRect, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
 };
 use windows::core::BOOL;
 
@@ -167,13 +167,6 @@ pub fn sync_popup_theme(handle: &PopupWindow, cx: &mut App) {
             apply_dwm_theme(HWND(slot.hwnd_raw as *mut _), is_dark);
         }
     }
-}
-
-/// Returns the current cursor position in physical screen pixels (used by the Preview button).
-pub fn cursor_pos() -> (i32, i32) {
-    let mut pt = POINT::default();
-    let _ = unsafe { GetCursorPos(&raw mut pt) };
-    (pt.x, pt.y)
 }
 
 fn extract_hwnd_raw(window: &Window) -> isize {
