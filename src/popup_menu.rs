@@ -388,7 +388,7 @@ fn panel_leading_layout(entries: &[MenuEntry]) -> LeadingLayout {
                 if *radio {
                     has_radio = true;
                 }
-                if icon.is_some() || fallback_icon_for_label(label).is_some() {
+                if icon.is_some() || (!*radio && fallback_icon_for_label(label).is_some()) {
                     has_icon = true;
                 }
             }
@@ -514,8 +514,7 @@ fn max_menu_height(work: RECT, scale: f32) -> f32 {
 }
 
 fn estimate_height(top_actions: &[TopAction], entries: &[MenuEntry], max_height: f32) -> f32 {
-    // 2px rounding cushion for fractional DPI scales (125% / 150%) so the last item never clips.
-    (content_height(top_actions, entries) + 2.0).clamp(48.0, max_height)
+    content_height(top_actions, entries).clamp(ROW_HEIGHT + MENU_PAD_Y * 2.0, max_height)
 }
 
 fn row_logical_y(top_actions: &[TopAction], entries: &[MenuEntry], row_idx: usize) -> f32 {
@@ -929,7 +928,7 @@ fn render_icon_slot(
             .into_any_element()
     } else if !separate_check_gutter && checked {
         return render_check_indicator(checked, radio, icon_color);
-    } else if let Some(icon_name) = fallback_icon_for_label(label) {
+    } else if !radio && let Some(icon_name) = fallback_icon_for_label(label) {
         Icon::new(icon_name)
             .size(px(16.))
             .text_color(icon_color)
@@ -2712,6 +2711,15 @@ mod tests {
             },
             MenuEntry::Item {
                 id: 5,
+                label: "Size".into(),
+                shortcut: None,
+                disabled: false,
+                checked: false,
+                radio: true,
+                icon: None,
+            },
+            MenuEntry::Item {
+                id: 6,
                 label: "Date modified".into(),
                 shortcut: None,
                 disabled: false,
@@ -2725,5 +2733,16 @@ mod tests {
             LeadingLayout::None
         );
         assert_eq!(estimate_width(&[], &desktop_sort_items, false), 120.0);
+
+        let single_submenu = vec![MenuEntry::Item {
+            id: 7,
+            label: "ZIP file".into(),
+            shortcut: None,
+            disabled: false,
+            checked: false,
+            radio: false,
+            icon: Some(MenuIcon::Named("file-archive".into())),
+        }];
+        assert_eq!(estimate_height(&[], &single_submenu, 500.0), 38.0);
     }
 }
