@@ -320,15 +320,11 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
             if let Ok(mut pending) = pending_lock().try_lock()
                 && let Some(click) = pending.take()
             {
-                let event = if POPUP_OPEN.load(Ordering::Acquire) {
-                    TaskbarEvent::Dismiss
-                } else {
-                    TaskbarEvent::Menu {
-                        kind: click.kind,
-                        x: click.x,
-                        y: click.y,
-                        tpm_align: click.tpm_align,
-                    }
+                let event = TaskbarEvent::Menu {
+                    kind: click.kind,
+                    x: click.x,
+                    y: click.y,
+                    tpm_align: click.tpm_align,
                 };
                 if let Some(tx) = EVENT_TX.get() {
                     let _ = tx.try_send(event);
