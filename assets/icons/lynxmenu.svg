@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <!-- Dark theme LynxPurple (#AA00FF) -> LynxBlue (#0050EF) -->
+    <linearGradient id="crestBack" x1="48" y1="32" x2="208" y2="226" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#AA00FF"/>
+      <stop offset="100%" stop-color="#0050EF"/>
+    </linearGradient>
+    <!-- Light theme LynxPurple (#D501F9) -> LynxBlue (#00A9FF) for tactile overlapping contrast -->
+    <linearGradient id="crestFront" x1="86" y1="226" x2="210" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0050EF"/>
+      <stop offset="55%" stop-color="#00A9FF"/>
+      <stop offset="100%" stop-color="#D501F9"/>
+    </linearGradient>
+    <filter id="crestShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#12042B" flood-opacity="0.38"/>
+    </filter>
+    <clipPath id="crestClip">
+      <path d="M52 40C52 30.5 63 26.5 69.5 32.5L117 76Q128 86 139 76L186.5 32.5C193 26.5 204 30.5 204 40V148C204 191.078 169.078 226 128 226C86.922 226 52 191.078 52 148V40Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- Abstract Geometric Lynx-Ear Crest (rounded valley & smooth bottom) -->
+  <path
+    d="M52 40C52 30.5 63 26.5 69.5 32.5L117 76Q128 86 139 76L186.5 32.5C193 26.5 204 30.5 204 40V148C204 191.078 169.078 226 128 226C86.922 226 52 191.078 52 148V40Z"
+    fill="url(#crestBack)"
+    filter="url(#crestShadow)"
+  />
+
+  <!-- Smooth C1-Continuous S-Curve Sweeping Layer (clipped to crest) -->
+  <path
+    d="M204 40C192 80 166 104 134 126C102 148 86 184 76 228H204V40Z"
+    fill="url(#crestFront)"
+    clip-path="url(#crestClip)"
+  />
+
+  <!-- Integrated Context Menu Bars -->
+  <rect x="86" y="132" width="84" height="14" rx="7" fill="#F8F7FA"/>
+  <rect x="86" y="158" width="66" height="14" rx="7" fill="#F8F7FA" fill-opacity="0.84"/>
+  <rect x="86" y="184" width="48" height="14" rx="7" fill="#F8F7FA" fill-opacity="0.64"/>
+</svg>

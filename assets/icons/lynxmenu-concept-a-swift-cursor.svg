@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <linearGradient id="bgA" x1="24" y1="24" x2="232" y2="232" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#222028"/>
+      <stop offset="100%" stop-color="#141318"/>
+    </linearGradient>
+    <linearGradient id="pillA" x1="88" y1="56" x2="212" y2="192" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C92BFF"/>
+      <stop offset="55%" stop-color="#6B2BFF"/>
+      <stop offset="100%" stop-color="#0B3DFF"/>
+    </linearGradient>
+    <linearGradient id="cursorA" x1="40" y1="76" x2="128" y2="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF9A6C"/>
+      <stop offset="100%" stop-color="#D44A24"/>
+    </linearGradient>
+    <filter id="shadowA" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.38"/>
+    </filter>
+  </defs>
+
+  <!-- Obsidian Squircle -->
+  <rect x="16" y="16" width="224" height="224" rx="56" fill="url(#bgA)"/>
+  <rect x="17.5" y="17.5" width="221" height="221" rx="54.5" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="3"/>
+
+  <!-- Floating 3-Tier Context Menu Pills -->
+  <g filter="url(#shadowA)">
+    <rect x="106" y="64" width="104" height="28" rx="14" fill="url(#pillA)"/>
+    <rect x="118" y="106" width="92" height="28" rx="14" fill="url(#pillA)" fill-opacity="0.88"/>
+    <rect x="130" y="148" width="80" height="28" rx="14" fill="url(#pillA)" fill-opacity="0.72"/>
+  </g>
+
+  <!-- Crisp Highlight Dot on Active Top Item -->
+  <circle cx="124" cy="78" r="5" fill="#F8F7F4"/>
+
+  <!-- Swift Aerodynamic Cursor Arrow (Left) -->
+  <path
+    d="M52 66C52 60.5 58.2 57.3 62.7 60.4L126 105C130.6 108.2 129.6 115.3 124.2 117.2L96 127L83.5 162.8C81.6 168.2 74 168.4 71.8 163.1L52.6 116.6C52.2 115.6 52 114.5 52 113.4V66Z"
+    fill="url(#cursorA)"
+    filter="url(#shadowA)"
+  />
+</svg>

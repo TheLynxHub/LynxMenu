@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <!-- Dark theme LynxPurple (#AA00FF) -> LynxBlue (#0050EF) -->
+    <linearGradient id="crestBack" x1="48" y1="32" x2="208" y2="226" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#AA00FF"/>
+      <stop offset="100%" stop-color="#0050EF"/>
+    </linearGradient>
+    <!-- Light theme LynxPurple (#D501F9) -> LynxBlue (#00A9FF) for tactile overlapping contrast -->
+    <linearGradient id="crestFront" x1="86" y1="226" x2="210" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0050EF"/>
+      <stop offset="55%" stop-color="#00A9FF"/>
+      <stop offset="100%" stop-color="#D501F9"/>
+    </linearGradient>
+    <filter id="crestShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#12042B" flood-opacity="0.38"/>
+    </filter>
+  </defs>
+
+  <!-- Abstract Geometric Lynx-Ear Crest -->
+  <path
+    d="M52 38C52 30 61.5 25.8 67.4 31.2L128 86L188.6 31.2C194.5 25.8 204 30 204 38V148C204 191.078 169.078 226 126 226H130C86.922 226 52 191.078 52 148V38Z"
+    fill="url(#crestBack)"
+    filter="url(#crestShadow)"
+  />
+
+  <!-- Overlapping Sweeping Layer -->
+  <path
+    d="M128 118C164 108 194 74 204 38V148C204 191.078 169.078 226 126 226H86C94 180 108 140 128 118Z"
+    fill="url(#crestFront)"
+  />
+
+  <!-- Integrated Context Menu Bars -->
+  <rect x="86" y="132" width="84" height="14" rx="7" fill="#F8F7FA"/>
+  <rect x="86" y="158" width="66" height="14" rx="7" fill="#F8F7FA" fill-opacity="0.84"/>
+  <rect x="86" y="184" width="48" height="14" rx="7" fill="#F8F7FA" fill-opacity="0.64"/>
+</svg>

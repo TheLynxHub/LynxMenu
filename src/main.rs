@@ -22,9 +22,14 @@ use gpui_kit::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use lynxmenu_protocol::MenuRequest;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
-use windows::core::BOOL;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, LoadImageW, SendMessageW,
+    WM_SETICON,
+};
+use windows::core::{BOOL, PCWSTR};
 
 fn apply_theme_preference(
     pref: registry::ThemePreference,
@@ -57,6 +62,33 @@ fn set_window_dark_titlebar(window: &Window, dark: bool) {
     }
 }
 
+fn set_window_app_icon(window: &Window) {
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = HWND(win32.hwnd.get() as *mut _);
+    unsafe {
+        let Ok(hinstance) = GetModuleHandleW(None) else {
+            return;
+        };
+        if let Ok(icon) = LoadImageW(
+            Some(hinstance.into()),
+            PCWSTR(1 as *const u16),
+            IMAGE_ICON,
+            0,
+            0,
+            LR_DEFAULTSIZE | LR_SHARED,
+        ) {
+            let lparam = LPARAM(icon.0 as isize);
+            SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(lparam));
+            SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(lparam));
+        }
+    }
+}
+
 struct LynxMenuApp {
     installed: bool,
     enabled: bool,
@@ -83,6 +115,7 @@ impl LynxMenuApp {
 
         let theme_pref = registry::theme_preference();
         set_window_dark_titlebar(window, cx.theme().is_dark());
+        set_window_app_icon(window);
         let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
             if this.theme_pref == registry::ThemePreference::System {
                 Theme::sync_system_appearance(Some(window), cx);
