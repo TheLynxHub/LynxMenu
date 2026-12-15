@@ -7,7 +7,7 @@ use lynxmenu_protocol::{
     clean_menu_label, tidy_entries,
 };
 use windows::Win32::Foundation::{
-    CloseHandle, E_FAIL, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, LPARAM, LRESULT, POINT,
+    CloseHandle, E_FAIL, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT,
     REGDB_E_CLASSNOTREG, WPARAM,
 };
 use windows::Win32::Storage::FileSystem::{
@@ -19,14 +19,16 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos,
-    GetForegroundWindow, GetMenuItemCount, GetMenuItemInfoW, GetParent, GetWindowThreadProcessId,
-    HMENU, MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_RADIOCHECK, MFT_SEPARATOR,
-    MIIM_FTYPE,
-    MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, PostMessageW, RegisterWindowMessageW,
-    TPM_RETURNCMD, TPMPARAMS, WM_COMMAND, WM_CONTEXTMENU, WM_NCDESTROY, WindowFromPoint,
+    ASFW_ANY, AllowSetForegroundWindow, EnumChildWindows, GA_ROOT, GetAncestor, GetClassNameW,
+    GetCursorPos, GetForegroundWindow, GetMenuItemCount, GetMenuItemInfoW, GetParent,
+    GetSystemMenu, GetWindowRect, GetWindowThreadProcessId, HMENU, HTCAPTION, HTSYSMENU,
+    MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_RADIOCHECK, MFT_SEPARATOR,
+    MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, PostMessageW,
+    RegisterWindowMessageW, SC_KEYMENU, SC_MOUSEMENU, SendMessageW, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPMPARAMS, WM_COMMAND, WM_CONTEXTMENU, WM_INITMENU, WM_INITMENUPOPUP, WM_NCDESTROY,
+    WM_NCHITTEST, WM_SYSCOMMAND, WindowFromPoint,
 };
-use windows::core::{GUID, HRESULT, PCWSTR, PWSTR};
+use windows::core::{BOOL as CoreBOOL, GUID, HRESULT, PCWSTR, PWSTR};
 
 use crate::{iat, invalidate_intercept_cache, should_intercept, trace, wide_null};
 
@@ -130,6 +132,10 @@ static PENDING_SEQ: AtomicU64 = AtomicU64::new(0);
 static PENDING_SEQ_MS: AtomicU64 = AtomicU64::new(0);
 static FALLBACK_MSG_ID: AtomicU32 = AtomicU32::new(0);
 const DEFVIEW_SUBCLASS_ID: usize = 0x5243_4C4B;
+const CABINET_SUBCLASS_ID: usize = 0x5243_4C4C;
+/// Undocumented Win32 message posted by `ExplorerFrame.dll` / `FileExplorerExtensions.dll`
+/// to `CabinetWClass` to open the title-bar system menu without calling `TrackPopupMenuEx`.
+const WM_POPUPSYSTEMMENU: u32 = 0x0313;
 
 thread_local! {
     static BYPASS_CONTEXTMENU: Cell<bool> = const { Cell::new(false) };
@@ -163,7 +169,10 @@ fn find_defview_ancestor(mut hwnd: HWND) -> Option<HWND> {
 
 /// Idempotently attaches our `WM_CONTEXTMENU` subclass to the `SHELLDLL_DefView` on the current
 /// Explorer UI thread so subsequent right-clicks bypass Explorer's 150-500 ms `QueryContextMenu`.
+/// Also subclasses the owning `CabinetWClass` window for title-bar system menus (`0x0313` / `Alt+Space`).
 pub fn ensure_defview_subclassed(hint: Option<HWND>) {
+    ensure_cabinet_subclassed(hint);
+
     let defview = hint.and_then(find_defview_ancestor).or_else(|| {
         let mut pt = POINT::default();
         if unsafe { GetCursorPos(&raw mut pt) }.is_err() {
@@ -183,6 +192,148 @@ pub fn ensure_defview_subclassed(hint: Option<HWND>) {
     let ok = unsafe { SetWindowSubclass(defview, Some(defview_subclass_proc), DEFVIEW_SUBCLASS_ID, 0) }
         .as_bool();
     trace(&format!("ensure_defview_subclassed hwnd=0x{:X} ok={ok}", defview.0 as usize));
+}
+
+fn ensure_cabinet_subclassed(hint: Option<HWND>) {
+    let candidate = hint
+        .filter(|h| !h.is_invalid())
+        .or_else(|| {
+            let fg = unsafe { GetForegroundWindow() };
+            (!fg.is_invalid()).then_some(fg)
+        });
+    let Some(hwnd) = candidate else {
+        return;
+    };
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    let target = if root.is_invalid() { hwnd } else { root };
+    if window_class_name(target) != "CabinetWClass" {
+        return;
+    }
+    let tid = unsafe { GetWindowThreadProcessId(target, None) };
+    if tid == 0 || tid != unsafe { GetCurrentThreadId() } {
+        return;
+    }
+    let ok = unsafe { SetWindowSubclass(target, Some(cabinet_subclass_proc), CABINET_SUBCLASS_ID, 0) }
+        .as_bool();
+    trace(&format!("ensure_cabinet_subclassed hwnd=0x{:X} ok={ok}", target.0 as usize));
+}
+
+/// Attaches subclasses to `hwnd` (`CabinetWClass` + any `SHELLDLL_DefView` children on this thread).
+pub fn subclass_explorer_window(hwnd: HWND) {
+    if hwnd.is_invalid() {
+        return;
+    }
+    ensure_cabinet_subclassed(Some(hwnd));
+    ensure_defview_subclassed(Some(hwnd));
+
+    unsafe extern "system" fn child_cb(child: HWND, _lparam: LPARAM) -> CoreBOOL {
+        if window_class_name(child) == "SHELLDLL_DefView" {
+            ensure_defview_subclassed(Some(child));
+        }
+        CoreBOOL(1)
+    }
+
+    let _ = unsafe { EnumChildWindows(Some(hwnd), Some(child_cb), LPARAM(0)) };
+}
+
+fn lparam_screen_coords(lparam: LPARAM) -> Option<(i32, i32)> {
+    let x = (lparam.0 & 0xFFFF) as i16 as i32;
+    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+    if (x == 0 && y == 0) || (x == -1 && y == -1) {
+        None
+    } else {
+        Some((x, y))
+    }
+}
+
+fn cursor_or_window_anchor(hwnd: HWND) -> (i32, i32) {
+    let mut pt = POINT::default();
+    if unsafe { GetCursorPos(&raw mut pt) }.is_ok() {
+        return (pt.x, pt.y);
+    }
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &raw mut rect) }.is_ok() {
+        return (rect.left + 12, rect.top + 40);
+    }
+    (0, 0)
+}
+
+unsafe extern "system" fn cabinet_subclass_proc(
+    hwnd: HWND,
+    umsg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    uid_subclass: usize,
+    _dw_ref_data: usize,
+) -> LRESULT {
+    if umsg == WM_NCDESTROY {
+        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(cabinet_subclass_proc), uid_subclass) };
+        return unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) };
+    }
+
+    let anchor = match umsg {
+        WM_POPUPSYSTEMMENU => Some(
+            lparam_screen_coords(lparam).unwrap_or_else(|| cursor_or_window_anchor(hwnd)),
+        ),
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 & 0xFFF0) as u32;
+            if cmd == SC_MOUSEMENU {
+                Some(lparam_screen_coords(lparam).unwrap_or_else(|| cursor_or_window_anchor(hwnd)))
+            } else if cmd == SC_KEYMENU && (lparam.0 as u32) == (' ' as u32) {
+                let mut rect = RECT::default();
+                if unsafe { GetWindowRect(hwnd, &raw mut rect) }.is_ok() {
+                    Some((rect.left + 12, rect.top + 40))
+                } else {
+                    Some(cursor_or_window_anchor(hwnd))
+                }
+            } else {
+                None
+            }
+        }
+        WM_CONTEXTMENU if wparam.0 == hwnd.0 as usize => {
+            let hit = unsafe { DefSubclassProc(hwnd, WM_NCHITTEST, WPARAM(0), lparam) }.0 as u32;
+            if hit == HTCAPTION || hit == HTSYSMENU {
+                Some(lparam_screen_coords(lparam).unwrap_or_else(|| cursor_or_window_anchor(hwnd)))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+
+    if let Some((x, y)) = anchor {
+        let handled = std::panic::catch_unwind(|| {
+            if !should_intercept() {
+                return false;
+            }
+            let hmenu = unsafe { GetSystemMenu(hwnd, false) };
+            if hmenu.is_invalid() {
+                return false;
+            }
+            let Some(resp) = query_hmenu_popup(hwnd, hmenu, x, y, true, true, "CabinetWClass", false, 0)
+            else {
+                return false;
+            };
+            if resp.selected_id != 0 {
+                let _ = unsafe {
+                    PostMessageW(
+                        Some(hwnd),
+                        WM_SYSCOMMAND,
+                        WPARAM(resp.selected_id as usize),
+                        LPARAM(0),
+                    )
+                };
+            }
+            true
+        })
+        .unwrap_or(false);
+
+        if handled {
+            return LRESULT(0);
+        }
+    }
+
+    unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
 }
 
 unsafe extern "system" fn defview_subclass_proc(
@@ -369,6 +520,65 @@ fn take_or_next_seq() -> u64 {
     MENU_SEQ.fetch_add(1, Ordering::AcqRel) + 1
 }
 
+#[allow(clippy::too_many_arguments)]
+fn query_hmenu_popup(
+    hwnd: HWND,
+    hmenu: HMENU,
+    x: i32,
+    y: i32,
+    is_sysmenu: bool,
+    notify: bool,
+    owner_class: &str,
+    armed: bool,
+    flags: u32,
+) -> Option<MenuResponse> {
+    if is_sysmenu && notify {
+        // Sync Restore/Move/Size/Minimize/Maximize disabled states before reading HMENU.
+        let _ = unsafe {
+            SendMessageW(
+                hwnd,
+                WM_INITMENU,
+                Some(WPARAM(hmenu.0 as usize)),
+                Some(LPARAM(0)),
+            )
+        };
+        let _ = unsafe {
+            SendMessageW(
+                hwnd,
+                WM_INITMENUPOPUP,
+                Some(WPARAM(hmenu.0 as usize)),
+                Some(LPARAM(1 << 16)),
+            )
+        };
+    }
+
+    let seq = take_or_next_seq();
+    let mut budget = MAX_MENU_ITEMS;
+    let items = tidy_entries(unsafe { read_hmenu(hmenu, 0, &mut budget) });
+    trace(&format!(
+        "HMENU popup intercepted seq={seq} class={owner_class} armed={armed} sysmenu={is_sysmenu} at ({x},{y}) flags=0x{flags:X} items={}",
+        items.len()
+    ));
+    if items.is_empty() {
+        return None;
+    }
+
+    let msg = PipeMessage::ShowMenu {
+        seq,
+        request: MenuRequest {
+            x,
+            y,
+            top_actions: Vec::new(),
+            items,
+        },
+    };
+    let resp = request_gpui_menu(&msg);
+    // Allow an immediate back-to-back right-click to fire PreShow right after this menu closes.
+    LAST_PRESHOW_MS.store(0, Ordering::Release);
+    trace(&format!("HMENU popup pipe_resp={resp:?}"));
+    resp
+}
+
 pub unsafe extern "system" fn hooked_track_popup_menu_ex(
     hmenu: HMENU,
     flags: u32,
@@ -386,17 +596,17 @@ pub unsafe extern "system" fn hooked_track_popup_menu_ex(
         func(hmenu, flags, x, y, hwnd, lptpm)
     };
 
-    if (flags & TPM_SYSMENU) != 0 {
-        return call_original();
-    }
-
     let armed = take_armed_fallback();
     if !should_intercept() {
         return call_original();
     }
 
+    let has_tpm_sysmenu = (flags & TPM_SYSMENU) != 0;
+    let is_sysmenu = has_tpm_sysmenu
+        || (!hmenu.is_invalid() && unsafe { GetSystemMenu(hwnd, false) } == hmenu);
+
     let owner_class = window_class_name(hwnd);
-    if !armed && !is_explorer_context_owner(&owner_class) {
+    if !armed && !is_sysmenu && !is_explorer_context_owner(&owner_class) {
         trace(&format!(
             "TrackPopupMenuEx skipped class={owner_class} armed=false flags=0x{flags:X}"
         ));
@@ -404,32 +614,9 @@ pub unsafe extern "system" fn hooked_track_popup_menu_ex(
     }
     ensure_defview_subclassed(Some(hwnd));
 
+    let notify = (flags & TPM_NONOTIFY.0) == 0;
     let result = std::panic::catch_unwind(|| {
-        let seq = take_or_next_seq();
-        let mut budget = MAX_MENU_ITEMS;
-        let items = tidy_entries(unsafe { read_hmenu(hmenu, 0, &mut budget) });
-        trace(&format!(
-            "TrackPopupMenuEx intercepted seq={seq} class={owner_class} armed={armed} at ({x},{y}) flags=0x{flags:X} items={}",
-            items.len()
-        ));
-        if items.is_empty() {
-            return None;
-        }
-
-        let msg = PipeMessage::ShowMenu {
-            seq,
-            request: MenuRequest {
-                x,
-                y,
-                top_actions: Vec::new(),
-                items,
-            },
-        };
-        let resp = request_gpui_menu(&msg);
-        // Allow an immediate back-to-back right-click to fire PreShow right after this menu closes.
-        LAST_PRESHOW_MS.store(0, Ordering::Release);
-        trace(&format!("TrackPopupMenuEx pipe_resp={resp:?}"));
-        resp
+        query_hmenu_popup(hwnd, hmenu, x, y, is_sysmenu, notify, &owner_class, armed, flags)
     })
     .ok()
     .flatten();
@@ -442,10 +629,15 @@ pub unsafe extern "system" fn hooked_track_popup_menu_ex(
         resp.selected_id as i32
     } else {
         if resp.selected_id != 0 {
+            let msg = if is_sysmenu {
+                WM_SYSCOMMAND
+            } else {
+                WM_COMMAND
+            };
             let _ = unsafe {
                 PostMessageW(
                     Some(hwnd),
-                    WM_COMMAND,
+                    msg,
                     WPARAM(resp.selected_id as usize),
                     LPARAM(0),
                 )

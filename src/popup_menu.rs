@@ -756,6 +756,12 @@ fn fallback_icon_for_label(label: &str) -> Option<IconName> {
         "app extensions" => IconName::Blocks,
         "more options" => IconName::Ellipsis,
         "open in terminal" => IconName::SquareTerminal,
+        "restore" => IconName::Minimize2,
+        "move" => IconName::Move,
+        "size" => IconName::Scaling,
+        "minimize" => IconName::Minus,
+        "maximize" => IconName::Square,
+        "close" => IconName::X,
         _ => return None,
     })
 }

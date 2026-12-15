@@ -6,7 +6,10 @@ use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use lynxmenu_protocol::{PIPE_NAME, REG_CONFIG_KEY, REG_DEBUG_LOG_VALUE, REG_ENABLED_VALUE};
-use windows::Win32::Foundation::{CLASS_E_CLASSNOTAVAILABLE, E_NOTIMPL, HINSTANCE, HMODULE, S_FALSE, S_OK};
+use windows::Win32::Foundation::{
+    CLASS_E_CLASSNOTAVAILABLE, E_NOTIMPL, HINSTANCE, HMODULE, LPARAM, LRESULT, S_FALSE, S_OK,
+    WPARAM,
+};
 use windows::Win32::System::LibraryLoader::{
     DisableThreadLibraryCalls, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
     GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleFileNameW, GetModuleHandleExW,
@@ -16,6 +19,7 @@ use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegG
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
+use windows::Win32::UI::WindowsAndMessaging::{CWPSTRUCT, CallNextHookEx, WM_NULL};
 use windows::core::{BOOL, GUID, HRESULT, PCWSTR};
 
 /// `{E7A9C310-5F42-4B8E-9C1A-7B2D4E8F1A01}` — LynxMenu's own ContextMenuHandler CLSID.
@@ -220,4 +224,27 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
     } else {
         S_OK
     }
+}
+
+/// Thread-scoped `WH_CALLWNDPROC` callback invoked briefly by `lynx-menu.exe` to preload
+/// `lynxmenu_hook.dll` into `explorer.exe` and attach window subclasses without a right-click.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn LynxMenuWndHook(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if code >= 0
+        && lparam.0 != 0
+        && IN_EXPLORER.load(Ordering::Relaxed)
+        && HOOK_INSTALLED.load(Ordering::Relaxed)
+    {
+        let cwp = unsafe { &*(lparam.0 as *const CWPSTRUCT) };
+        if cwp.message == WM_NULL {
+            let _ = std::panic::catch_unwind(|| {
+                menu_hook::subclass_explorer_window(cwp.hwnd);
+            });
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }

@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod explorer_attach;
 mod pipe_server;
 mod popup_menu;
 mod registry;
@@ -131,6 +132,7 @@ impl LynxMenuApp {
         let installed = registry::is_hook_installed();
         let enabled = registry::is_enabled();
         let adapt_accent = registry::adapt_accent_color();
+        explorer_attach::start_watcher();
 
         let (backend, more_rx) = shell_menu::ShellBackend::start();
         let shell_backend = Arc::new(backend);
@@ -338,6 +340,9 @@ impl LynxMenuApp {
     fn toggle_enabled(&mut self, next: bool, cx: &mut Context<Self>) {
         if registry::set_enabled(next).is_ok() {
             self.enabled = next;
+            if next {
+                explorer_attach::poke();
+            }
         }
         cx.notify();
     }
@@ -357,6 +362,7 @@ impl LynxMenuApp {
                 self.installed = true;
                 self.enabled = true;
                 self.hook_error = None;
+                explorer_attach::poke();
             }
             Err(err) => {
                 self.hook_error = Some(err);
@@ -381,6 +387,7 @@ impl LynxMenuApp {
 
     fn restart_explorer(&mut self, cx: &mut Context<Self>) {
         let _ = registry::restart_explorer();
+        explorer_attach::poke();
         cx.notify();
     }
 }
