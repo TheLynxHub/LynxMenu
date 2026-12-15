@@ -361,17 +361,17 @@ impl LynxMenuApp {
         let Some(handle) = self.popup_window.clone() else {
             return;
         };
-        let (request, is_winx) = match event {
+        let (kind, request) = match event {
             taskbar_menu::TaskbarEvent::Dismiss => {
                 popup_menu::dismiss_popup(&handle, cx);
                 return;
             }
-            taskbar_menu::TaskbarEvent::WinX { x, y, tpm_align } => {
-                (taskbar_menu::build_winx_request(x, y, tpm_align), true)
-            }
-            taskbar_menu::TaskbarEvent::TaskbarMenu { x, y, tpm_align } => {
-                (taskbar_menu::build_taskbar_request(x, y, tpm_align), false)
-            }
+            taskbar_menu::TaskbarEvent::Menu {
+                kind,
+                x,
+                y,
+                tpm_align,
+            } => (kind, taskbar_menu::build_menu_request(kind, x, y, tpm_align)),
         };
 
         let (ui_reply_tx, ui_reply_rx) = mpsc::sync_channel::<u32>(1);
@@ -380,11 +380,7 @@ impl LynxMenuApp {
         cx.background_executor()
             .spawn(async move {
                 let selected = ui_reply_rx.recv().unwrap_or(0);
-                if is_winx {
-                    taskbar_menu::execute_winx_command(selected);
-                } else {
-                    taskbar_menu::execute_taskbar_command(selected);
-                }
+                taskbar_menu::execute_menu_command(kind, selected);
             })
             .detach();
     }

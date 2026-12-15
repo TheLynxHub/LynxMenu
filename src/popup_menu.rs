@@ -762,6 +762,10 @@ fn resolve_named_icon(name: &str) -> Option<IconName> {
         "folder" => IconName::Folder,
         "file" => IconName::File,
         "settings" => IconName::Settings,
+        "clock" => IconName::Clock,
+        "bell" => IconName::Bell,
+        "wifi" => IconName::Wifi,
+        "volume-2" => IconName::Volume2,
         _ => return None,
     })
 }

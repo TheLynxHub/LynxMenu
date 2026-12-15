@@ -34,15 +34,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskbarMenuKind {
+    WinX,
+    Taskbar,
+    Clock,
+    Network,
+    Sound,
+    ShowDesktop,
+}
+
 /// Events emitted from the taskbar / `Win+X` input hooks to `lynx-menu.exe`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskbarEvent {
-    WinX {
-        x: i32,
-        y: i32,
-        tpm_align: u32,
-    },
-    TaskbarMenu {
+    Menu {
+        kind: TaskbarMenuKind,
         x: i32,
         y: i32,
         tpm_align: u32,
@@ -51,9 +57,11 @@ pub enum TaskbarEvent {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum PendingClick {
-    WinX { x: i32, y: i32, tpm_align: u32 },
-    Taskbar { x: i32, y: i32, tpm_align: u32 },
+struct PendingClick {
+    kind: TaskbarMenuKind,
+    x: i32,
+    y: i32,
+    tpm_align: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -61,6 +69,10 @@ struct TaskbarInfo {
     rect: RECT,
     on_top: bool,
     start_rect: Option<RECT>,
+    clock_rect: Option<RECT>,
+    network_rect: Option<RECT>,
+    sound_rect: Option<RECT>,
+    show_desktop_rect: Option<RECT>,
     occupied: Vec<RECT>,
 }
 
@@ -88,6 +100,17 @@ const HOVER_REFRESH_THROTTLE_MS: u64 = 150;
 
 pub const CMD_TASKBAR_TASKMGR: u32 = 1;
 pub const CMD_TASKBAR_SETTINGS: u32 = 2;
+
+const CMD_CLOCK_DATE_TIME: u32 = 1;
+const CMD_CLOCK_NOTIFICATIONS: u32 = 2;
+
+const CMD_NET_SETTINGS: u32 = 1;
+const CMD_NET_CONNECTIONS: u32 = 2;
+
+const CMD_SOUND_SETTINGS: u32 = 1;
+const CMD_SOUND_MIXER: u32 = 2;
+
+const CMD_SHOW_DESKTOP: u32 = 1;
 
 const CMD_WINX_INSTALLED_APPS: u32 = 10;
 const CMD_WINX_POWER_OPTIONS: u32 = 11;
@@ -243,7 +266,12 @@ unsafe extern "system" fn keyboard_ll_proc(
                         TaskbarEvent::Dismiss
                     } else {
                         let (x, y, tpm_align) = winx_anchor_from_snapshot();
-                        TaskbarEvent::WinX { x, y, tpm_align }
+                        TaskbarEvent::Menu {
+                            kind: TaskbarMenuKind::WinX,
+                            x,
+                            y,
+                            tpm_align,
+                        }
                     };
                     if let Some(tx) = EVENT_TX.get() {
                         let _ = tx.try_send(event);
@@ -295,13 +323,11 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 let event = if POPUP_OPEN.load(Ordering::Acquire) {
                     TaskbarEvent::Dismiss
                 } else {
-                    match click {
-                        PendingClick::WinX { x, y, tpm_align } => {
-                            TaskbarEvent::WinX { x, y, tpm_align }
-                        }
-                        PendingClick::Taskbar { x, y, tpm_align } => {
-                            TaskbarEvent::TaskbarMenu { x, y, tpm_align }
-                        }
+                    TaskbarEvent::Menu {
+                        kind: click.kind,
+                        x: click.x,
+                        y: click.y,
+                        tpm_align: click.tpm_align,
                     }
                 };
                 if let Some(tx) = EVENT_TX.get() {
@@ -323,16 +349,68 @@ fn classify_taskbar_click(pt: POINT) -> Option<PendingClick> {
     let matched = {
         let guard = snapshot_lock().try_lock().ok()?;
         let tb = guard.taskbars.iter().find(|tb| rect_contains(tb.rect, pt))?;
+        let fresh = now.saturating_sub(guard.updated_ms) <= SNAPSHOT_MAX_AGE_MS;
         if let Some(start) = tb.start_rect
             && rect_contains(start, pt)
         {
             let (x, y, tpm_align) = anchor_for_rect(tb, start.left);
-            Some(PendingClick::WinX { x, y, tpm_align })
-        } else if now.saturating_sub(guard.updated_ms) <= SNAPSHOT_MAX_AGE_MS
-            && !tb.occupied.iter().any(|r| rect_contains(*r, pt))
+            Some(PendingClick {
+                kind: TaskbarMenuKind::WinX,
+                x,
+                y,
+                tpm_align,
+            })
+        } else if let Some(sd) = tb.show_desktop_rect
+            && rect_contains(sd, pt)
         {
             let (x, y, tpm_align) = anchor_for_rect(tb, pt.x);
-            Some(PendingClick::Taskbar { x, y, tpm_align })
+            Some(PendingClick {
+                kind: TaskbarMenuKind::ShowDesktop,
+                x,
+                y,
+                tpm_align,
+            })
+        } else if fresh
+            && let Some(clock) = tb.clock_rect
+            && rect_contains(clock, pt)
+        {
+            let (x, y, tpm_align) = anchor_for_rect(tb, pt.x);
+            Some(PendingClick {
+                kind: TaskbarMenuKind::Clock,
+                x,
+                y,
+                tpm_align,
+            })
+        } else if fresh
+            && let Some(net) = tb.network_rect
+            && rect_contains(net, pt)
+        {
+            let (x, y, tpm_align) = anchor_for_rect(tb, pt.x);
+            Some(PendingClick {
+                kind: TaskbarMenuKind::Network,
+                x,
+                y,
+                tpm_align,
+            })
+        } else if fresh
+            && let Some(sound) = tb.sound_rect
+            && rect_contains(sound, pt)
+        {
+            let (x, y, tpm_align) = anchor_for_rect(tb, pt.x);
+            Some(PendingClick {
+                kind: TaskbarMenuKind::Sound,
+                x,
+                y,
+                tpm_align,
+            })
+        } else if fresh && !tb.occupied.iter().any(|r| rect_contains(*r, pt)) {
+            let (x, y, tpm_align) = anchor_for_rect(tb, pt.x);
+            Some(PendingClick {
+                kind: TaskbarMenuKind::Taskbar,
+                x,
+                y,
+                tpm_align,
+            })
         } else {
             None
         }
@@ -438,8 +516,7 @@ fn refresh_snapshot(automation: Option<&IUIAutomation>) {
         let mut info = TaskbarInfo {
             rect: tb_rect,
             on_top,
-            start_rect: None,
-            occupied: Vec::new(),
+            ..Default::default()
         };
 
         if let Ok(root) = unsafe { uia.ElementFromHandle(hwnd) }
@@ -471,10 +548,28 @@ fn refresh_snapshot(automation: Option<&IUIAutomation>) {
                 if rect.right <= rect.left || rect.bottom <= rect.top {
                     continue;
                 }
-                if info.start_rect.is_none()
-                    && unsafe { el.CurrentAutomationId() }.is_ok_and(|id| id == "StartButton")
-                {
-                    info.start_rect = Some(rect);
+                if let Ok(auto_id) = unsafe { el.CurrentAutomationId() } {
+                    let id_str = auto_id.to_string();
+                    if info.start_rect.is_none() && id_str == "StartButton" {
+                        info.start_rect = Some(rect);
+                    } else if id_str == "SystemTrayIcon"
+                        && let Ok(cls) = unsafe { el.CurrentClassName() }
+                    {
+                        match cls.to_string().as_str() {
+                            "SystemTray.ShowDesktopButton" => info.show_desktop_rect = Some(rect),
+                            "SystemTray.OmniButton" => {
+                                let name = unsafe { el.CurrentName() }
+                                    .map(|n| n.to_string().to_ascii_lowercase())
+                                    .unwrap_or_default();
+                                if !name.contains("volume") && !name.contains("network") {
+                                    info.clock_rect = Some(rect);
+                                }
+                            }
+                            "SystemTray.AccentButton" => info.network_rect = Some(rect),
+                            "SystemTray.OmniButtonRight" => info.sound_rect = Some(rect),
+                            _ => {}
+                        }
+                    }
                 }
                 info.occupied.push(rect);
             }
@@ -572,18 +667,70 @@ pub fn build_winx_request(x: i32, y: i32, tpm_align: u32) -> MenuRequest {
     }
 }
 
-pub fn build_taskbar_request(x: i32, y: i32, tpm_align: u32) -> MenuRequest {
+pub fn build_menu_request(kind: TaskbarMenuKind, x: i32, y: i32, tpm_align: u32) -> MenuRequest {
+    match kind {
+        TaskbarMenuKind::WinX => build_winx_request(x, y, tpm_align),
+        TaskbarMenuKind::Taskbar => build_taskbar_request(x, y, tpm_align),
+        TaskbarMenuKind::Clock => simple_menu_request(
+            x,
+            y,
+            tpm_align,
+            vec![
+                icon_item(CMD_CLOCK_DATE_TIME, "Adjust date and time", "clock"),
+                icon_item(CMD_CLOCK_NOTIFICATIONS, "Notification settings", "bell"),
+            ],
+        ),
+        TaskbarMenuKind::Network => simple_menu_request(
+            x,
+            y,
+            tpm_align,
+            vec![
+                icon_item(CMD_NET_SETTINGS, "Network & internet settings", "wifi"),
+                icon_item(CMD_NET_CONNECTIONS, "Network Connections", "sliders-horizontal"),
+            ],
+        ),
+        TaskbarMenuKind::Sound => simple_menu_request(
+            x,
+            y,
+            tpm_align,
+            vec![
+                icon_item(CMD_SOUND_SETTINGS, "Sound settings", "volume-2"),
+                icon_item(CMD_SOUND_MIXER, "Open volume mixer", "sliders-horizontal"),
+            ],
+        ),
+        TaskbarMenuKind::ShowDesktop => simple_menu_request(
+            x,
+            y,
+            tpm_align,
+            vec![
+                icon_item(CMD_SHOW_DESKTOP, "Show desktop", "monitor"),
+                icon_item(CMD_TASKBAR_SETTINGS, "Taskbar settings", "settings"),
+            ],
+        ),
+    }
+}
+
+fn simple_menu_request(x: i32, y: i32, tpm_align: u32, items: Vec<MenuEntry>) -> MenuRequest {
     MenuRequest {
         x,
         y,
         top_actions: Vec::new(),
-        items: vec![
-            icon_item(CMD_TASKBAR_TASKMGR, "Task Manager", "monitor"),
-            icon_item(CMD_TASKBAR_SETTINGS, "Taskbar settings", "settings"),
-        ],
+        items,
         is_shell_menu: false,
         tpm_align,
     }
+}
+
+pub fn build_taskbar_request(x: i32, y: i32, tpm_align: u32) -> MenuRequest {
+    simple_menu_request(
+        x,
+        y,
+        tpm_align,
+        vec![
+            icon_item(CMD_TASKBAR_TASKMGR, "Task Manager", "monitor"),
+            icon_item(CMD_TASKBAR_SETTINGS, "Taskbar settings", "settings"),
+        ],
+    )
 }
 
 fn shell_exec(verb: &str, file: &str, params: Option<&str>) {
@@ -693,8 +840,12 @@ pub fn execute_winx_command(id: u32) {
     }
 }
 
-pub fn execute_taskbar_command(id: u32) {
+pub fn execute_menu_command(kind: TaskbarMenuKind, id: u32) {
     if id == 0 {
+        return;
+    }
+    if kind == TaskbarMenuKind::WinX {
+        execute_winx_command(id);
         return;
     }
     let com_ok = unsafe {
@@ -702,9 +853,34 @@ pub fn execute_taskbar_command(id: u32) {
     }
     .is_ok();
 
-    match id {
-        CMD_TASKBAR_TASKMGR => shell_exec("open", "taskmgr.exe", None),
-        CMD_TASKBAR_SETTINGS => shell_exec("open", "ms-settings:taskbar", None),
+    match (kind, id) {
+        (TaskbarMenuKind::Taskbar, CMD_TASKBAR_TASKMGR) => shell_exec("open", "taskmgr.exe", None),
+        (TaskbarMenuKind::Taskbar | TaskbarMenuKind::ShowDesktop, CMD_TASKBAR_SETTINGS) => {
+            shell_exec("open", "ms-settings:taskbar", None);
+        }
+        (TaskbarMenuKind::Clock, CMD_CLOCK_DATE_TIME) => {
+            shell_exec("open", "ms-settings:dateandtime", None);
+        }
+        (TaskbarMenuKind::Clock, CMD_CLOCK_NOTIFICATIONS) => {
+            shell_exec("open", "ms-settings:notifications", None);
+        }
+        (TaskbarMenuKind::Network, CMD_NET_SETTINGS) => {
+            shell_exec("open", "ms-settings:network", None);
+        }
+        (TaskbarMenuKind::Network, CMD_NET_CONNECTIONS) => {
+            shell_exec("open", "ncpa.cpl", None);
+        }
+        (TaskbarMenuKind::Sound, CMD_SOUND_SETTINGS) => {
+            shell_exec("open", "ms-settings:sound", None);
+        }
+        (TaskbarMenuKind::Sound, CMD_SOUND_MIXER) => {
+            shell_exec("open", "ms-settings:apps-volume", None);
+        }
+        (TaskbarMenuKind::ShowDesktop, CMD_SHOW_DESKTOP) => shell_exec(
+            "open",
+            "explorer.exe",
+            Some("shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}"),
+        ),
         _ => {}
     }
 
@@ -733,6 +909,18 @@ mod tests {
         assert!(!tb.is_shell_menu);
         assert_eq!(tb.tpm_align, TPM_ALIGN_BOTTOM);
         assert_eq!(tb.items.len(), 2);
+
+        for kind in [
+            TaskbarMenuKind::Clock,
+            TaskbarMenuKind::Network,
+            TaskbarMenuKind::Sound,
+            TaskbarMenuKind::ShowDesktop,
+        ] {
+            let req = build_menu_request(kind, 3300, 1386, TPM_ALIGN_BOTTOM);
+            assert!(!req.is_shell_menu);
+            assert_eq!(req.tpm_align, TPM_ALIGN_BOTTOM);
+            assert_eq!(req.items.len(), 2);
+        }
     }
 
     #[test]
@@ -745,8 +933,7 @@ mod tests {
                 bottom: 1440,
             },
             on_top: false,
-            start_rect: None,
-            occupied: Vec::new(),
+            ..Default::default()
         };
         assert_eq!(anchor_for_rect(&bottom_tb, 1314), (1314, 1386, TPM_ALIGN_BOTTOM));
 
@@ -758,8 +945,7 @@ mod tests {
                 bottom: 48,
             },
             on_top: true,
-            start_rect: None,
-            occupied: Vec::new(),
+            ..Default::default()
         };
         assert_eq!(anchor_for_rect(&top_tb, 1314), (1314, 54, 0));
     }
