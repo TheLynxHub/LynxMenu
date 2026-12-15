@@ -94,6 +94,7 @@ struct LynxMenuApp {
     enabled: bool,
     theme_pref: registry::ThemePreference,
     adapt_accent: bool,
+    hook_error: Option<String>,
     popup_window: Option<popup_menu::PopupWindow>,
     shell_backend: Arc<shell_menu::ShellBackend>,
     _appearance_sub: Subscription,
@@ -205,6 +206,7 @@ impl LynxMenuApp {
             enabled,
             theme_pref,
             adapt_accent,
+            hook_error: None,
             popup_window: None,
             shell_backend,
             _appearance_sub: appearance_sub,
@@ -350,17 +352,29 @@ impl LynxMenuApp {
     }
 
     fn install_hook(&mut self, cx: &mut Context<Self>) {
-        if registry::install_hook().is_ok() {
-            self.installed = true;
-            self.enabled = true;
+        match registry::install_hook() {
+            Ok(_) => {
+                self.installed = true;
+                self.enabled = true;
+                self.hook_error = None;
+            }
+            Err(err) => {
+                self.hook_error = Some(err);
+            }
         }
         cx.notify();
     }
 
     fn uninstall_hook(&mut self, cx: &mut Context<Self>) {
-        if registry::uninstall_hook().is_ok() {
-            self.installed = false;
-            self.enabled = false;
+        match registry::uninstall_hook() {
+            Ok(()) => {
+                self.installed = false;
+                self.enabled = false;
+                self.hook_error = None;
+            }
+            Err(err) => {
+                self.hook_error = Some(err);
+            }
         }
         cx.notify();
     }
@@ -560,7 +574,13 @@ impl Render for LynxMenuApp {
                                         cx.listener(|this, _, _, cx| this.restart_explorer(cx)),
                                     ),
                             ),
-                    ),
+                    )
+                    .children(self.hook_error.as_ref().map(|err| {
+                        div()
+                            .text_xs()
+                            .text_color(theme.danger)
+                            .child(err.clone())
+                    })),
             )
     }
 }

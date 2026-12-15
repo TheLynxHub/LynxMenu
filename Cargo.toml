@@ -1,5 +1,6 @@
 [workspace]
 members = [".", "crates/protocol", "crates/hook"]
+default-members = [".", "crates/hook"]
 resolver = "2"
 
 [package]
