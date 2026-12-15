@@ -28,8 +28,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, LoadImageW, SendMessageW,
-    WM_SETICON,
+    GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, LoadImageW,
+    SM_CXSMICON, SM_CYSMICON, SendMessageW, WM_SETICON,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -76,7 +76,7 @@ fn set_window_app_icon(window: &Window) {
         let Ok(hinstance) = GetModuleHandleW(None) else {
             return;
         };
-        if let Ok(icon) = LoadImageW(
+        if let Ok(big) = LoadImageW(
             Some(hinstance.into()),
             PCWSTR(1 as *const u16),
             IMAGE_ICON,
@@ -84,9 +84,27 @@ fn set_window_app_icon(window: &Window) {
             0,
             LR_DEFAULTSIZE | LR_SHARED,
         ) {
-            let lparam = LPARAM(icon.0 as isize);
-            SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(lparam));
-            SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(lparam));
+            let small = LoadImageW(
+                Some(hinstance.into()),
+                PCWSTR(1 as *const u16),
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON),
+                GetSystemMetrics(SM_CYSMICON),
+                LR_SHARED,
+            )
+            .unwrap_or(big);
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(big.0 as isize)),
+            );
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(small.0 as isize)),
+            );
         }
     }
 }
