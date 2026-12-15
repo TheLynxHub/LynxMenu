@@ -190,7 +190,12 @@ fn attach_if_explorer(hwnd: HWND) {
     let class = window_class_name(hwnd);
     if !matches!(
         class.as_str(),
-        "CabinetWClass" | "SHELLDLL_DefView" | "Progman" | "#32770"
+        "CabinetWClass"
+            | "SHELLDLL_DefView"
+            | "Progman"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "#32770"
     ) {
         return;
     }
@@ -202,7 +207,14 @@ fn attach_if_explorer(hwnd: HWND) {
     }
     match inspect_process(pid) {
         Some(TargetProcess::Explorer) => {
-            if !matches!(class.as_str(), "CabinetWClass" | "SHELLDLL_DefView" | "Progman") {
+            if !matches!(
+                class.as_str(),
+                "CabinetWClass"
+                    | "SHELLDLL_DefView"
+                    | "Progman"
+                    | "Shell_TrayWnd"
+                    | "Shell_SecondaryTrayWnd"
+            ) {
                 return;
             }
         }

@@ -1167,6 +1167,7 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
             top_actions,
             items: tidy_entries(items),
             is_shell_menu: req.is_shell_menu,
+            tpm_align: req.tpm_align,
         },
         has_show_more.then_some(classic_items),
     )
@@ -3203,6 +3204,7 @@ mod tests {
             top_actions: Vec::new(),
             items: raw_items.clone(),
             is_shell_menu: true,
+            tpm_align: 0,
         };
         let (organized, classic) = organize_classic_shell_menu(req);
         assert_eq!(classic.as_ref().map(Vec::len), Some(raw_items.len()));
@@ -3248,6 +3250,7 @@ mod tests {
                 item(4, "Size", None, false, "check"),
             ],
             is_shell_menu: true,
+            tpm_align: 0,
         };
         let (unchanged, col_classic) = organize_classic_shell_menu(col_req);
         assert!(col_classic.is_none());

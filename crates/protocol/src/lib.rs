@@ -56,6 +56,14 @@ pub const CONTEXT_MENU_SCOPES: &[&str] = &[
 /// Explorer replays `WM_CONTEXTMENU` through our classic `TrackPopupMenuEx` fallback.
 pub const FALLBACK_CONTEXTMENU_MSG: &str = "LynxMenu.FallbackContextMenu";
 
+/// Win32 `TrackPopupMenuEx` alignment bits forwarded to the popup placer.
+pub const TPM_ALIGN_CENTER: u32 = 0x0004;
+pub const TPM_ALIGN_RIGHT: u32 = 0x0008;
+pub const TPM_ALIGN_VCENTER: u32 = 0x0010;
+pub const TPM_ALIGN_BOTTOM: u32 = 0x0020;
+pub const TPM_ALIGN_MASK: u32 =
+    TPM_ALIGN_CENTER | TPM_ALIGN_RIGHT | TPM_ALIGN_VCENTER | TPM_ALIGN_BOTTOM;
+
 /// Wire message sent from `lynxmenu_hook.dll` to `lynx-menu.exe` over `PIPE_NAME`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -102,9 +110,12 @@ pub struct MenuRequest {
     pub top_actions: Vec<TopAction>,
     /// Extracted menu items from Explorer's `HMENU`.
     pub items: Vec<MenuEntry>,
-    /// True for Win32 shell context menus (File Open/Save As, virtual folders), false for sysmenus.
+    /// True for Win32 shell context menus (File Open/Save As, virtual folders), false for sysmenus and tray/Win+X menus.
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_shell_menu: bool,
+    /// Masked Win32 `TPM_*` alignment bits (`TPM_ALIGN_MASK`) for taskbar/tray/Win+X menus.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub tpm_align: u32,
 }
 
 /// Visual icon attached to a menu entry.
@@ -119,6 +130,10 @@ pub enum MenuIcon {
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 /// One entry in a context menu.
@@ -280,6 +295,7 @@ mod tests {
                 icon: Some(MenuIcon::Named("sliders-horizontal".into())),
             }],
             is_shell_menu: true,
+            tpm_align: TPM_ALIGN_RIGHT | TPM_ALIGN_BOTTOM,
         };
         let json = serde_json::to_vec(&req).unwrap();
         let back: MenuRequest = serde_json::from_slice(&json).unwrap();

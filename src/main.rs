@@ -5,6 +5,7 @@ mod pipe_server;
 mod popup_menu;
 mod registry;
 mod shell_menu;
+mod taskbar_menu;
 
 use std::sync::{Arc, mpsc};
 
@@ -101,6 +102,7 @@ struct LynxMenuApp {
     _appearance_sub: Subscription,
     _pipe_task: Task<()>,
     _more_task: Task<()>,
+    _taskbar_task: Task<()>,
 }
 
 impl LynxMenuApp {
@@ -133,6 +135,7 @@ impl LynxMenuApp {
         let enabled = registry::is_enabled();
         let adapt_accent = registry::adapt_accent_color();
         explorer_attach::start_watcher();
+        let taskbar_rx = taskbar_menu::start(installed && enabled);
 
         let (backend, more_rx) = shell_menu::ShellBackend::start();
         let shell_backend = Arc::new(backend);
@@ -203,6 +206,12 @@ impl LynxMenuApp {
             }
         });
 
+        let taskbar_task = cx.spawn(async move |this, cx| {
+            while let Ok(event) = taskbar_rx.recv().await {
+                let _ = this.update(cx, |app, cx| app.handle_taskbar_event(event, cx));
+            }
+        });
+
         Self {
             installed,
             enabled,
@@ -214,6 +223,7 @@ impl LynxMenuApp {
             _appearance_sub: appearance_sub,
             _pipe_task: pipe_task,
             _more_task: more_task,
+            _taskbar_task: taskbar_task,
         }
     }
 
@@ -268,6 +278,7 @@ impl LynxMenuApp {
                         top_actions: menu.top_actions,
                         items: menu.items,
                         is_shell_menu: false,
+                        tpm_align: 0,
                     },
                     None,
                     ui_reply_tx,
@@ -328,6 +339,38 @@ impl LynxMenuApp {
         .detach();
     }
 
+    fn handle_taskbar_event(&mut self, event: taskbar_menu::TaskbarEvent, cx: &mut Context<Self>) {
+        let Some(handle) = self.popup_window.clone() else {
+            return;
+        };
+        let (request, is_winx) = match event {
+            taskbar_menu::TaskbarEvent::Dismiss => {
+                popup_menu::dismiss_popup(&handle, cx);
+                return;
+            }
+            taskbar_menu::TaskbarEvent::WinX { x, y, tpm_align } => {
+                (taskbar_menu::build_winx_request(x, y, tpm_align), true)
+            }
+            taskbar_menu::TaskbarEvent::TaskbarMenu { x, y, tpm_align } => {
+                (taskbar_menu::build_taskbar_request(x, y, tpm_align), false)
+            }
+        };
+
+        let (ui_reply_tx, ui_reply_rx) = mpsc::sync_channel::<u32>(1);
+        popup_menu::show_menu_popup(&handle, 0, request, None, ui_reply_tx, cx);
+
+        cx.background_executor()
+            .spawn(async move {
+                let selected = ui_reply_rx.recv().unwrap_or(0);
+                if is_winx {
+                    taskbar_menu::execute_winx_command(selected);
+                } else {
+                    taskbar_menu::execute_taskbar_command(selected);
+                }
+            })
+            .detach();
+    }
+
     fn set_theme_preference(
         &mut self,
         pref: registry::ThemePreference,
@@ -347,6 +390,7 @@ impl LynxMenuApp {
     fn toggle_enabled(&mut self, next: bool, cx: &mut Context<Self>) {
         if registry::set_enabled(next).is_ok() {
             self.enabled = next;
+            taskbar_menu::set_active(self.installed && next);
             if next {
                 explorer_attach::poke();
             }
@@ -369,6 +413,7 @@ impl LynxMenuApp {
                 self.installed = true;
                 self.enabled = true;
                 self.hook_error = None;
+                taskbar_menu::set_active(true);
                 explorer_attach::poke();
             }
             Err(err) => {
@@ -384,6 +429,7 @@ impl LynxMenuApp {
                 self.installed = false;
                 self.enabled = false;
                 self.hook_error = None;
+                taskbar_menu::set_active(false);
             }
             Err(err) => {
                 self.hook_error = Some(err);

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use lynxmenu_protocol::{
     FALLBACK_CONTEXTMENU_MSG, MenuEntry, MenuRequest, MenuResponse, PIPE_NAME, PipeMessage,
-    clean_menu_label, tidy_entries,
+    TPM_ALIGN_MASK, clean_menu_label, tidy_entries,
 };
 use windows::Win32::Foundation::{
     CloseHandle, E_FAIL, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT,
@@ -335,7 +335,7 @@ unsafe extern "system" fn sysmenu_subclass_proc(
                 return false;
             }
             let class = window_class_name(hwnd);
-            let Some(resp) = query_hmenu_popup(hwnd, hmenu, x, y, true, true, &class, false, 0)
+            let Some(resp) = query_hmenu_popup(hwnd, hmenu, x, y, true, false, true, &class, false, 0)
             else {
                 return false;
             };
@@ -459,6 +459,47 @@ fn is_explorer_context_owner(class_name: &str) -> bool {
     )
 }
 
+/// Returns true for System Tray, Notification Area, Taskbar, and `Win+X` menu owners
+/// running inside `explorer.exe` via `TrackPopupMenu` / `TrackPopupMenuEx`.
+fn is_tray_or_winx_class(class_name: &str) -> bool {
+    matches!(
+        class_name,
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "TrayNotifyWnd"
+            | "NotifyIconOverflowWindow"
+            | "SystemTray_Main"
+            | "LauncherTipWnd"
+            | "TrayClockWClass"
+            | "TrayShowDesktopButtonWClass"
+            | "MSTaskSwWClass"
+            | "MSTaskListWClass"
+            | "NotificationsMenuOwner"
+            | "MultitaskingViewFrame"
+            | "PNIHiddenWnd"
+            | "Start"
+            | "TopLevelWindowForOverflowXamlIsland"
+    )
+}
+
+fn is_tray_or_winx_owner(hwnd: HWND, class_name: &str) -> bool {
+    if is_tray_or_winx_class(class_name) {
+        return true;
+    }
+    if hwnd.is_invalid() {
+        return false;
+    }
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    !root.is_invalid()
+        && matches!(
+            window_class_name(root).as_str(),
+            "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "NotifyIconOverflowWindow"
+                | "TopLevelWindowForOverflowXamlIsland"
+        )
+}
+
 /// Process-wide timestamp (ms) set when Explorer queries our ContextMenuHandler, so our
 /// `TrackPopupMenuEx` hook intercepts that menu even if `QueryContextMenu` ran on another thread.
 static ARMED_AT_MS: AtomicU64 = AtomicU64::new(0);
@@ -520,12 +561,13 @@ fn should_intercept_owner(
     in_defview: bool,
     in_file_dialog_sysmenu: bool,
     owner_class: &str,
+    in_tray_or_winx: bool,
 ) -> bool {
     if !in_explorer {
         // Outside explorer.exe, intercept File Open/Save As SHELLDLL_DefView menus and their #32770 title-bar sysmenu.
         return (!is_sysmenu && in_defview) || (is_sysmenu && in_file_dialog_sysmenu);
     }
-    armed || is_sysmenu || is_explorer_context_owner(owner_class)
+    armed || is_sysmenu || is_explorer_context_owner(owner_class) || in_tray_or_winx
 }
 
 /// Sends a non-blocking `PreShow` hint at `t = 0 ms` (before Explorer runs slow COM shell
@@ -582,6 +624,7 @@ fn query_hmenu_popup(
     x: i32,
     y: i32,
     is_sysmenu: bool,
+    is_shell_menu: bool,
     notify: bool,
     owner_class: &str,
     armed: bool,
@@ -645,7 +688,8 @@ fn query_hmenu_popup(
             y,
             top_actions: Vec::new(),
             items,
-            is_shell_menu: !is_sysmenu,
+            is_shell_menu,
+            tpm_align: flags & TPM_ALIGN_MASK,
         },
     };
     let resp = request_gpui_menu(&msg);
@@ -685,6 +729,7 @@ pub unsafe extern "system" fn hooked_track_popup_menu_ex(
     let owner_class = window_class_name(hwnd);
     let in_defview = !in_explorer && find_defview_ancestor(hwnd).is_some();
     let in_file_dialog_sysmenu = is_sysmenu && !in_explorer && is_file_dialog_window(hwnd);
+    let in_tray_or_winx = in_explorer && is_tray_or_winx_owner(hwnd, &owner_class);
     if !should_intercept_owner(
         in_explorer,
         is_sysmenu,
@@ -692,17 +737,32 @@ pub unsafe extern "system" fn hooked_track_popup_menu_ex(
         in_defview,
         in_file_dialog_sysmenu,
         &owner_class,
+        in_tray_or_winx,
     ) {
         trace(&format!(
             "TrackPopupMenuEx skipped explorer={in_explorer} class={owner_class} armed={armed} sysmenu={is_sysmenu} in_defview={in_defview} flags=0x{flags:X}"
         ));
         return call_original();
     }
-    ensure_defview_subclassed(Some(hwnd));
+    if !in_tray_or_winx {
+        ensure_defview_subclassed(Some(hwnd));
+    }
 
     let notify = (flags & TPM_NONOTIFY.0) == 0;
+    let is_shell_menu = !is_sysmenu && !in_tray_or_winx;
     let result = std::panic::catch_unwind(|| {
-        query_hmenu_popup(hwnd, hmenu, x, y, is_sysmenu, notify, &owner_class, armed, flags)
+        query_hmenu_popup(
+            hwnd,
+            hmenu,
+            x,
+            y,
+            is_sysmenu,
+            is_shell_menu,
+            notify,
+            &owner_class,
+            armed,
+            flags,
+        )
     })
     .ok()
     .flatten();
@@ -960,26 +1020,160 @@ impl Drop for HandleGuard {
 mod tests {
     use super::*;
     use windows::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, DestroyMenu, MF_POPUP, MF_STRING,
+        AppendMenuW, CreatePopupMenu, DestroyMenu, MF_POPUP, MF_STRING, MFT_OWNERDRAW,
+        SetMenuItemInfoW,
     };
     use windows::core::w;
 
     #[test]
     fn non_explorer_only_intercepts_defview_and_file_dialog_sysmenu() {
-        assert!(should_intercept_owner(false, false, false, true, false, "SHELLDLL_DefView"));
-        assert!(should_intercept_owner(false, false, true, true, false, "DirectUIHWND"));
-        assert!(should_intercept_owner(false, true, false, false, true, "#32770"));
+        assert!(should_intercept_owner(
+            false,
+            false,
+            false,
+            true,
+            false,
+            "SHELLDLL_DefView",
+            false
+        ));
+        assert!(should_intercept_owner(
+            false,
+            false,
+            true,
+            true,
+            false,
+            "DirectUIHWND",
+            false
+        ));
+        assert!(should_intercept_owner(
+            false,
+            true,
+            false,
+            false,
+            true,
+            "#32770",
+            false
+        ));
         // Reject app's own SysListView32, Edit, non-file-dialog system menus, and #32770 body menus even when armed.
-        assert!(!should_intercept_owner(false, true, true, true, false, "Notepad"));
-        assert!(!should_intercept_owner(false, false, true, false, false, "SysListView32"));
-        assert!(!should_intercept_owner(false, false, true, false, false, "#32770"));
-        assert!(!should_intercept_owner(false, false, false, false, false, "Edit"));
+        assert!(!should_intercept_owner(
+            false,
+            true,
+            true,
+            true,
+            false,
+            "Notepad",
+            false
+        ));
+        assert!(!should_intercept_owner(
+            false,
+            false,
+            true,
+            false,
+            false,
+            "SysListView32",
+            false
+        ));
+        assert!(!should_intercept_owner(
+            false,
+            false,
+            true,
+            false,
+            false,
+            "#32770",
+            false
+        ));
+        assert!(!should_intercept_owner(
+            false,
+            false,
+            false,
+            false,
+            false,
+            "Edit",
+            false
+        ));
 
-        // Explorer keeps existing behavior including system menus and view classes.
-        assert!(should_intercept_owner(true, true, false, false, false, "CabinetWClass"));
-        assert!(should_intercept_owner(true, false, true, false, false, "#32770"));
-        assert!(should_intercept_owner(true, false, false, false, false, "SysListView32"));
-        assert!(!should_intercept_owner(true, false, false, false, false, "Edit"));
+        // Explorer keeps existing behavior including system menus, view classes, and tray/Win+X owners.
+        assert!(should_intercept_owner(
+            true,
+            true,
+            false,
+            false,
+            false,
+            "CabinetWClass",
+            false
+        ));
+        assert!(should_intercept_owner(
+            true,
+            false,
+            true,
+            false,
+            false,
+            "#32770",
+            false
+        ));
+        assert!(should_intercept_owner(
+            true,
+            false,
+            false,
+            false,
+            false,
+            "SysListView32",
+            false
+        ));
+        assert!(!should_intercept_owner(
+            true,
+            false,
+            false,
+            false,
+            false,
+            "Edit",
+            false
+        ));
+
+        for cls in [
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "TrayNotifyWnd",
+            "NotifyIconOverflowWindow",
+            "SystemTray_Main",
+            "LauncherTipWnd",
+        ] {
+            assert!(is_tray_or_winx_class(cls), "expected tray/Win+X match for {cls}");
+            assert!(should_intercept_owner(
+                true,
+                false,
+                false,
+                false,
+                false,
+                cls,
+                true
+            ));
+        }
+    }
+
+    #[test]
+    fn read_hmenu_reads_owner_drawn_items_preserving_strings() {
+        unsafe {
+            let root = CreatePopupMenu().expect("create root menu");
+            AppendMenuW(root, MF_STRING, 301, w!("Task Manager")).expect("append item");
+            let info = MENUITEMINFOW {
+                cbSize: size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_FTYPE,
+                fType: MFT_OWNERDRAW,
+                ..Default::default()
+            };
+            SetMenuItemInfoW(root, 0, true, &raw const info).expect("mark ownerdraw");
+
+            let mut budget = MAX_MENU_ITEMS;
+            let entries = read_hmenu(root, 0, &mut budget, None);
+            let _ = DestroyMenu(root);
+
+            assert_eq!(entries.len(), 1);
+            assert!(matches!(
+                &entries[0],
+                MenuEntry::Item { id: 301, label, .. } if label == "Task Manager"
+            ));
+        }
     }
 
     #[test]

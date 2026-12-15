@@ -16,7 +16,10 @@ use gpui_kit::{
     point, px, size, transparent_black,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use lynxmenu_protocol::{MenuEntry, MenuIcon, MenuRequest, TopAction};
+use lynxmenu_protocol::{
+    MenuEntry, MenuIcon, MenuRequest, TPM_ALIGN_BOTTOM, TPM_ALIGN_CENTER, TPM_ALIGN_RIGHT,
+    TPM_ALIGN_VCENTER, TopAction,
+};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_TRANSIENTWINDOW,
@@ -29,6 +32,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetForegroundWindow, GetWindowRect, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE,
     SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, WM_NCACTIVATE,
@@ -127,6 +131,13 @@ pub fn warm_up_popup(
 pub fn pre_show_popup(handle: &PopupWindow, seq: u64, x: i32, y: i32, cx: &mut App) {
     handle.update(cx, |coord, cx| {
         coord.begin_pre_show(seq, x, y, cx);
+    });
+}
+
+/// Dismisses any currently visible popup menu (returning `0` to any pending reply).
+pub fn dismiss_popup(handle: &PopupWindow, cx: &mut App) {
+    handle.update(cx, |coord, cx| {
+        coord.finish(0, cx);
     });
 }
 
@@ -515,26 +526,60 @@ struct FlipLock {
     flip_y: bool,
 }
 
+fn place_axis(
+    anchor: i32,
+    size: i32,
+    min: i32,
+    max: i32,
+    align_end: bool,
+    align_center: bool,
+    locked_flip: Option<bool>,
+) -> (i32, bool) {
+    let clamped_max = (max - size).max(min);
+    if let Some(flip) = locked_flip {
+        let pos = if flip { anchor - size } else { anchor }.clamp(min, clamped_max);
+        return (pos, flip);
+    }
+    if align_end {
+        let flip = anchor - size >= min || anchor + size > max;
+        let pos = if flip { anchor - size } else { anchor }.clamp(min, clamped_max);
+        return (pos, flip);
+    }
+    if align_center {
+        return ((anchor - size / 2).clamp(min, clamped_max), false);
+    }
+    let flip = anchor + size > max;
+    let pos = if flip { anchor - size } else { anchor }.clamp(min, clamped_max);
+    (pos, flip)
+}
+
 fn place_rect(
     anchor_x: i32,
     anchor_y: i32,
     width: i32,
     height: i32,
     work: RECT,
+    tpm_align: u32,
     lock: Option<FlipLock>,
 ) -> (i32, i32, FlipLock) {
-    let flip_x = lock
-        .map(|l| l.flip_x)
-        .unwrap_or_else(|| anchor_x + width > work.right);
-    let flip_y = lock
-        .map(|l| l.flip_y)
-        .unwrap_or_else(|| anchor_y + height > work.bottom);
-
-    let max_x = (work.right - width).max(work.left);
-    let max_y = (work.bottom - height).max(work.top);
-
-    let x = if flip_x { anchor_x - width } else { anchor_x }.clamp(work.left, max_x);
-    let y = if flip_y { anchor_y - height } else { anchor_y }.clamp(work.top, max_y);
+    let (x, flip_x) = place_axis(
+        anchor_x,
+        width,
+        work.left,
+        work.right,
+        (tpm_align & TPM_ALIGN_RIGHT) != 0,
+        (tpm_align & TPM_ALIGN_CENTER) != 0,
+        lock.map(|l| l.flip_x),
+    );
+    let (y, flip_y) = place_axis(
+        anchor_y,
+        height,
+        work.top,
+        work.bottom,
+        (tpm_align & TPM_ALIGN_BOTTOM) != 0,
+        (tpm_align & TPM_ALIGN_VCENTER) != 0,
+        lock.map(|l| l.flip_y),
+    );
 
     (x, y, FlipLock { flip_x, flip_y })
 }
@@ -965,13 +1010,14 @@ impl PopupCoordinator {
         let (work, scale) = monitor_work_and_scale(anchor_x, anchor_y);
         let width_px = (BASE_MENU_WIDTH * scale).ceil() as i32;
         let height_px = (logical_height * scale).ceil() as i32;
-        let (x, y, flip) = place_rect(anchor_x, anchor_y, width_px, height_px, work, None);
+        let (x, y, flip) = place_rect(anchor_x, anchor_y, width_px, height_px, work, 0, None);
 
         self.mode = SessionMode::Loading {
             seq,
             anchor: (anchor_x, anchor_y),
             flip,
         };
+        crate::taskbar_menu::set_popup_open(true);
         cx.notify();
 
         // Reveal instantly without activating so Explorer finishes QueryContextMenu uninterrupted.
@@ -1015,8 +1061,9 @@ impl PopupCoordinator {
                 seq: prev_seq,
                 anchor: (px_x, px_y),
                 flip,
-            } if (seq != 0 && prev_seq == seq)
-                || ((req.x - px_x).abs() <= 16 && (req.y - px_y).abs() <= 16) =>
+            } if req.tpm_align == 0
+                && ((seq != 0 && prev_seq == seq)
+                    || ((req.x - px_x).abs() <= 16 && (req.y - px_y).abs() <= 16)) =>
             {
                 (px_x, px_y, Some(flip))
             }
@@ -1031,12 +1078,13 @@ impl PopupCoordinator {
 
         let width_px = (logical_width * scale).ceil() as i32;
         let height_px = (logical_height * scale).ceil() as i32;
-        let (x, y, flip) = place_rect(anchor_x, anchor_y, width_px, height_px, work, lock);
+        let (x, y, flip) = place_rect(anchor_x, anchor_y, width_px, height_px, work, req.tpm_align, lock);
         let version = self.next_panel_version();
         let top_images = build_top_images(&mut self.icon_cache, &req.top_actions, cx);
         let images = build_level_images(&mut self.icon_cache, &req.items, cx);
 
         self.reply = Some(reply);
+        crate::taskbar_menu::set_popup_open(true);
         self.mode = SessionMode::Ready {
             seq,
             anchor: (anchor_x, anchor_y),
@@ -1120,7 +1168,8 @@ impl PopupCoordinator {
                 max_menu_height(root.work, root.scale),
             ) * root.scale)
                 .ceil() as i32;
-            let (rx, ry, _) = place_rect(anchor.0, anchor.1, new_w, new_h, root.work, Some(*flip));
+            let (rx, ry, _) =
+                place_rect(anchor.0, anchor.1, new_w, new_h, root.work, 0, Some(*flip));
             let new_rect = (rx, ry, new_w, new_h);
             if new_rect != root.rect {
                 root.rect = new_rect;
@@ -1256,7 +1305,7 @@ impl PopupCoordinator {
             let w_px = (estimate_width(&[], &classic, true) * scale).ceil() as i32;
             let h_px = (estimate_height(&[], &classic, max_menu_height(work, scale)) * scale)
                 .ceil() as i32;
-            let (x, y, _) = place_rect(anchor.0, anchor.1, w_px, h_px, work, Some(*flip));
+            let (x, y, _) = place_rect(anchor.0, anchor.1, w_px, h_px, work, 0, Some(*flip));
             let images = build_level_images(icon_cache, &classic, cx);
 
             levels.clear();
@@ -1586,6 +1635,7 @@ impl PopupCoordinator {
         self._hover_task = None;
         self._blur_task = None;
         self.mode = SessionMode::Hidden;
+        crate::taskbar_menu::set_popup_open(false);
         cx.notify();
 
         let panels: Vec<(isize, Arc<AtomicU64>, u64)> = self
@@ -1630,6 +1680,7 @@ impl PopupCoordinator {
         self._hover_task = None;
         self._blur_task = None;
         self.mode = SessionMode::Hidden;
+        crate::taskbar_menu::set_popup_open(false);
         cx.notify();
         self.hide_panels_from(0, cx);
     }
@@ -1699,6 +1750,14 @@ impl PopupCoordinator {
                     );
                     if activate {
                         let _ = SetForegroundWindow(hwnd);
+                        if GetForegroundWindow() != hwnd {
+                            let nop = INPUT {
+                                r#type: INPUT_MOUSE,
+                                ..Default::default()
+                            };
+                            let _ = SendInput(&[nop], size_of::<INPUT>() as i32);
+                            let _ = SetForegroundWindow(hwnd);
+                        }
                     }
                 }
             })
@@ -2376,12 +2435,45 @@ mod tests {
             right: 1920,
             bottom: 1080,
         };
-        let (x1, y1, flip) = place_rect(500, 950, 272, 260, work, None);
+        let (x1, y1, flip) = place_rect(500, 950, 272, 260, work, 0, None);
         assert!(!flip.flip_x && flip.flip_y);
         assert_eq!((x1, y1), (500, 690));
 
-        let (x2, y2, _) = place_rect(500, 950, 272, 120, work, Some(flip));
+        let (x2, y2, _) = place_rect(500, 950, 272, 120, work, 0, Some(flip));
         assert_eq!((x2, y2), (500, 830));
+    }
+
+    #[test]
+    fn place_rect_honors_win32_tpm_alignment_flags() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1032,
+        };
+        // Bottom-right aligned tray menu above taskbar.
+        let (x, y, _) = place_rect(
+            1800,
+            1032,
+            220,
+            240,
+            work,
+            TPM_ALIGN_RIGHT | TPM_ALIGN_BOTTOM,
+            None,
+        );
+        assert_eq!((x, y), (1580, 792));
+
+        // Centered + bottom-aligned Win+X menu above Start button.
+        let (cx, cy, _) = place_rect(
+            960,
+            1032,
+            220,
+            300,
+            work,
+            TPM_ALIGN_CENTER | TPM_ALIGN_BOTTOM,
+            None,
+        );
+        assert_eq!((cx, cy), (850, 732));
     }
 
     #[test]
