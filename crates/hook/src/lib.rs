@@ -196,7 +196,7 @@ pub extern "system" fn DllMain(
 /// `PreShow` if not already sent, and return `E_NOTIMPL` so Explorer adds no extra items,
 /// finishes building `HMENU`, and calls `TrackPopupMenuEx` — where our IAT hook intercepts it.
 #[unsafe(no_mangle)]
-pub extern "system" fn DllGetClassObject(
+extern "system" fn DllGetClassObject(
     rclsid: *const GUID,
     _riid: *const GUID,
     ppv: *mut *mut c_void,
@@ -228,7 +228,7 @@ pub extern "system" fn DllGetClassObject(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn DllCanUnloadNow() -> HRESULT {
+extern "system" fn DllCanUnloadNow() -> HRESULT {
     // Keep loaded inside explorer.exe while the IAT hook points into this DLL.
     if HOOK_INSTALLED.load(Ordering::Relaxed) {
         S_FALSE
