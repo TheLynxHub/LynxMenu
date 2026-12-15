@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -139,8 +139,71 @@ enum TerminalIconCache {
     Cached(Option<MenuIcon>),
 }
 
+#[derive(Default)]
+struct PrimaryVerbCache {
+    by_ext: HashMap<String, Option<(String, Option<MenuIcon>)>>,
+    common_fallback: Option<(String, Option<MenuIcon>)>,
+    last_seen_label: Option<String>,
+}
+
 static FALLBACK_MSG_ID: AtomicU32 = AtomicU32::new(0);
 static TERMINAL_ICON_CACHE: Mutex<TerminalIconCache> = Mutex::new(TerminalIconCache::Uninit);
+static PRIMARY_APP_VERB_CACHE: Mutex<Option<PrimaryVerbCache>> = Mutex::new(None);
+
+fn file_ext_key(path: &Path) -> String {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn cached_primary_app_verb(path: &Path) -> Option<(String, Option<MenuIcon>)> {
+    let key = file_ext_key(path);
+    PRIMARY_APP_VERB_CACHE.lock().ok().and_then(|guard| {
+        let cache = guard.as_ref()?;
+        match cache.by_ext.get(&key) {
+            Some(entry) => entry.clone(),
+            None => cache.common_fallback.clone(),
+        }
+    })
+}
+
+fn store_primary_app_verb(path: &Path, entry: Option<&MenuEntry>) {
+    let val = match entry {
+        Some(MenuEntry::Item { label, icon, .. }) => Some((label.clone(), icon.clone())),
+        _ => None,
+    };
+    if let Ok(mut guard) = PRIMARY_APP_VERB_CACHE.lock() {
+        let cache = guard.get_or_insert_with(PrimaryVerbCache::default);
+        if cache.by_ext.len() >= 128 {
+            cache.by_ext.clear();
+        }
+        match &val {
+            Some((lbl, icon)) => {
+                if cache.last_seen_label.as_deref() == Some(lbl.as_str()) {
+                    cache.common_fallback = Some((lbl.clone(), icon.clone()));
+                }
+                cache.last_seen_label = Some(lbl.clone());
+            }
+            None => {
+                // Clear stale global fallback immediately if an extension was uninstalled.
+                cache.common_fallback = None;
+                cache.last_seen_label = None;
+            }
+        }
+        cache.by_ext.insert(file_ext_key(path), val);
+    }
+}
+
+fn seed_common_app_verb(entry: Option<&MenuEntry>) {
+    if let Some(MenuEntry::Item { label, icon, .. }) = entry
+        && let Ok(mut guard) = PRIMARY_APP_VERB_CACHE.lock()
+    {
+        let cache = guard.get_or_insert_with(PrimaryVerbCache::default);
+        cache.common_fallback = Some((label.clone(), icon.clone()));
+        cache.last_seen_label = Some(label.clone());
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct ViewSnapshot {
@@ -939,8 +1002,15 @@ fn build_menu_with_hoisted(
                 }
             }
         }
-    } else if let Some(fav) = hoisted.and_then(|h| h.favorites.as_ref()) {
-        entries.push(fav.clone());
+    } else if single {
+        match hoisted {
+            None => entries.push(item(0, "Add to Favorites", None, false, "star")),
+            Some(h) => {
+                if let Some(fav) = &h.favorites {
+                    entries.push(fav.clone());
+                }
+            }
+        }
     }
 
     entries.push(item(
@@ -962,6 +1032,10 @@ fn build_menu_with_hoisted(
         ));
     } else if let Some(h) = hoisted {
         entries.extend(h.primary_app_verbs.iter().cloned());
+    } else if single
+        && let Some((label, icon)) = cached_primary_app_verb(&target.selected[0])
+    {
+        entries.push(item_with_icon(0, &label, None, false, icon));
     }
 
     if show_app_extensions {
@@ -1718,10 +1792,36 @@ struct TaggedEntry {
     verb: Option<String>,
 }
 
+fn warm_up_file_extensions(owner_hwnd: HWND, shell_windows: &mut Option<IShellWindows>) {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(folder) = exe.parent() else {
+        return;
+    };
+    let target = ExplorerTarget {
+        folder: folder.to_path_buf(),
+        selected: vec![exe],
+        is_desktop: false,
+        defview_hwnd: 0,
+        top_hwnd: 0,
+        source_hwnd: 0,
+        lparam: 0,
+        view: ViewSnapshot::default(),
+    };
+    if let Some((session, tagged)) = build_ext_session(0, &target, false, owner_hwnd, shell_windows) {
+        let hoisted = partition_ext_entries(&target, tagged);
+        seed_common_app_verb(hoisted.primary_app_verbs.first());
+        drop(session);
+    }
+    pump_sta_messages();
+}
+
 fn ext_sta_loop(rx: mpsc::Receiver<ExtJob>, update_tx: async_channel::Sender<ShellMenuUpdate>) {
     let _ = unsafe { OleInitialize(None) };
     let owner_hwnd = create_ext_owner_window();
     let mut shell_windows = create_shell_windows();
+    warm_up_file_extensions(owner_hwnd, &mut shell_windows);
     let mut active: Option<ExtSession> = None;
 
     while let Ok(mut job) = rx.recv() {
@@ -1818,6 +1918,9 @@ fn handle_ext_job(
 
             let classic_items = build_classic_entries(&target, can_paste, &tagged);
             let hoisted = partition_ext_entries(&target, tagged);
+            if target.selected.len() == 1 && !target.selected[0].is_dir() {
+                store_primary_app_verb(&target.selected[0], hoisted.primary_app_verbs.first());
+            }
             let hydrated = build_menu_with_hoisted(&target, can_paste, Some(&hoisted));
 
             let _ = update_tx.send_blocking(ShellMenuUpdate {
@@ -2994,6 +3097,29 @@ mod tests {
         assert!(file_menu.items.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "Open with")));
         assert!(file_menu.items.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "Send to")));
         assert!(file_menu.items.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "Compress to")));
+        assert!(file_menu.items.iter().any(|e| matches!(e, MenuEntry::Item { label, .. } if label == "Add to Favorites")));
+
+        // Cached primary "Edit with ..." verb appears in instant menu for subsequent clicks.
+        let edit_entry = item(900, "Edit with Notepad++", None, false, "file-pen");
+        store_primary_app_verb(&file.selected[0], Some(&edit_entry));
+        let cached_file_menu = build_instant_menu(&file, false);
+        assert!(cached_file_menu.items.iter().any(|e| matches!(e, MenuEntry::Item { label, .. } if label == "Edit with Notepad++")));
+
+        // Seeing the same verb on a second extension promotes it as the fallback for unseen extensions.
+        let mut second = file.clone();
+        second.selected = vec![PathBuf::from(r"C:\Temp\Cargo.toml")];
+        store_primary_app_verb(&second.selected[0], Some(&edit_entry));
+        let mut unseen = file;
+        unseen.selected = vec![PathBuf::from(r"C:\Temp\Cargo.lock")];
+        let unseen_menu = build_instant_menu(&unseen, false);
+        assert!(unseen_menu.items.iter().any(|e| matches!(e, MenuEntry::Item { label, .. } if label == "Edit with Notepad++")));
+
+        // Seeing None (e.g. software uninstalled) clears the fallback for unseen extensions.
+        store_primary_app_verb(&unseen.selected[0], None);
+        let mut another = unseen;
+        another.selected = vec![PathBuf::from(r"C:\Temp\README.md")];
+        let cleared_menu = build_instant_menu(&another, false);
+        assert!(!cleared_menu.items.iter().any(|e| matches!(e, MenuEntry::Item { label, .. } if label == "Edit with Notepad++")));
     }
 
     #[test]
