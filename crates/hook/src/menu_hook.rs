@@ -16,7 +16,7 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetFocus, VK_SHIFT};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, EnumChildWindows, GA_ROOT, GetAncestor, GetClassNameW,
@@ -59,7 +59,7 @@ pub unsafe extern "system" fn hooked_iunknown_query_service(
 ) -> HRESULT {
     if !guid_service.is_null() && unsafe { *guid_service } == SID_CONTEXT_MENU_PRESENTER {
         let intercept = std::panic::catch_unwind(|| {
-            if !should_intercept() {
+            if !should_intercept() || !context_target_active() {
                 return false;
             }
             ensure_defview_subclassed(None);
@@ -95,7 +95,7 @@ pub unsafe extern "system" fn hooked_co_create_instance(
         let clsid = unsafe { *rclsid };
         if clsid == CLSID_WIN11_MENU_1 || clsid == CLSID_WIN11_MENU_2 {
             let intercept = std::panic::catch_unwind(|| {
-                if !should_intercept() {
+                if !should_intercept() || !context_target_active() {
                     return false;
                 }
                 maybe_send_pre_show(true);
@@ -169,9 +169,12 @@ fn find_defview_ancestor(mut hwnd: HWND) -> Option<HWND> {
 
 /// Idempotently attaches our `WM_CONTEXTMENU` subclass to the `SHELLDLL_DefView` on the current
 /// Explorer UI thread so subsequent right-clicks bypass Explorer's 150-500 ms `QueryContextMenu`.
-/// Also subclasses the owning `CabinetWClass` window for title-bar system menus (`0x0313` / `Alt+Space`).
+/// Also subclasses the owning `CabinetWClass` (or `#32770` File Open/Save dialog) for title-bar system menus.
 pub fn ensure_defview_subclassed(hint: Option<HWND>) {
-    ensure_cabinet_subclassed(hint);
+    ensure_sysmenu_subclassed(hint);
+    if !crate::is_explorer() {
+        return;
+    }
 
     let defview = hint.and_then(find_defview_ancestor).or_else(|| {
         let mut pt = POINT::default();
@@ -194,7 +197,23 @@ pub fn ensure_defview_subclassed(hint: Option<HWND>) {
     trace(&format!("ensure_defview_subclassed hwnd=0x{:X} ok={ok}", defview.0 as usize));
 }
 
-fn ensure_cabinet_subclassed(hint: Option<HWND>) {
+fn is_file_dialog_window(hwnd: HWND) -> bool {
+    if hwnd.is_invalid() || window_class_name(hwnd) != "#32770" {
+        return false;
+    }
+    unsafe extern "system" fn child_cb(child: HWND, lparam: LPARAM) -> CoreBOOL {
+        if window_class_name(child) == "SHELLDLL_DefView" {
+            unsafe { *(lparam.0 as *mut bool) = true };
+            return CoreBOOL(0);
+        }
+        CoreBOOL(1)
+    }
+    let mut found = false;
+    let _ = unsafe { EnumChildWindows(Some(hwnd), Some(child_cb), LPARAM((&raw mut found) as isize)) };
+    found
+}
+
+pub fn ensure_sysmenu_subclassed(hint: Option<HWND>) {
     let candidate = hint
         .filter(|h| !h.is_invalid())
         .or_else(|| {
@@ -206,16 +225,21 @@ fn ensure_cabinet_subclassed(hint: Option<HWND>) {
     };
     let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
     let target = if root.is_invalid() { hwnd } else { root };
-    if window_class_name(target) != "CabinetWClass" {
+    let valid_target = if crate::is_explorer() {
+        window_class_name(target) == "CabinetWClass"
+    } else {
+        is_file_dialog_window(target)
+    };
+    if !valid_target {
         return;
     }
     let tid = unsafe { GetWindowThreadProcessId(target, None) };
     if tid == 0 || tid != unsafe { GetCurrentThreadId() } {
         return;
     }
-    let ok = unsafe { SetWindowSubclass(target, Some(cabinet_subclass_proc), CABINET_SUBCLASS_ID, 0) }
+    let ok = unsafe { SetWindowSubclass(target, Some(sysmenu_subclass_proc), CABINET_SUBCLASS_ID, 0) }
         .as_bool();
-    trace(&format!("ensure_cabinet_subclassed hwnd=0x{:X} ok={ok}", target.0 as usize));
+    trace(&format!("ensure_sysmenu_subclassed hwnd=0x{:X} ok={ok}", target.0 as usize));
 }
 
 /// Attaches subclasses to `hwnd` (`CabinetWClass` + any `SHELLDLL_DefView` children on this thread).
@@ -223,7 +247,7 @@ pub fn subclass_explorer_window(hwnd: HWND) {
     if hwnd.is_invalid() {
         return;
     }
-    ensure_cabinet_subclassed(Some(hwnd));
+    ensure_sysmenu_subclassed(Some(hwnd));
     ensure_defview_subclassed(Some(hwnd));
 
     unsafe extern "system" fn child_cb(child: HWND, _lparam: LPARAM) -> CoreBOOL {
@@ -258,7 +282,7 @@ fn cursor_or_window_anchor(hwnd: HWND) -> (i32, i32) {
     (0, 0)
 }
 
-unsafe extern "system" fn cabinet_subclass_proc(
+unsafe extern "system" fn sysmenu_subclass_proc(
     hwnd: HWND,
     umsg: u32,
     wparam: WPARAM,
@@ -267,7 +291,7 @@ unsafe extern "system" fn cabinet_subclass_proc(
     _dw_ref_data: usize,
 ) -> LRESULT {
     if umsg == WM_NCDESTROY {
-        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(cabinet_subclass_proc), uid_subclass) };
+        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(sysmenu_subclass_proc), uid_subclass) };
         return unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) };
     }
 
@@ -310,7 +334,8 @@ unsafe extern "system" fn cabinet_subclass_proc(
             if hmenu.is_invalid() {
                 return false;
             }
-            let Some(resp) = query_hmenu_popup(hwnd, hmenu, x, y, true, true, "CabinetWClass", false, 0)
+            let class = window_class_name(hwnd);
+            let Some(resp) = query_hmenu_popup(hwnd, hmenu, x, y, true, true, &class, false, 0)
             else {
                 return false;
             };
@@ -466,11 +491,41 @@ fn cursor_over_explorer_view(pt: POINT) -> bool {
     if under.is_invalid() {
         return false;
     }
+    if !crate::is_explorer() {
+        return find_defview_ancestor(under).is_some();
+    }
     if is_explorer_context_owner(&window_class_name(under)) {
         return true;
     }
     let root = unsafe { GetAncestor(under, GA_ROOT) };
     !root.is_invalid() && is_explorer_context_owner(&window_class_name(root))
+}
+
+fn context_target_active() -> bool {
+    if crate::is_explorer() {
+        return true;
+    }
+    let mut pt = POINT::default();
+    if unsafe { GetCursorPos(&raw mut pt) }.is_ok() && cursor_over_explorer_view(pt) {
+        return true;
+    }
+    let focus = unsafe { GetFocus() };
+    !focus.is_invalid() && find_defview_ancestor(focus).is_some()
+}
+
+fn should_intercept_owner(
+    in_explorer: bool,
+    is_sysmenu: bool,
+    armed: bool,
+    in_defview: bool,
+    in_file_dialog_sysmenu: bool,
+    owner_class: &str,
+) -> bool {
+    if !in_explorer {
+        // Outside explorer.exe, intercept File Open/Save As SHELLDLL_DefView menus and their #32770 title-bar sysmenu.
+        return (!is_sysmenu && in_defview) || (is_sysmenu && in_file_dialog_sysmenu);
+    }
+    armed || is_sysmenu || is_explorer_context_owner(owner_class)
 }
 
 /// Sends a non-blocking `PreShow` hint at `t = 0 ms` (before Explorer runs slow COM shell
@@ -532,29 +587,49 @@ fn query_hmenu_popup(
     armed: bool,
     flags: u32,
 ) -> Option<MenuResponse> {
-    if is_sysmenu && notify {
-        // Sync Restore/Move/Size/Minimize/Maximize disabled states before reading HMENU.
-        let _ = unsafe {
-            SendMessageW(
-                hwnd,
-                WM_INITMENU,
-                Some(WPARAM(hmenu.0 as usize)),
-                Some(LPARAM(0)),
-            )
-        };
-        let _ = unsafe {
-            SendMessageW(
-                hwnd,
-                WM_INITMENUPOPUP,
-                Some(WPARAM(hmenu.0 as usize)),
-                Some(LPARAM(1 << 16)),
-            )
-        };
+    if notify {
+        if is_sysmenu {
+            // Sync Restore/Move/Size/Minimize/Maximize disabled states before reading HMENU.
+            let _ = unsafe {
+                SendMessageW(
+                    hwnd,
+                    WM_INITMENU,
+                    Some(WPARAM(hmenu.0 as usize)),
+                    Some(LPARAM(0)),
+                )
+            };
+            let _ = unsafe {
+                SendMessageW(
+                    hwnd,
+                    WM_INITMENUPOPUP,
+                    Some(WPARAM(hmenu.0 as usize)),
+                    Some(LPARAM(1 << 16)),
+                )
+            };
+        } else {
+            let _ = unsafe {
+                SendMessageW(
+                    hwnd,
+                    WM_INITMENU,
+                    Some(WPARAM(hmenu.0 as usize)),
+                    Some(LPARAM(0)),
+                )
+            };
+            let _ = unsafe {
+                SendMessageW(
+                    hwnd,
+                    WM_INITMENUPOPUP,
+                    Some(WPARAM(hmenu.0 as usize)),
+                    Some(LPARAM(0)),
+                )
+            };
+        }
     }
 
     let seq = take_or_next_seq();
     let mut budget = MAX_MENU_ITEMS;
-    let items = tidy_entries(unsafe { read_hmenu(hmenu, 0, &mut budget) });
+    let init_hwnd = (!is_sysmenu && notify).then_some(hwnd);
+    let items = tidy_entries(unsafe { read_hmenu(hmenu, 0, &mut budget, init_hwnd) });
     trace(&format!(
         "HMENU popup intercepted seq={seq} class={owner_class} armed={armed} sysmenu={is_sysmenu} at ({x},{y}) flags=0x{flags:X} items={}",
         items.len()
@@ -570,6 +645,7 @@ fn query_hmenu_popup(
             y,
             top_actions: Vec::new(),
             items,
+            is_shell_menu: !is_sysmenu,
         },
     };
     let resp = request_gpui_menu(&msg);
@@ -605,10 +681,20 @@ pub unsafe extern "system" fn hooked_track_popup_menu_ex(
     let is_sysmenu = has_tpm_sysmenu
         || (!hmenu.is_invalid() && unsafe { GetSystemMenu(hwnd, false) } == hmenu);
 
+    let in_explorer = crate::is_explorer();
     let owner_class = window_class_name(hwnd);
-    if !armed && !is_sysmenu && !is_explorer_context_owner(&owner_class) {
+    let in_defview = !in_explorer && find_defview_ancestor(hwnd).is_some();
+    let in_file_dialog_sysmenu = is_sysmenu && !in_explorer && is_file_dialog_window(hwnd);
+    if !should_intercept_owner(
+        in_explorer,
+        is_sysmenu,
+        armed,
+        in_defview,
+        in_file_dialog_sysmenu,
+        &owner_class,
+    ) {
         trace(&format!(
-            "TrackPopupMenuEx skipped class={owner_class} armed=false flags=0x{flags:X}"
+            "TrackPopupMenuEx skipped explorer={in_explorer} class={owner_class} armed={armed} sysmenu={is_sysmenu} in_defview={in_defview} flags=0x{flags:X}"
         ));
         return call_original();
     }
@@ -647,7 +733,12 @@ pub unsafe extern "system" fn hooked_track_popup_menu_ex(
     }
 }
 
-unsafe fn read_hmenu(hmenu: HMENU, depth: usize, budget: &mut usize) -> Vec<MenuEntry> {
+unsafe fn read_hmenu(
+    hmenu: HMENU,
+    depth: usize,
+    budget: &mut usize,
+    init_hwnd: Option<HWND>,
+) -> Vec<MenuEntry> {
     if hmenu.is_invalid() || depth > MAX_MENU_DEPTH || *budget == 0 {
         return Vec::new();
     }
@@ -717,7 +808,24 @@ unsafe fn read_hmenu(hmenu: HMENU, depth: usize, budget: &mut usize) -> Vec<Menu
         *budget -= 1;
 
         if !info.hSubMenu.is_invalid() {
-            let children = unsafe { read_hmenu(info.hSubMenu, depth + 1, budget) };
+            if depth < MAX_MENU_DEPTH
+                && let Some(owner) = init_hwnd
+            {
+                let before = unsafe { GetMenuItemCount(Some(info.hSubMenu)) };
+                let _ = unsafe {
+                    SendMessageW(
+                        owner,
+                        WM_INITMENUPOPUP,
+                        Some(WPARAM(info.hSubMenu.0 as usize)),
+                        Some(LPARAM(pos as isize)),
+                    )
+                };
+                let after = unsafe { GetMenuItemCount(Some(info.hSubMenu)) };
+                if before > 0 && after <= 0 {
+                    continue;
+                }
+            }
+            let children = unsafe { read_hmenu(info.hSubMenu, depth + 1, budget, init_hwnd) };
             out.push(MenuEntry::Submenu {
                 label,
                 disabled,
@@ -845,5 +953,58 @@ struct HandleGuard(HANDLE);
 impl Drop for HandleGuard {
     fn drop(&mut self) {
         let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, DestroyMenu, MF_POPUP, MF_STRING,
+    };
+    use windows::core::w;
+
+    #[test]
+    fn non_explorer_only_intercepts_defview_and_file_dialog_sysmenu() {
+        assert!(should_intercept_owner(false, false, false, true, false, "SHELLDLL_DefView"));
+        assert!(should_intercept_owner(false, false, true, true, false, "DirectUIHWND"));
+        assert!(should_intercept_owner(false, true, false, false, true, "#32770"));
+        // Reject app's own SysListView32, Edit, non-file-dialog system menus, and #32770 body menus even when armed.
+        assert!(!should_intercept_owner(false, true, true, true, false, "Notepad"));
+        assert!(!should_intercept_owner(false, false, true, false, false, "SysListView32"));
+        assert!(!should_intercept_owner(false, false, true, false, false, "#32770"));
+        assert!(!should_intercept_owner(false, false, false, false, false, "Edit"));
+
+        // Explorer keeps existing behavior including system menus and view classes.
+        assert!(should_intercept_owner(true, true, false, false, false, "CabinetWClass"));
+        assert!(should_intercept_owner(true, false, true, false, false, "#32770"));
+        assert!(should_intercept_owner(true, false, false, false, false, "SysListView32"));
+        assert!(!should_intercept_owner(true, false, false, false, false, "Edit"));
+    }
+
+    #[test]
+    fn read_hmenu_reads_items_and_submenus() {
+        unsafe {
+            let root = CreatePopupMenu().expect("create root menu");
+            let sub = CreatePopupMenu().expect("create submenu");
+            AppendMenuW(sub, MF_STRING, 201, w!("Large icons")).expect("append sub item");
+            AppendMenuW(root, MF_STRING, 101, w!("&Select")).expect("append root item");
+            AppendMenuW(root, MF_POPUP, sub.0 as usize, w!("&View")).expect("append submenu");
+
+            let mut budget = MAX_MENU_ITEMS;
+            let entries = read_hmenu(root, 0, &mut budget, None);
+            let _ = DestroyMenu(root);
+
+            assert_eq!(entries.len(), 2);
+            assert!(matches!(
+                &entries[0],
+                MenuEntry::Item { id: 101, label, .. } if label == "Select"
+            ));
+            assert!(matches!(
+                &entries[1],
+                MenuEntry::Submenu { label, children, .. }
+                    if label == "View" && children.len() == 1
+            ));
+        }
     }
 }

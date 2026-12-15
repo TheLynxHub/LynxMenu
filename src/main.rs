@@ -267,7 +267,9 @@ impl LynxMenuApp {
                         y,
                         top_actions: menu.top_actions,
                         items: menu.items,
+                        is_shell_menu: false,
                     },
+                    None,
                     ui_reply_tx,
                     cx,
                 );
@@ -308,8 +310,13 @@ impl LynxMenuApp {
             return;
         };
 
+        let (request, classic_items) = if request.is_shell_menu {
+            shell_menu::organize_classic_shell_menu(request)
+        } else {
+            (request, None)
+        };
         let (ui_reply_tx, ui_reply_rx) = mpsc::sync_channel::<u32>(1);
-        popup_menu::show_menu_popup(&handle, seq, request, ui_reply_tx, cx);
+        popup_menu::show_menu_popup(&handle, seq, request, classic_items, ui_reply_tx, cx);
 
         cx.spawn(async move |_this, cx| {
             let selected = cx

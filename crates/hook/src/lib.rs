@@ -75,9 +75,14 @@ fn current_process_path() -> String {
     String::from_utf16_lossy(&buf[..len])
 }
 
-/// Returns true only when LynxMenu is enabled in HKCU, Ctrl is not held, and the GPUI daemon pipe is alive.
+pub(crate) fn is_explorer() -> bool {
+    IN_EXPLORER.load(Ordering::Relaxed)
+}
+
+/// Returns true only when the hook is installed, LynxMenu is enabled in HKCU, Ctrl is not held,
+/// and the GPUI daemon pipe is alive.
 pub(crate) fn should_intercept() -> bool {
-    if !IN_EXPLORER.load(Ordering::Relaxed) || !HOOK_INSTALLED.load(Ordering::Relaxed) {
+    if !HOOK_INSTALLED.load(Ordering::Relaxed) {
         return false;
     }
     // Hold Ctrl while right-clicking to temporarily bypass LynxMenu and show Windows' menu.
@@ -146,26 +151,31 @@ pub extern "system" fn DllMain(
         DLL_PROCESS_ATTACH => {
             let _ = unsafe { DisableThreadLibraryCalls(hinst.into()) };
             let proc_path = current_process_path();
-            let is_exp = proc_path.to_ascii_lowercase().ends_with("\\explorer.exe");
-            if is_exp {
-                IN_EXPLORER.store(true, Ordering::Relaxed);
-                let ok = unsafe { iat::install(menu_hook::hooked_track_popup_menu_ex as *const c_void) };
-                let (qs_ok, cci_ok) = if ok {
-                    unsafe {
-                        iat::install_shell_hooks(
-                            menu_hook::hooked_iunknown_query_service as *const c_void,
-                            menu_hook::hooked_co_create_instance as *const c_void,
-                        )
-                    }
-                } else {
-                    (false, false)
-                };
-                HOOK_INSTALLED.store(ok, Ordering::Relaxed);
-                if ok {
-                    pin_self();
+            let lower = proc_path.to_ascii_lowercase();
+            // Never hook LynxMenu's own process (its shell-ext worker calls QueryContextMenu).
+            if lower.ends_with("\\lynx-menu.exe") {
+                return;
+            }
+            let is_exp = lower.ends_with("\\explorer.exe");
+            IN_EXPLORER.store(is_exp, Ordering::Relaxed);
+            let ok = unsafe { iat::install(menu_hook::hooked_track_popup_menu_ex as *const c_void) };
+            let (qs_ok, cci_ok) = if ok {
+                unsafe {
+                    iat::install_shell_hooks(
+                        menu_hook::hooked_iunknown_query_service as *const c_void,
+                        menu_hook::hooked_co_create_instance as *const c_void,
+                    )
                 }
+            } else {
+                (false, false)
+            };
+            HOOK_INSTALLED.store(ok, Ordering::Relaxed);
+            if ok {
+                pin_self();
+            }
+            if is_exp || read_hkcu_dword(REG_CONFIG_KEY, REG_DEBUG_LOG_VALUE) != 0 {
                 trace_lifecycle(&format!(
-                    "ATTACH explorer={proc_path} iat_ok={ok} qs_ok={qs_ok} cci_ok={cci_ok}"
+                    "ATTACH proc={proc_path} explorer={is_exp} iat_ok={ok} qs_ok={qs_ok} cci_ok={cci_ok}"
                 ));
             }
         }
@@ -203,14 +213,15 @@ pub extern "system" fn DllGetClassObject(
             return CLASS_E_CLASSNOTAVAILABLE;
         }
         let intercept = should_intercept();
+        let in_exp = is_explorer();
         if intercept {
-            menu_hook::ensure_defview_subclassed(None);
+            if in_exp {
+                menu_hook::ensure_defview_subclassed(None);
+            }
             menu_hook::arm_fallback();
-            menu_hook::maybe_send_pre_show(false);
+            menu_hook::maybe_send_pre_show(!in_exp);
         }
-        if IN_EXPLORER.load(Ordering::Relaxed) {
-            trace(&format!("DllGetClassObject intercept={intercept}"));
-        }
+        trace(&format!("DllGetClassObject explorer={in_exp} intercept={intercept}"));
         E_NOTIMPL
     })
     .unwrap_or(E_NOTIMPL)
@@ -234,15 +245,15 @@ pub unsafe extern "system" fn LynxMenuWndHook(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if code >= 0
-        && lparam.0 != 0
-        && IN_EXPLORER.load(Ordering::Relaxed)
-        && HOOK_INSTALLED.load(Ordering::Relaxed)
-    {
+    if code >= 0 && lparam.0 != 0 && HOOK_INSTALLED.load(Ordering::Relaxed) {
         let cwp = unsafe { &*(lparam.0 as *const CWPSTRUCT) };
         if cwp.message == WM_NULL {
             let _ = std::panic::catch_unwind(|| {
-                menu_hook::subclass_explorer_window(cwp.hwnd);
+                if is_explorer() {
+                    menu_hook::subclass_explorer_window(cwp.hwnd);
+                } else {
+                    menu_hook::ensure_sysmenu_subclassed(Some(cwp.hwnd));
+                }
             });
         }
     }

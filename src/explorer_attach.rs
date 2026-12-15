@@ -5,15 +5,16 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use windows::Win32::Foundation::{CloseHandle, FreeLibrary, HWND, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::{
-    GetCurrentThreadId, OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    GetCurrentThreadId, IsWow64Process, OpenProcess, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, EnumWindows, GetClassNameW,
-    GetMessageW, GetWindowThreadProcessId, HOOKPROC, IsWindow, MSG, OBJID_WINDOW,
-    PostThreadMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetWindowsHookExW, TranslateMessage,
-    UnhookWindowsHookEx, WH_CALLWNDPROC, WINEVENT_OUTOFCONTEXT, WM_APP, WM_NULL,
+    DispatchMessageW, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, EnumChildWindows, EnumWindows,
+    GA_ROOT, GetAncestor, GetClassNameW, GetMessageW, GetWindowThreadProcessId, HOOKPROC,
+    IsWindow, MSG, OBJID_WINDOW, PostThreadMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_CALLWNDPROC,
+    WINEVENT_OUTOFCONTEXT, WM_APP, WM_NULL,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, s};
 
@@ -123,13 +124,16 @@ fn window_class_name(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..len.min(buf.len())])
 }
 
-fn is_explorer_process(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
+enum TargetProcess {
+    Explorer,
+    NativeApp,
+}
+
+fn inspect_process(pid: u32) -> Option<TargetProcess> {
+    if pid == 0 || pid == std::process::id() {
+        return None;
     }
-    let Ok(proc) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
-        return false;
-    };
+    let proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     let mut buf = [0u16; 512];
     let mut len = buf.len() as u32;
     let ok = unsafe {
@@ -141,12 +145,42 @@ fn is_explorer_process(pid: u32) -> bool {
         )
     }
     .is_ok();
+    let mut is_wow64 = BOOL(0);
+    let wow_ok = unsafe { IsWow64Process(proc, &raw mut is_wow64) }.is_ok();
     let _ = unsafe { CloseHandle(proc) };
     if !ok {
-        return false;
+        return None;
     }
-    let path = String::from_utf16_lossy(&buf[..len as usize]);
-    path.to_ascii_lowercase().ends_with("\\explorer.exe")
+    let lower = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
+    if lower.ends_with("\\lynx-menu.exe") {
+        return None;
+    }
+    if lower.ends_with("\\explorer.exe") {
+        return Some(TargetProcess::Explorer);
+    }
+    // 64-bit lynxmenu_hook.dll only attaches to native 64-bit File Open/Save dialog hosts.
+    if wow_ok && is_wow64.as_bool() {
+        return None;
+    }
+    Some(TargetProcess::NativeApp)
+}
+
+fn is_dialog_ancestor(hwnd: HWND) -> bool {
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    !root.is_invalid() && window_class_name(root) == "#32770"
+}
+
+fn has_defview_child(hwnd: HWND) -> bool {
+    unsafe extern "system" fn child_cb(child: HWND, lparam: LPARAM) -> BOOL {
+        if window_class_name(child) == "SHELLDLL_DefView" {
+            unsafe { *(lparam.0 as *mut bool) = true };
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+    let mut found = false;
+    let _ = unsafe { EnumChildWindows(Some(hwnd), Some(child_cb), LPARAM((&raw mut found) as isize)) };
+    found
 }
 
 fn attach_if_explorer(hwnd: HWND) {
@@ -154,14 +188,32 @@ fn attach_if_explorer(hwnd: HWND) {
         return;
     }
     let class = window_class_name(hwnd);
-    if !matches!(class.as_str(), "CabinetWClass" | "SHELLDLL_DefView" | "Progman") {
+    if !matches!(
+        class.as_str(),
+        "CabinetWClass" | "SHELLDLL_DefView" | "Progman" | "#32770"
+    ) {
         return;
     }
 
     let mut pid: u32 = 0;
     let tid = unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
-    if tid == 0 || !is_explorer_process(pid) {
+    if tid == 0 {
         return;
+    }
+    match inspect_process(pid) {
+        Some(TargetProcess::Explorer) => {
+            if !matches!(class.as_str(), "CabinetWClass" | "SHELLDLL_DefView" | "Progman") {
+                return;
+            }
+        }
+        Some(TargetProcess::NativeApp) => {
+            let is_file_dialog = (class == "SHELLDLL_DefView" && is_dialog_ancestor(hwnd))
+                || (class == "#32770" && has_defview_child(hwnd));
+            if !is_file_dialog {
+                return;
+            }
+        }
+        None => return,
     }
 
     let key = (hwnd.0 as isize, tid);

@@ -136,10 +136,12 @@ pub fn show_menu_popup(
     handle: &PopupWindow,
     seq: u64,
     req: MenuRequest,
+    classic_items: Option<Vec<MenuEntry>>,
     reply: mpsc::SyncSender<u32>,
     cx: &mut App,
 ) {
-    let root_handle = handle.update(cx, |coord, cx| coord.show_menu(seq, req, reply, cx));
+    let root_handle =
+        handle.update(cx, |coord, cx| coord.show_menu(seq, req, classic_items, reply, cx));
     if let Some(root) = root_handle {
         let _ = root.update(cx, |view, window, cx| {
             window.focus(&view.focus, cx);
@@ -728,6 +730,8 @@ fn fallback_icon_for_label(label: &str) -> Option<IconName> {
     Some(match base {
         "view" => IconName::LayoutGrid,
         "sort by" => IconName::ArrowUpDown,
+        "group by" => IconName::Rows3,
+        "select" => IconName::Check,
         "next desktop background" => IconName::ImagePlay,
         "open" | "open in new window" => IconName::ExternalLink,
         "open in new tab" | "show more options" => IconName::SquareArrowOutUpRight,
@@ -989,6 +993,7 @@ impl PopupCoordinator {
         &mut self,
         seq: u64,
         req: MenuRequest,
+        classic_items: Option<Vec<MenuEntry>>,
         reply: mpsc::SyncSender<u32>,
         cx: &mut Context<Self>,
     ) -> Option<WindowHandle<MenuPanelView>> {
@@ -1049,7 +1054,7 @@ impl PopupCoordinator {
                 work,
                 version,
             }],
-            classic_items: None,
+            classic_items,
             active_level: 0,
             opened_at: Instant::now(),
             was_active: false,

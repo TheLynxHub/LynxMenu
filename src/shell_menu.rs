@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 
 use lynxmenu_protocol::{
-    FALLBACK_CONTEXTMENU_MSG, MenuEntry, MenuIcon, TopAction, clean_menu_label, tidy_entries,
+    FALLBACK_CONTEXTMENU_MSG, MenuEntry, MenuIcon, MenuRequest, TopAction, clean_menu_label,
+    tidy_entries,
 };
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, PROPERTYKEY, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -65,7 +66,7 @@ pub const CMD_NEXT_WALLPAPER: u32 = 16;
 pub const CMD_OPEN_NEW_WINDOW: u32 = 17;
 pub const CMD_OPEN_NEW_TAB: u32 = 18;
 pub const CMD_SHARE: u32 = 19;
-pub const CMD_SHOW_MORE_OPTIONS: u32 = 20;
+pub const CMD_SHOW_MORE_OPTIONS: u32 = 0x7FFF_FFFE;
 
 // Native Explorer View & Sort commands (executed via IFolderView2 on the warm STA thread).
 pub const CMD_VIEW_EXTRA_LARGE: u32 = 30;
@@ -972,6 +973,203 @@ fn build_menu_with_hoisted(
         top_actions,
         items: tidy_entries(entries),
     }
+}
+
+/// Reorganizes a flat Win32 shell `HMENU` (e.g. File Open / Save As `SHELLDLL_DefView`) into
+/// the Windows 11 layout (top command bar, primary actions, `App extensions ›`, `Show more options`),
+/// keeping the original Win32 command IDs intact and returning `Some(classic_items)` for 0 ms swap.
+pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec<MenuEntry>>) {
+    let classic_items = req.items.clone();
+    let has_shell_anchor = req.items.iter().any(|entry| match entry {
+        MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => matches!(
+            normalize_label(label).as_str(),
+            "cut" | "copy" | "paste" | "rename" | "delete" | "select" | "open" | "view"
+                | "sort by" | "properties"
+        ),
+        MenuEntry::Separator => false,
+    });
+    if !has_shell_anchor || req.items.len() < 6 {
+        return (req, None);
+    }
+
+    // [Cut, Copy, Paste, Rename, Share, Delete]
+    let mut top_slots: [Option<TopAction>; 6] = std::array::from_fn(|_| None);
+    let mut primary_top = Vec::new();
+    let mut primary_view = Vec::new();
+    let mut primary_misc = Vec::new();
+    let mut app_extensions = Vec::new();
+    let mut compress_to = None;
+    let mut has_compress_to = false;
+    let mut seen_primary: HashSet<String> = HashSet::new();
+    let mut seen_ext: HashSet<String> = HashSet::new();
+    let mut hid_classic = false;
+
+    for entry in req.items {
+        if matches!(entry, MenuEntry::Separator) {
+            app_extensions.push(MenuEntry::Separator);
+            continue;
+        }
+        let label = match &entry {
+            MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => label.as_str(),
+            MenuEntry::Separator => continue,
+        };
+        let norm = normalize_label(label);
+
+        if let MenuEntry::Item { id, disabled, .. } = &entry {
+            let slot = match norm.as_str() {
+                "cut" => Some((0, "Cut", "scissors")),
+                "copy" => Some((1, "Copy", "copy")),
+                "paste" => Some((2, "Paste", "clipboard-paste")),
+                "rename" => Some((3, "Rename", "text-cursor-input")),
+                "share" => Some((4, "Share", "share")),
+                "delete" => Some((5, "Delete", "trash")),
+                _ => None,
+            };
+            if let Some((idx, title, icon_name)) = slot {
+                if top_slots[idx].is_none() {
+                    top_slots[idx] = Some(top_action(*id, title, *disabled, icon_name));
+                }
+                continue;
+            }
+        }
+
+        if matches!(
+            norm.as_str(),
+            "select"
+                | "open"
+                | "open in new tab"
+                | "open in new window"
+                | "edit"
+                | "empty recycle bin"
+                | "open with"
+                | "send to"
+                | "compress to"
+        ) {
+            if seen_primary.insert(norm.clone()) {
+                if norm == "compress to" {
+                    has_compress_to = true;
+                } else if norm == "send to"
+                    && compress_to.is_none()
+                    && let Some(zip_id) = find_zip_item_in_send_to(&entry)
+                {
+                    compress_to = Some(MenuEntry::Submenu {
+                        label: "Compress to".into(),
+                        disabled: false,
+                        icon: Some(MenuIcon::Named("folder-archive".into())),
+                        children: vec![item(zip_id, "ZIP file", None, false, "file-archive")],
+                    });
+                }
+                primary_top.push(entry);
+            }
+            continue;
+        }
+
+        if matches!(
+            norm.as_str(),
+            "view"
+                | "sort by"
+                | "group by"
+                | "refresh"
+                | "undo"
+                | "new"
+                | "display settings"
+                | "personalize"
+        ) || norm.starts_with("undo ")
+        {
+            let dedup_key = if norm.starts_with("undo ") {
+                "undo".to_owned()
+            } else {
+                norm
+            };
+            if seen_primary.insert(dedup_key) {
+                primary_view.push(entry);
+            }
+            continue;
+        }
+
+        if matches!(
+            norm.as_str(),
+            "copy as path"
+                | "copy folder path"
+                | "pin to quick access"
+                | "unpin from quick access"
+                | "pin to start"
+                | "unpin from start"
+                | "add to favorites"
+                | "remove from favorites"
+                | "open in terminal"
+                | "properties"
+        ) {
+            if seen_primary.insert(norm) {
+                primary_misc.push(entry);
+            }
+            continue;
+        }
+
+        if is_builtin_or_classic_label(&norm) {
+            hid_classic = true;
+            continue;
+        }
+
+        if seen_ext.insert(norm) {
+            app_extensions.push(entry);
+        }
+    }
+
+    if !has_compress_to && let Some(comp) = compress_to {
+        primary_top.push(comp);
+    }
+
+    // Drop a lone disabled Paste button on empty folder backgrounds when clipboard has no files.
+    let mut top_actions: Vec<TopAction> = top_slots.into_iter().flatten().collect();
+    if top_actions.len() == 1 && top_actions[0].label == "Paste" && top_actions[0].disabled {
+        top_actions.clear();
+    }
+
+    let app_extensions = tidy_entries(app_extensions);
+    let has_app_ext = !app_extensions.is_empty();
+    let mut items = Vec::new();
+    if !primary_top.is_empty() {
+        items.extend(primary_top);
+        items.push(MenuEntry::Separator);
+    }
+    if !primary_view.is_empty() {
+        items.extend(primary_view);
+        items.push(MenuEntry::Separator);
+    }
+    if !primary_misc.is_empty() {
+        items.extend(primary_misc);
+        items.push(MenuEntry::Separator);
+    }
+    if has_app_ext {
+        items.push(MenuEntry::Submenu {
+            label: APP_EXTENSIONS_LABEL.into(),
+            disabled: false,
+            icon: Some(MenuIcon::Named("blocks".into())),
+            children: app_extensions,
+        });
+    }
+    let has_show_more = has_app_ext || hid_classic || !top_actions.is_empty();
+    if has_show_more {
+        items.push(item(
+            CMD_SHOW_MORE_OPTIONS,
+            SHOW_MORE_OPTIONS_LABEL,
+            None,
+            false,
+            "square-arrow-out-up-right",
+        ));
+    }
+
+    (
+        MenuRequest {
+            x: req.x,
+            y: req.y,
+            top_actions,
+            items: tidy_entries(items),
+            is_shell_menu: req.is_shell_menu,
+        },
+        has_show_more.then_some(classic_items),
+    )
 }
 
 /// Executes a chosen instant menu item (`CMD_*` natively, or delegates `>= CMD_SHELL_EXT_BASE`
@@ -2973,5 +3171,86 @@ mod tests {
         let sample = MenuIcon::Ico(vec![0, 0, 1, 0, 1, 0]);
         assert_eq!(terminal_icon(Some(sample.clone())), Some(sample.clone()));
         assert_eq!(terminal_icon(None), Some(sample));
+    }
+
+    #[test]
+    fn organizes_classic_file_dialog_menu_into_win11_layout() {
+        let raw_items = vec![
+            item(1, "Select", None, false, "check"),
+            item(2, "Open", None, false, "external-link"),
+            item(3, "Pin to Quick access", None, false, "pin"),
+            item(4, "Unlock with File Locksmith", None, false, "wrench"),
+            item(5, "Rename with PowerRename", None, false, "wrench"),
+            item(6, "Unlock with File Locksmith", None, false, "wrench"),
+            item(7, "Open with Zed", None, false, "app-window"),
+            MenuEntry::Submenu {
+                label: "Give access to".into(),
+                disabled: false,
+                icon: None,
+                children: Vec::new(),
+            },
+            item(8, "Restore previous versions", None, false, "undo-2"),
+            item(9, "Cut", None, false, "scissors"),
+            item(10, "Copy", None, false, "copy"),
+            item(11, "Create shortcut", None, false, "link"),
+            item(12, "Delete", None, false, "trash"),
+            item(13, "Rename", None, false, "text-cursor-input"),
+            item(14, "Properties", None, false, "wrench"),
+        ];
+        let req = MenuRequest {
+            x: 100,
+            y: 200,
+            top_actions: Vec::new(),
+            items: raw_items.clone(),
+            is_shell_menu: true,
+        };
+        let (organized, classic) = organize_classic_shell_menu(req);
+        assert_eq!(classic.as_ref().map(Vec::len), Some(raw_items.len()));
+
+        let top_labels: Vec<&str> = organized.top_actions.iter().map(|a| a.label.as_str()).collect();
+        assert_eq!(top_labels, vec!["Cut", "Copy", "Rename", "Delete"]);
+        assert_eq!(organized.top_actions[0].id, 9);
+        assert_eq!(organized.top_actions[3].id, 12);
+
+        // Classic clutter hidden from top level, 3rd-party items deduplicated into App extensions.
+        assert!(!organized.items.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "Give access to")));
+        assert!(organized.items.iter().any(|e| matches!(e, MenuEntry::Item { id: 1, label, .. } if label == "Select")));
+        assert!(organized.items.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_SHOW_MORE_OPTIONS, .. })));
+
+        let Some(MenuEntry::Submenu { children, .. }) = organized
+            .items
+            .iter()
+            .find(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == APP_EXTENSIONS_LABEL))
+        else {
+            panic!("expected App extensions submenu");
+        };
+        let ext_labels: Vec<&str> = children
+            .iter()
+            .filter_map(|e| match e {
+                MenuEntry::Item { label, .. } => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            ext_labels,
+            vec!["Unlock with File Locksmith", "Rename with PowerRename", "Open with Zed"]
+        );
+
+        // Non-shell utility menu (e.g. column picker) stays untouched.
+        let col_req = MenuRequest {
+            x: 0,
+            y: 0,
+            top_actions: Vec::new(),
+            items: vec![
+                item(1, "Name", None, false, "check"),
+                item(2, "Date modified", None, false, "check"),
+                item(3, "Type", None, false, "check"),
+                item(4, "Size", None, false, "check"),
+            ],
+            is_shell_menu: true,
+        };
+        let (unchanged, col_classic) = organize_classic_shell_menu(col_req);
+        assert!(col_classic.is_none());
+        assert_eq!(unchanged.items.len(), 4);
     }
 }

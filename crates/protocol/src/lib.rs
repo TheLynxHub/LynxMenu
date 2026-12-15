@@ -102,6 +102,9 @@ pub struct MenuRequest {
     pub top_actions: Vec<TopAction>,
     /// Extracted menu items from Explorer's `HMENU`.
     pub items: Vec<MenuEntry>,
+    /// True for Win32 shell context menus (File Open/Save As, virtual folders), false for sysmenus.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_shell_menu: bool,
 }
 
 /// Visual icon attached to a menu entry.
@@ -276,6 +279,7 @@ mod tests {
                 radio: false,
                 icon: Some(MenuIcon::Named("sliders-horizontal".into())),
             }],
+            is_shell_menu: true,
         };
         let json = serde_json::to_vec(&req).unwrap();
         let back: MenuRequest = serde_json::from_slice(&json).unwrap();

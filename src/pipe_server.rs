@@ -242,6 +242,7 @@ mod tests {
                 radio: false,
                 icon: None,
             }],
+            is_shell_menu: false,
         };
         let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
         assert_eq!(
