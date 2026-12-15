@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 
-use rustclick_protocol::{
+use lynxmenu_protocol::{
     FALLBACK_CONTEXTMENU_MSG, MenuEntry, MenuIcon, TopAction, clean_menu_label, tidy_entries,
 };
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, PROPERTYKEY, WPARAM};
@@ -225,12 +225,12 @@ impl ShellBackend {
         let (update_tx, update_rx) = async_channel::unbounded::<ShellMenuUpdate>();
 
         std::thread::Builder::new()
-            .name("rustclick-shell-resolve".into())
+            .name("lynxmenu-shell-resolve".into())
             .spawn(move || resolve_sta_loop(resolve_rx))
             .expect("spawn shell resolve STA thread");
 
         std::thread::Builder::new()
-            .name("rustclick-shell-ext".into())
+            .name("lynxmenu-shell-ext".into())
             .spawn(move || ext_sta_loop(ext_rx, update_tx))
             .expect("spawn shell ext STA thread");
 
@@ -1559,7 +1559,7 @@ unsafe extern "system" fn ext_owner_wndproc(
 }
 
 fn create_ext_owner_window() -> HWND {
-    let class = w!("RustClickExtMenuOwner");
+    let class = w!("LynxMenuExtMenuOwner");
     let wc = WNDCLASSW {
         lpfnWndProc: Some(ext_owner_wndproc),
         lpszClassName: class,

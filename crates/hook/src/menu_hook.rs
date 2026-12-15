@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use rustclick_protocol::{
+use lynxmenu_protocol::{
     FALLBACK_CONTEXTMENU_MSG, MenuEntry, MenuRequest, MenuResponse, PIPE_NAME, PipeMessage,
     clean_menu_label, tidy_entries,
 };
@@ -200,7 +200,7 @@ unsafe extern "system" fn defview_subclass_proc(
 
     let fb_msg = fallback_msg_id();
     if fb_msg != 0 && umsg == fb_msg {
-        // rust-click.exe saw a virtual folder (Recycle Bin, This PC, etc.); replay WM_CONTEXTMENU
+        // lynx-menu.exe saw a virtual folder (Recycle Bin, This PC, etc.); replay WM_CONTEXTMENU
         // directly to Explorer's classic handler (caught by our TrackPopupMenuEx fallback hook).
         BYPASS_CONTEXTMENU.with(|b| b.set(true));
         let res = unsafe { DefSubclassProc(hwnd, WM_CONTEXTMENU, wparam, lparam) };
@@ -323,7 +323,7 @@ fn cursor_over_explorer_view(pt: POINT) -> bool {
 }
 
 /// Sends a non-blocking `PreShow` hint at `t = 0 ms` (before Explorer runs slow COM shell
-/// extensions) so `rust-click.exe` reveals its pre-warmed popup immediately under the cursor.
+/// extensions) so `lynx-menu.exe` reveals its pre-warmed popup immediately under the cursor.
 pub fn maybe_send_pre_show(require_explorer_cursor: bool) {
     let now = unsafe { GetTickCount64() }.max(1);
     let last = LAST_PRESHOW_MS.load(Ordering::Acquire);
@@ -599,7 +599,7 @@ fn request_gpui_menu(msg: &PipeMessage) -> Option<MenuResponse> {
     let handle = open_pipe()?;
     let _guard = HandleGuard(handle);
 
-    // Let rust-click.exe bring its popup window to the foreground for keyboard focus & outside-click dismiss.
+    // Let lynx-menu.exe bring its popup window to the foreground for keyboard focus & outside-click dismiss.
     allow_pipe_server_foreground(handle);
 
     write_frame(handle, &payload)?;

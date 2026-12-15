@@ -16,7 +16,7 @@ use gpui_kit::{
     point, px, size, transparent_black,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use rustclick_protocol::{MenuEntry, MenuIcon, MenuRequest, TopAction};
+use lynxmenu_protocol::{MenuEntry, MenuIcon, MenuRequest, TopAction};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_TRANSIENTWINDOW,
@@ -2335,7 +2335,7 @@ impl Render for MenuPanelView {
         // Paint Windows 11 Acrylic dark/light tint over `ACCENT_ENABLE_ACRYLICBLURBEHIND`
         // so both active root popups and `SWP_NOACTIVATE` submenus match native contrast immediately.
         let root = div()
-            .id(("rustclick-popup-root", level))
+            .id(("lynxmenu-popup-root", level))
             .size_full()
             .font_family("Segoe UI Variable")
             .bg(surface_tint);

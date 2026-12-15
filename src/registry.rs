@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use rustclick_protocol::{
-    CONTEXT_MENU_SCOPES, REG_ADAPT_ACCENT_VALUE, REG_CONFIG_KEY, REG_ENABLED_VALUE,
-    REG_HANDLER_CLSID_SUBKEY, REG_HANDLER_INPROC_SUBKEY, REG_THEME_MODE_VALUE,
-    REG_WIN11_MENU_KEYS, RUSTCLICK_HANDLER_CLSID,
+use lynxmenu_protocol::{
+    CONTEXT_MENU_SCOPES, LYNXMENU_HANDLER_CLSID, REG_ADAPT_ACCENT_VALUE, REG_CONFIG_KEY,
+    REG_ENABLED_VALUE, REG_HANDLER_CLSID_SUBKEY, REG_HANDLER_INPROC_SUBKEY, REG_THEME_MODE_VALUE,
+    REG_WIN11_MENU_KEYS,
 };
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
@@ -17,15 +17,15 @@ fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Path to `rustclick_hook.dll`, expected right next to `rust-click.exe`.
+/// Path to `lynxmenu_hook.dll`, expected right next to `lynx-menu.exe`.
 pub fn hook_dll_path() -> PathBuf {
     std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|d| d.join("rustclick_hook.dll")))
-        .unwrap_or_else(|| PathBuf::from("rustclick_hook.dll"))
+        .and_then(|p| p.parent().map(|d| d.join("lynxmenu_hook.dll")))
+        .unwrap_or_else(|| PathBuf::from("lynxmenu_hook.dll"))
 }
 
-/// Returns the currently registered RustClick handler DLL path under HKCU, if any.
+/// Returns the currently registered LynxMenu handler DLL path under HKCU, if any.
 pub fn registered_dll_path() -> Option<String> {
     let subkey = wide_null(REG_HANDLER_INPROC_SUBKEY);
     let mut size: u32 = 0;
@@ -115,9 +115,9 @@ pub fn is_hook_installed() -> bool {
 }
 
 /// Installs the per-user HKCU registration (no Administrator elevation required):
-/// 1. Registers RustClick's own ContextMenuHandler CLSID so Explorer loads `rustclick_hook.dll`
+/// 1. Registers LynxMenu's own ContextMenuHandler CLSID so Explorer loads `lynxmenu_hook.dll`
 ///    automatically on the first right-click on files, folders, drives, or desktop.
-/// 2. Enables RustClick and sets both Windows 11 modern context menu CLSIDs' `InprocServer32`
+/// 2. Enables LynxMenu and sets both Windows 11 modern context menu CLSIDs' `InprocServer32`
 ///    to `""` so Explorer uses the fast `TrackPopupMenuEx` pipeline instead of its XAML flyout.
 pub fn install_hook() -> Result<PathBuf, String> {
     let dll = hook_dll_path();
@@ -128,23 +128,23 @@ pub fn install_hook() -> Result<PathBuf, String> {
         ));
     }
 
-    // 1. Register RustClick's own shell extension CLSID pointing to our hook DLL.
+    // 1. Register LynxMenu's own shell extension CLSID pointing to our hook DLL.
     let dll_str = dll.to_string_lossy();
-    write_hkcu_sz(REG_HANDLER_CLSID_SUBKEY, None, "RustClick Context Menu")?;
+    write_hkcu_sz(REG_HANDLER_CLSID_SUBKEY, None, "LynxMenu Context Menu")?;
     write_hkcu_sz(REG_HANDLER_INPROC_SUBKEY, None, &dll_str)?;
     write_hkcu_sz(REG_HANDLER_INPROC_SUBKEY, Some("ThreadingModel"), "Apartment")?;
 
     // 2. Attach handler to files, folders, backgrounds, desktop, and drives.
     for scope in CONTEXT_MENU_SCOPES {
-        write_hkcu_sz(scope, None, RUSTCLICK_HANDLER_CLSID)?;
+        write_hkcu_sz(scope, None, LYNXMENU_HANDLER_CLSID)?;
     }
 
-    // 3. Enable RustClick and switch Explorer to the TrackPopupMenuEx pipeline.
+    // 3. Enable LynxMenu and switch Explorer to the TrackPopupMenuEx pipeline.
     set_enabled(true)?;
     Ok(dll)
 }
 
-/// Removes all per-user HKCU RustClick keys, restoring the default Windows 11 menu.
+/// Removes all per-user HKCU LynxMenu keys, restoring the default Windows 11 menu.
 pub fn uninstall_hook() -> Result<(), String> {
     let _ = set_enabled(false);
     for scope in CONTEXT_MENU_SCOPES {

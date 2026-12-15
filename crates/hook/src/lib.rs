@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use rustclick_protocol::{PIPE_NAME, REG_CONFIG_KEY, REG_DEBUG_LOG_VALUE, REG_ENABLED_VALUE};
+use lynxmenu_protocol::{PIPE_NAME, REG_CONFIG_KEY, REG_DEBUG_LOG_VALUE, REG_ENABLED_VALUE};
 use windows::Win32::Foundation::{CLASS_E_CLASSNOTAVAILABLE, E_NOTIMPL, HINSTANCE, HMODULE, S_FALSE, S_OK};
 use windows::Win32::System::LibraryLoader::{
     DisableThreadLibraryCalls, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
@@ -18,8 +18,8 @@ use windows::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DET
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
 use windows::core::{BOOL, GUID, HRESULT, PCWSTR};
 
-/// `{E7A9C310-5F42-4B8E-9C1A-7B2D4E8F1A01}` — RustClick's own ContextMenuHandler CLSID.
-pub const CLSID_RUSTCLICK_HANDLER: GUID =
+/// `{E7A9C310-5F42-4B8E-9C1A-7B2D4E8F1A01}` — LynxMenu's own ContextMenuHandler CLSID.
+pub const CLSID_LYNXMENU_HANDLER: GUID =
     GUID::from_u128(0xE7A9C310_5F42_4B8E_9C1A_7B2D4E8F1A01);
 
 static IN_EXPLORER: AtomicBool = AtomicBool::new(false);
@@ -34,7 +34,7 @@ pub(crate) fn wide_null(s: &str) -> Vec<u16> {
 }
 
 fn write_trace_line(msg: &str) {
-    let path = std::env::temp_dir().join("rustclick_hook.log");
+    let path = std::env::temp_dir().join("lynxmenu_hook.log");
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -51,7 +51,7 @@ pub(crate) fn trace_lifecycle(msg: &str) {
     write_trace_line(msg);
 }
 
-/// Hot-path trace; skipped unless `HKCU\Software\RustClick\DebugLog == 1` to avoid disk I/O.
+/// Hot-path trace; skipped unless `HKCU\Software\LynxMenu\DebugLog == 1` to avoid disk I/O.
 pub(crate) fn trace(msg: &str) {
     if (INTERCEPT_CACHE.load(Ordering::Relaxed) & 0b10) != 0 {
         write_trace_line(msg);
@@ -71,12 +71,12 @@ fn current_process_path() -> String {
     String::from_utf16_lossy(&buf[..len])
 }
 
-/// Returns true only when RustClick is enabled in HKCU, Ctrl is not held, and the GPUI daemon pipe is alive.
+/// Returns true only when LynxMenu is enabled in HKCU, Ctrl is not held, and the GPUI daemon pipe is alive.
 pub(crate) fn should_intercept() -> bool {
     if !IN_EXPLORER.load(Ordering::Relaxed) || !HOOK_INSTALLED.load(Ordering::Relaxed) {
         return false;
     }
-    // Hold Ctrl while right-clicking to temporarily bypass RustClick and show Windows' menu.
+    // Hold Ctrl while right-clicking to temporarily bypass LynxMenu and show Windows' menu.
     if unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) } < 0 {
         return false;
     }
@@ -178,7 +178,7 @@ pub extern "system" fn DllMain(
 
 /// Called by Explorer right as it builds a file/folder/desktop context menu.
 ///
-/// We arm the process-wide fallback timestamp (when RustClick is enabled), trigger an early
+/// We arm the process-wide fallback timestamp (when LynxMenu is enabled), trigger an early
 /// `PreShow` if not already sent, and return `E_NOTIMPL` so Explorer adds no extra items,
 /// finishes building `HMENU`, and calls `TrackPopupMenuEx` — where our IAT hook intercepts it.
 #[unsafe(no_mangle)]
@@ -195,7 +195,7 @@ pub extern "system" fn DllGetClassObject(
     }
 
     std::panic::catch_unwind(|| unsafe {
-        if *rclsid != CLSID_RUSTCLICK_HANDLER {
+        if *rclsid != CLSID_LYNXMENU_HANDLER {
             return CLASS_E_CLASSNOTAVAILABLE;
         }
         let intercept = should_intercept();

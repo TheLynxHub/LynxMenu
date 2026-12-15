@@ -143,7 +143,7 @@ pub unsafe fn install(hook_fn: *const c_void) -> bool {
 }
 
 /// Patches `shell32.dll`'s delay-load IAT entries for `IUnknown_QueryService` and
-/// `CoCreateInstance` so RustClick can dynamically toggle between the default Windows 11 XAML
+/// `CoCreateInstance` so LynxMenu can dynamically toggle between the default Windows 11 XAML
 /// menu and the intercepted `TrackPopupMenuEx` pipeline without restarting `explorer.exe`.
 pub unsafe fn install_shell_hooks(
     query_service_hook: *const c_void,

@@ -21,7 +21,7 @@ use gpui_kit::{
     px, size,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use rustclick_protocol::MenuRequest;
+use lynxmenu_protocol::MenuRequest;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::core::BOOL;
@@ -57,7 +57,7 @@ fn set_window_dark_titlebar(window: &Window, dark: bool) {
     }
 }
 
-struct RustClickApp {
+struct LynxMenuApp {
     installed: bool,
     enabled: bool,
     theme_pref: registry::ThemePreference,
@@ -69,7 +69,7 @@ struct RustClickApp {
     _more_task: Task<()>,
 }
 
-impl RustClickApp {
+impl LynxMenuApp {
     fn new(
         rx: async_channel::Receiver<pipe_server::PipeEvent>,
         window: &mut Window,
@@ -338,7 +338,7 @@ impl RustClickApp {
     }
 }
 
-impl Render for RustClickApp {
+impl Render for LynxMenuApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (pill_label, pill_bg, pill_fg) = if self.installed && self.enabled {
@@ -362,7 +362,7 @@ impl Render for RustClickApp {
                     .child(
                         v_flex()
                             .gap(px(2.))
-                            .child(div().text_lg().font_semibold().child("RustClick"))
+                            .child(div().text_lg().font_semibold().child("LynxMenu"))
                             .child(
                                 div()
                                     .text_xs()
@@ -411,7 +411,7 @@ impl Render for RustClickApp {
                                     ),
                             )
                             .child(
-                                Switch::new("enable-rustclick")
+                                Switch::new("enable-lynxmenu")
                                     .checked(self.enabled)
                                     .on_change(cx.listener(|this, next, _, cx| {
                                         this.toggle_enabled(*next, cx);
@@ -545,7 +545,7 @@ fn main() {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("RustClick".into()),
+                    title: Some("LynxMenu".into()),
                     ..Default::default()
                 }),
                 is_resizable: false,
@@ -553,7 +553,7 @@ fn main() {
             };
 
             gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| RustClickApp::new(pipe_rx, window, cx))
+                cx.new(|cx| LynxMenuApp::new(pipe_rx, window, cx))
             })
             .detach_and_log_err(cx);
         });

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-/// Named pipe used by `rustclick_hook.dll` (inside `explorer.exe`) to talk to `rust-click.exe`.
-pub const PIPE_NAME: &str = r"\\.\pipe\RustClickMenu";
+/// Named pipe used by `lynxmenu_hook.dll` (inside `explorer.exe`) to talk to `lynx-menu.exe`.
+pub const PIPE_NAME: &str = r"\\.\pipe\LynxMenu";
 
 /// Windows 11 modern XAML File Explorer context menu CLSIDs.
 /// Setting both `InprocServer32` default values to `""` makes Explorer fall back to the
@@ -9,18 +9,18 @@ pub const PIPE_NAME: &str = r"\\.\pipe\RustClickMenu";
 pub const WIN11_MENU_CLSID: &str = "{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}";
 pub const WIN11_MENU_CLSID_2: &str = "{51668040-5e31-4023-bbe3-149163bd80f1}";
 
-/// RustClick's own per-user COM shell extension CLSID so Explorer loads `rustclick_hook.dll`
+/// LynxMenu's own per-user COM shell extension CLSID so Explorer loads `lynxmenu_hook.dll`
 /// on every file, folder, and desktop right-click.
-pub const RUSTCLICK_HANDLER_CLSID: &str = "{E7A9C310-5F42-4B8E-9C1A-7B2D4E8F1A01}";
+pub const LYNXMENU_HANDLER_CLSID: &str = "{E7A9C310-5F42-4B8E-9C1A-7B2D4E8F1A01}";
 
-/// Per-user registry key storing runtime toggle state (`HKCU\Software\RustClick`).
-pub const REG_CONFIG_KEY: &str = r"Software\RustClick";
+/// Per-user registry key storing runtime toggle state (`HKCU\Software\LynxMenu`).
+pub const REG_CONFIG_KEY: &str = r"Software\LynxMenu";
 pub const REG_ENABLED_VALUE: &str = "Enabled";
-/// Optional DWORD under `HKCU\Software\RustClick` for theme mode (`0` = system, `1` = light, `2` = dark).
+/// Optional DWORD under `HKCU\Software\LynxMenu` for theme mode (`0` = system, `1` = light, `2` = dark).
 pub const REG_THEME_MODE_VALUE: &str = "ThemeMode";
-/// Optional DWORD (`1`) under `HKCU\Software\RustClick` to tint the popup surface with the Windows accent color.
+/// Optional DWORD (`1`) under `HKCU\Software\LynxMenu` to tint the popup surface with the Windows accent color.
 pub const REG_ADAPT_ACCENT_VALUE: &str = "AdaptAccent";
-/// Optional DWORD (`1`) under `HKCU\Software\RustClick` to enable per-click hook trace logging.
+/// Optional DWORD (`1`) under `HKCU\Software\LynxMenu` to enable per-click hook trace logging.
 pub const REG_DEBUG_LOG_VALUE: &str = "DebugLog";
 
 /// Per-user COM registration keys under `HKCU\Software\Classes` (no Admin required).
@@ -41,22 +41,22 @@ pub const REG_HANDLER_CLSID_SUBKEY: &str =
 pub const REG_HANDLER_INPROC_SUBKEY: &str =
     r"Software\Classes\CLSID\{E7A9C310-5F42-4B8E-9C1A-7B2D4E8F1A01}\InprocServer32";
 
-/// Explorer right-click targets where `RustClick` registers its lightweight handler.
+/// Explorer right-click targets where `LynxMenu` registers its lightweight handler.
 pub const CONTEXT_MENU_SCOPES: &[&str] = &[
-    r"Software\Classes\*\shellex\ContextMenuHandlers\RustClick",
-    r"Software\Classes\Directory\shellex\ContextMenuHandlers\RustClick",
-    r"Software\Classes\Directory\Background\shellex\ContextMenuHandlers\RustClick",
-    r"Software\Classes\Folder\shellex\ContextMenuHandlers\RustClick",
-    r"Software\Classes\DesktopBackground\shellex\ContextMenuHandlers\RustClick",
-    r"Software\Classes\Drive\shellex\ContextMenuHandlers\RustClick",
+    r"Software\Classes\*\shellex\ContextMenuHandlers\LynxMenu",
+    r"Software\Classes\Directory\shellex\ContextMenuHandlers\LynxMenu",
+    r"Software\Classes\Directory\Background\shellex\ContextMenuHandlers\LynxMenu",
+    r"Software\Classes\Folder\shellex\ContextMenuHandlers\LynxMenu",
+    r"Software\Classes\DesktopBackground\shellex\ContextMenuHandlers\LynxMenu",
+    r"Software\Classes\Drive\shellex\ContextMenuHandlers\LynxMenu",
 ];
 
-/// Registered Win32 window message posted by `rust-click.exe` back to `SHELLDLL_DefView` when
+/// Registered Win32 window message posted by `lynx-menu.exe` back to `SHELLDLL_DefView` when
 /// an `InstantMenu` target turns out to be a virtual folder (Recycle Bin, This PC, etc.) so
 /// Explorer replays `WM_CONTEXTMENU` through our classic `TrackPopupMenuEx` fallback.
-pub const FALLBACK_CONTEXTMENU_MSG: &str = "RustClick.FallbackContextMenu";
+pub const FALLBACK_CONTEXTMENU_MSG: &str = "LynxMenu.FallbackContextMenu";
 
-/// Wire message sent from `rustclick_hook.dll` to `rust-click.exe` over `PIPE_NAME`.
+/// Wire message sent from `lynxmenu_hook.dll` to `lynx-menu.exe` over `PIPE_NAME`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PipeMessage {
@@ -74,7 +74,7 @@ pub enum PipeMessage {
         extended: bool,
     },
     /// Fire-and-forget signal sent at `t = 0 ms` when Explorer starts building a fallback classic
-    /// menu, allowing `rust-click.exe` to reveal its pre-warmed popup immediately.
+    /// menu, allowing `lynx-menu.exe` to reveal its pre-warmed popup immediately.
     PreShow { seq: u64, x: i32, y: i32 },
     /// Full menu payload sent once Explorer calls `TrackPopupMenuEx` (expects `MenuResponse`).
     ShowMenu { seq: u64, request: MenuRequest },

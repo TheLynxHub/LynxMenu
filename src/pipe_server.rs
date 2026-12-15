@@ -1,6 +1,6 @@
 use std::sync::mpsc;
 
-use rustclick_protocol::{MenuRequest, MenuResponse, PIPE_NAME, PipeMessage};
+use lynxmenu_protocol::{MenuRequest, MenuResponse, PIPE_NAME, PipeMessage};
 use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     FlushFileBuffers, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
@@ -11,7 +11,7 @@ use windows::Win32::System::Pipes::{
 };
 use windows::core::PCWSTR;
 
-/// Events delivered from `rustclick_hook.dll` over `\\.\pipe\RustClickMenu`.
+/// Events delivered from `lynxmenu_hook.dll` over `\\.\pipe\LynxMenu`.
 pub enum PipeEvent {
     /// Instant intercept from `SHELLDLL_DefView`'s `WM_CONTEXTMENU` before `QueryContextMenu`.
     InstantMenu {
@@ -25,7 +25,7 @@ pub enum PipeEvent {
         is_desktop: bool,
         extended: bool,
     },
-    /// Early `t = 0 ms` signal so `rust-click.exe` reveals its pre-warmed popup immediately.
+    /// Early `t = 0 ms` signal so `lynx-menu.exe` reveals its pre-warmed popup immediately.
     PreShow { seq: u64, x: i32, y: i32 },
     /// Full menu payload from `TrackPopupMenuEx`, paired with a one-shot reply channel.
     ShowMenu {
@@ -35,11 +35,11 @@ pub enum PipeEvent {
     },
 }
 
-/// Spawns the concurrent Named Pipe server thread listening on `\\.\pipe\RustClickMenu`.
+/// Spawns the concurrent Named Pipe server thread listening on `\\.\pipe\LynxMenu`.
 pub fn start() -> async_channel::Receiver<PipeEvent> {
     let (tx, rx) = async_channel::unbounded();
     std::thread::Builder::new()
-        .name("rustclick-pipe-server".into())
+        .name("lynxmenu-pipe-server".into())
         .spawn(move || serve_loop(tx))
         .expect("spawn pipe server thread");
     rx
@@ -217,7 +217,7 @@ fn write_all(handle: HANDLE, mut buf: &[u8]) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustclick_protocol::MenuEntry;
+    use lynxmenu_protocol::MenuEntry;
 
     #[test]
     fn decodes_new_and_legacy_payloads() {
