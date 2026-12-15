@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -23,12 +23,13 @@ use lynxmenu_protocol::{
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_TRANSIENTWINDOW,
-    DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_COLOR_DEFAULT, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
     DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, RDW_INVALIDATE,
+    RDW_UPDATENOW, RedrawWindow,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -109,14 +110,39 @@ pub fn warm_up_popup(
         for (level, task) in open_tasks {
             if let Ok(handle) = task.await {
                 let _ = cx.update(|cx| {
-                    let hwnd_raw = handle
-                        .read_with(cx, |view, _| view.hwnd_raw)
-                        .unwrap_or(0);
-                    let scroll = handle
-                        .read_with(cx, |view, _| view.scroll.clone())
-                        .ok();
+                    let (hwnd_raw, scroll, win_gen, rendered_version, pending_uncloak, pending_activate) =
+                        handle
+                            .read_with(cx, |view, _| {
+                                (
+                                    view.hwnd_raw,
+                                    Some(view.scroll.clone()),
+                                    Arc::clone(&view.win_gen),
+                                    Arc::clone(&view.rendered_version),
+                                    Arc::clone(&view.pending_uncloak),
+                                    Arc::clone(&view.pending_activate),
+                                )
+                            })
+                            .unwrap_or_else(|_| {
+                                (
+                                    0,
+                                    None,
+                                    Arc::new(AtomicU64::new(0)),
+                                    Arc::new(AtomicU64::new(0)),
+                                    Arc::new(AtomicU64::new(0)),
+                                    Arc::new(AtomicBool::new(false)),
+                                )
+                            });
                     coordinator.update(cx, |coord, _| {
-                        coord.register_panel(level, handle, hwnd_raw, scroll);
+                        coord.register_panel(
+                            level,
+                            handle,
+                            hwnd_raw,
+                            scroll,
+                            win_gen,
+                            rendered_version,
+                            pending_uncloak,
+                            pending_activate,
+                        );
                     });
                 });
             }
@@ -284,6 +310,32 @@ fn disable_accent_blur(hwnd: HWND) {
 fn keep_backdrop_active(hwnd: HWND) {
     unsafe {
         let _ = SendMessageW(hwnd, WM_NCACTIVATE, Some(WPARAM(1)), Some(LPARAM(0)));
+    }
+}
+
+fn set_cloaked(hwnd: HWND, cloaked: bool) {
+    let val = BOOL::from(cloaked);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            (&raw const val).cast(),
+            size_of::<BOOL>() as u32,
+        );
+    }
+}
+
+fn activate_hwnd(hwnd: HWND) {
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+        if GetForegroundWindow() != hwnd {
+            let nop = INPUT {
+                r#type: INPUT_MOUSE,
+                ..Default::default()
+            };
+            let _ = SendInput(&[nop], size_of::<INPUT>() as i32);
+            let _ = SetForegroundWindow(hwnd);
+        }
     }
 }
 
@@ -638,6 +690,9 @@ struct PanelSlot {
     handle: WindowHandle<MenuPanelView>,
     hwnd_raw: isize,
     win_gen: Arc<AtomicU64>,
+    rendered_version: Arc<AtomicU64>,
+    pending_uncloak: Arc<AtomicU64>,
+    pending_activate: Arc<AtomicBool>,
     scroll: Option<ScrollHandle>,
 }
 
@@ -897,6 +952,7 @@ enum SessionMode {
     Hidden,
     Loading {
         seq: u64,
+        version: u64,
         anchor: (i32, i32),
         flip: FlipLock,
     },
@@ -951,18 +1007,26 @@ impl PopupCoordinator {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn register_panel(
         &mut self,
         level: usize,
         handle: WindowHandle<MenuPanelView>,
         hwnd_raw: isize,
         scroll: Option<ScrollHandle>,
+        win_gen: Arc<AtomicU64>,
+        rendered_version: Arc<AtomicU64>,
+        pending_uncloak: Arc<AtomicU64>,
+        pending_activate: Arc<AtomicBool>,
     ) {
         if level < MAX_LEVELS {
             self.panels[level] = Some(PanelSlot {
                 handle,
                 hwnd_raw,
-                win_gen: Arc::new(AtomicU64::new(0)),
+                win_gen,
+                rendered_version,
+                pending_uncloak,
+                pending_activate,
                 scroll,
             });
         }
@@ -984,6 +1048,7 @@ impl PopupCoordinator {
 
     fn panel_version(&self, level: usize) -> u64 {
         match &self.mode {
+            SessionMode::Loading { version, .. } if level == 0 => *version,
             SessionMode::Ready { levels, .. } => levels.get(level).map_or(0, |l| l.version),
             _ => 0,
         }
@@ -1016,8 +1081,10 @@ impl PopupCoordinator {
         let height_px = (logical_height * scale).ceil() as i32;
         let (x, y, flip) = place_rect(anchor_x, anchor_y, width_px, height_px, work, 0, None);
 
+        let version = self.next_panel_version();
         self.mode = SessionMode::Loading {
             seq,
+            version,
             anchor: (anchor_x, anchor_y),
             flip,
         };
@@ -1065,6 +1132,7 @@ impl PopupCoordinator {
                 seq: prev_seq,
                 anchor: (px_x, px_y),
                 flip,
+                ..
             } if req.tpm_align == 0
                 && ((seq != 0 && prev_seq == seq)
                     || ((req.x - px_x).abs() <= 16 && (req.y - px_y).abs() <= 16)) =>
@@ -1642,14 +1710,20 @@ impl PopupCoordinator {
         crate::taskbar_menu::set_popup_open(false);
         cx.notify();
 
-        let panels: Vec<(isize, Arc<AtomicU64>, u64)> = self
+        let panels: Vec<(isize, Arc<AtomicU64>, Arc<AtomicU64>, u64)> = self
             .panels
             .iter()
             .flatten()
             .filter(|slot| slot.hwnd_raw != 0)
             .map(|slot| {
                 let generation = slot.win_gen.fetch_add(1, Ordering::AcqRel) + 1;
-                (slot.hwnd_raw, Arc::clone(&slot.win_gen), generation)
+                slot.pending_uncloak.store(0, Ordering::Release);
+                (
+                    slot.hwnd_raw,
+                    Arc::clone(&slot.win_gen),
+                    Arc::clone(&slot.pending_uncloak),
+                    generation,
+                )
             })
             .collect();
 
@@ -1667,11 +1741,14 @@ impl PopupCoordinator {
 
         cx.foreground_executor()
             .spawn(async move {
-                for (hwnd_raw, win_gen, generation) in panels {
+                for (hwnd_raw, win_gen, pending_uncloak, generation) in panels {
                     if win_gen.load(Ordering::Acquire) == generation {
+                        pending_uncloak.store(0, Ordering::Release);
+                        let hwnd = HWND(hwnd_raw as *mut _);
                         unsafe {
-                            let _ = ShowWindow(HWND(hwnd_raw as *mut _), SW_HIDE);
+                            let _ = ShowWindow(hwnd, SW_HIDE);
                         }
+                        set_cloaked(hwnd, false);
                     }
                 }
                 drop(guard);
@@ -1714,8 +1791,12 @@ impl PopupCoordinator {
         if hwnd_raw == 0 {
             return;
         }
+        let target_version = self.panel_version(level);
         let generation = slot.win_gen.fetch_add(1, Ordering::AcqRel) + 1;
         let win_gen = Arc::clone(&slot.win_gen);
+        let rendered_version = Arc::clone(&slot.rendered_version);
+        let pending_uncloak = Arc::clone(&slot.pending_uncloak);
+        let pending_activate = Arc::clone(&slot.pending_activate);
         cx.foreground_executor()
             .spawn(async move {
                 if win_gen.load(Ordering::Acquire) != generation {
@@ -1740,6 +1821,12 @@ impl PopupCoordinator {
                 } else {
                     SWP_SHOWWINDOW | SWP_NOACTIVATE
                 };
+                let needs_paint =
+                    target_version != 0 && rendered_version.load(Ordering::Acquire) < target_version;
+                if needs_paint {
+                    // Cloak while moving/resizing/painting so DWM never flashes the previous menu's frame.
+                    set_cloaked(hwnd, true);
+                }
                 // Flip to active *before* showing; flipping after makes DWM crossfade grey -> Acrylic.
                 keep_backdrop_active(hwnd);
                 unsafe {
@@ -1752,17 +1839,24 @@ impl PopupCoordinator {
                         height_px + nc_h,
                         flags,
                     );
-                    if activate {
-                        let _ = SetForegroundWindow(hwnd);
-                        if GetForegroundWindow() != hwnd {
-                            let nop = INPUT {
-                                r#type: INPUT_MOUSE,
-                                ..Default::default()
-                            };
-                            let _ = SendInput(&[nop], size_of::<INPUT>() as i32);
-                            let _ = SetForegroundWindow(hwnd);
-                        }
+                }
+                if needs_paint {
+                    unsafe {
+                        let _ =
+                            RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
                     }
+                    if rendered_version.load(Ordering::Acquire) >= target_version {
+                        pending_uncloak.store(0, Ordering::Release);
+                        set_cloaked(hwnd, false);
+                        if activate {
+                            activate_hwnd(hwnd);
+                        }
+                    } else {
+                        pending_activate.store(activate, Ordering::Release);
+                        pending_uncloak.store(generation, Ordering::Release);
+                    }
+                } else if activate {
+                    activate_hwnd(hwnd);
                 }
             })
             .detach();
@@ -1777,15 +1871,20 @@ impl PopupCoordinator {
             return;
         }
         let generation = slot.win_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        slot.pending_uncloak.store(0, Ordering::Release);
         let win_gen = Arc::clone(&slot.win_gen);
+        let pending_uncloak = Arc::clone(&slot.pending_uncloak);
         cx.foreground_executor()
             .spawn(async move {
                 if win_gen.load(Ordering::Acquire) != generation {
                     return;
                 }
+                pending_uncloak.store(0, Ordering::Release);
+                let hwnd = HWND(hwnd_raw as *mut _);
                 unsafe {
-                    let _ = ShowWindow(HWND(hwnd_raw as *mut _), SW_HIDE);
+                    let _ = ShowWindow(hwnd, SW_HIDE);
                 }
+                set_cloaked(hwnd, false);
             })
             .detach();
     }
@@ -1910,6 +2009,10 @@ pub struct MenuPanelView {
     coordinator: Entity<PopupCoordinator>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    win_gen: Arc<AtomicU64>,
+    rendered_version: Arc<AtomicU64>,
+    pending_uncloak: Arc<AtomicU64>,
+    pending_activate: Arc<AtomicBool>,
     was_visible: bool,
     last_version: u64,
     _subscriptions: Vec<Subscription>,
@@ -1958,6 +2061,10 @@ impl MenuPanelView {
             coordinator,
             focus,
             scroll,
+            win_gen: Arc::new(AtomicU64::new(0)),
+            rendered_version: Arc::new(AtomicU64::new(0)),
+            pending_uncloak: Arc::new(AtomicU64::new(0)),
+            pending_activate: Arc::new(AtomicBool::new(false)),
             was_visible: false,
             last_version: 0,
             _subscriptions: vec![observe_sub, active_sub],
@@ -2022,9 +2129,13 @@ impl Render for MenuPanelView {
         let level = self.level;
 
         // Windows 11 WinUI 3 Acrylic tint & subtle surface tokens from `cx.theme()` semantic colors.
-        let (adapt_accent, accent_palette) = {
+        let (adapt_accent, accent_palette, target_version) = {
             let coord = self.coordinator.read(cx);
-            (coord.adapt_accent, coord.accent_palette)
+            (
+                coord.adapt_accent,
+                coord.accent_palette,
+                coord.panel_version(level),
+            )
         };
         let surface_tint = compute_surface_tint(is_dark, adapt_accent, accent_palette);
         let fg = theme.foreground;
@@ -2419,6 +2530,27 @@ impl Render for MenuPanelView {
         } else {
             root.overflow_hidden()
         };
+
+        if target_version != 0 {
+            self.rendered_version.store(target_version, Ordering::Release);
+            let pending_gen = self.pending_uncloak.swap(0, Ordering::AcqRel);
+            if pending_gen != 0 && self.hwnd_raw != 0 {
+                let hwnd_raw = self.hwnd_raw;
+                let win_gen = Arc::clone(&self.win_gen);
+                let activate = self.pending_activate.load(Ordering::Acquire);
+                cx.foreground_executor()
+                    .spawn(async move {
+                        if win_gen.load(Ordering::Acquire) == pending_gen {
+                            let hwnd = HWND(hwnd_raw as *mut _);
+                            set_cloaked(hwnd, false);
+                            if activate {
+                                activate_hwnd(hwnd);
+                            }
+                        }
+                    })
+                    .detach();
+            }
+        }
 
         root.track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
