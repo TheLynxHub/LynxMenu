@@ -2,14 +2,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use lynxmenu_protocol::{
-    CONTEXT_MENU_SCOPES, LYNXMENU_HANDLER_CLSID, REG_ADAPT_ACCENT_VALUE, REG_CONFIG_KEY,
-    REG_ENABLED_VALUE, REG_HANDLER_CLSID_SUBKEY, REG_HANDLER_INPROC_SUBKEY, REG_THEME_MODE_VALUE,
-    REG_WIN11_MENU_KEYS,
+    CONTEXT_MENU_SCOPES, LYNXMENU_HANDLER_CLSID, REG_ADAPT_ACCENT_VALUE, REG_AUTO_STARTUP_VALUE,
+    REG_CLOSE_TO_TRAY_VALUE, REG_CONFIG_KEY, REG_ENABLED_VALUE, REG_HANDLER_CLSID_SUBKEY,
+    REG_HANDLER_INPROC_SUBKEY, REG_RUN_KEY, REG_RUN_VALUE_NAME, REG_START_IN_TRAY_VALUE,
+    REG_THEME_MODE_VALUE, REG_WIN11_MENU_KEYS,
 };
 use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
-    RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
-    RegDeleteTreeW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
+    HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE,
+    REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
+    RegDeleteTreeW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::core::PCWSTR;
 
@@ -267,6 +268,56 @@ pub fn set_adapt_accent_color(enabled: bool) -> Result<(), String> {
     write_hkcu_dword(REG_CONFIG_KEY, REG_ADAPT_ACCENT_VALUE, u32::from(enabled))
 }
 
+fn read_hkcu_bool_default_true(value_name: &str) -> bool {
+    read_hkcu_dword(REG_CONFIG_KEY, value_name).is_none_or(|v| v != 0)
+}
+
+fn format_startup_command(exe_path: &Path) -> String {
+    format!("\"{}\"", exe_path.display())
+}
+
+fn sync_auto_startup(enabled: bool) -> Result<(), String> {
+    if enabled {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Failed to resolve current executable path: {e}"))?;
+        let cmd = format_startup_command(&exe);
+        write_hkcu_sz(REG_RUN_KEY, Some(REG_RUN_VALUE_NAME), &cmd)
+    } else {
+        delete_hkcu_value(REG_RUN_KEY, REG_RUN_VALUE_NAME)
+    }
+}
+
+pub fn auto_startup() -> bool {
+    read_hkcu_bool_default_true(REG_AUTO_STARTUP_VALUE)
+}
+
+pub fn set_auto_startup(enabled: bool) -> Result<(), String> {
+    write_hkcu_dword(REG_CONFIG_KEY, REG_AUTO_STARTUP_VALUE, u32::from(enabled))?;
+    sync_auto_startup(enabled)
+}
+
+pub fn sync_auto_startup_if_enabled() {
+    if auto_startup() {
+        let _ = sync_auto_startup(true);
+    }
+}
+
+pub fn start_in_tray() -> bool {
+    read_hkcu_bool_default_true(REG_START_IN_TRAY_VALUE)
+}
+
+pub fn set_start_in_tray(enabled: bool) -> Result<(), String> {
+    write_hkcu_dword(REG_CONFIG_KEY, REG_START_IN_TRAY_VALUE, u32::from(enabled))
+}
+
+pub fn close_to_tray() -> bool {
+    read_hkcu_bool_default_true(REG_CLOSE_TO_TRAY_VALUE)
+}
+
+pub fn set_close_to_tray(enabled: bool) -> Result<(), String> {
+    write_hkcu_dword(REG_CONFIG_KEY, REG_CLOSE_TO_TRAY_VALUE, u32::from(enabled))
+}
+
 fn decode_abgr_rgb(raw: u32) -> (u8, u8, u8) {
     (
         (raw & 0xFF) as u8,
@@ -359,6 +410,35 @@ pub fn restart_explorer() -> Result<(), String> {
     Ok(())
 }
 
+fn delete_hkcu_value(subkey: &str, value_name: &str) -> Result<(), String> {
+    let subkey_w = wide_null(subkey);
+    let mut hkey = Default::default();
+    let open_status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey_w.as_ptr()),
+            None,
+            KEY_SET_VALUE,
+            &raw mut hkey,
+        )
+    };
+    if open_status.0 == 2 {
+        return Ok(());
+    }
+    if open_status.is_err() {
+        return Err(format!("Failed to open HKCU\\{subkey}: {:?}", open_status));
+    }
+
+    let value_w = wide_null(value_name);
+    let del_status = unsafe { RegDeleteValueW(hkey, PCWSTR(value_w.as_ptr())) };
+    let _ = unsafe { RegCloseKey(hkey) };
+    if del_status.is_ok() || del_status.0 == 2 {
+        Ok(())
+    } else {
+        Err(format!("Failed to delete {value_name}: {:?}", del_status))
+    }
+}
+
 fn write_hkcu_sz(subkey: &str, value_name: Option<&str>, data: &str) -> Result<(), String> {
     let subkey_w = wide_null(subkey);
     let mut hkey = Default::default();
@@ -413,5 +493,14 @@ mod tests {
             assert_eq!(ThemePreference::from_reg_dword(pref.to_reg_dword()), pref);
         }
         assert_eq!(ThemePreference::from_reg_dword(99), ThemePreference::System);
+    }
+
+    #[test]
+    fn startup_command_quotes_executable_path() {
+        use std::path::Path;
+        assert_eq!(
+            super::format_startup_command(Path::new(r"C:\Program Files\LynxMenu\lynx-menu.exe")),
+            "\"C:\\Program Files\\LynxMenu\\lynx-menu.exe\""
+        );
     }
 }

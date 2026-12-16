@@ -6,7 +6,9 @@ mod popup_menu;
 mod registry;
 mod shell_menu;
 mod taskbar_menu;
+mod tray;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use gpui_kit::base::StyledExt as _;
@@ -18,18 +20,20 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Task, TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
-    px, size,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, IntoElement, ParentElement as _,
+    Render, Styled as _, Subscription, Task, TaskExt as _, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, div, px, size,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use lynxmenu_protocol::MenuRequest;
+use lynxmenu_protocol::{MenuEntry, MenuRequest, TPM_ALIGN_BOTTOM};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, LoadImageW,
-    SM_CXSMICON, SM_CYSMICON, SendMessageW, WM_SETICON,
+    GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic, LR_DEFAULTSIZE, LR_SHARED,
+    LoadImageW, SM_CXSMICON, SM_CYSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW,
+    SetForegroundWindow, ShowWindow, WM_SETICON,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -62,6 +66,52 @@ fn set_window_dark_titlebar(window: &Window, dark: bool) {
             size_of::<BOOL>() as u32,
         );
     }
+}
+
+fn extract_hwnd_raw(window: &Window) -> isize {
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return 0;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return 0;
+    };
+    win32.hwnd.get()
+}
+
+fn show_main_window(main_window: AnyWindowHandle, hwnd_raw: isize, cx: &mut App) {
+    if hwnd_raw != 0 {
+        cx.foreground_executor()
+            .spawn(async move {
+                let hwnd = HWND(hwnd_raw as *mut _);
+                unsafe {
+                    if IsIconic(hwnd).as_bool() {
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                    } else {
+                        let _ = ShowWindow(hwnd, SW_SHOW);
+                    }
+                    let _ = SetForegroundWindow(hwnd);
+                }
+            })
+            .detach();
+    }
+    let _ = main_window.update(cx, |_, window, _| {
+        window.activate_window();
+        window.refresh();
+    });
+}
+
+fn hide_main_window(hwnd_raw: isize, cx: &App) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    cx.foreground_executor()
+        .spawn(async move {
+            let hwnd = HWND(hwnd_raw as *mut _);
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        })
+        .detach();
 }
 
 fn set_window_app_icon(window: &Window) {
@@ -114,6 +164,14 @@ struct LynxMenuApp {
     enabled: bool,
     theme_pref: registry::ThemePreference,
     adapt_accent: bool,
+    auto_startup: bool,
+    start_in_tray: bool,
+    close_to_tray: bool,
+    close_to_tray_flag: Arc<AtomicBool>,
+    force_quit: Arc<AtomicBool>,
+    main_window: AnyWindowHandle,
+    main_hwnd_raw: isize,
+    tray: Arc<tray::TrayHandle>,
     hook_error: Option<String>,
     popup_window: Option<popup_menu::PopupWindow>,
     shell_backend: Arc<shell_menu::ShellBackend>,
@@ -121,6 +179,7 @@ struct LynxMenuApp {
     _pipe_task: Task<()>,
     _more_task: Task<()>,
     _taskbar_task: Task<()>,
+    _tray_task: Task<()>,
 }
 
 impl LynxMenuApp {
@@ -129,8 +188,34 @@ impl LynxMenuApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // Closing the control window exits cleanly so the hidden pre-warmed popup doesn't linger.
-        window.on_window_should_close(cx, |_window, cx| {
+        let installed = registry::is_hook_installed();
+        let enabled = registry::is_enabled();
+        let adapt_accent = registry::adapt_accent_color();
+        let auto_startup = registry::auto_startup();
+        let start_in_tray = registry::start_in_tray();
+        let close_to_tray = registry::close_to_tray();
+        let close_to_tray_flag = Arc::new(AtomicBool::new(close_to_tray));
+        let force_quit = Arc::new(AtomicBool::new(false));
+        let main_window = Window::window_handle(window);
+        let main_hwnd_raw = extract_hwnd_raw(window);
+
+        let (tray_handle, tray_rx) = tray::TrayHandle::start(installed, enabled);
+        let tray = Arc::new(tray_handle);
+
+        let close_flag_cb = Arc::clone(&close_to_tray_flag);
+        let force_quit_cb = Arc::clone(&force_quit);
+        let tray_cb = Arc::clone(&tray);
+        window.on_window_should_close(cx, move |_window, cx| {
+            let ctrl_held = unsafe { (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
+            if !force_quit_cb.load(Ordering::Acquire)
+                && !ctrl_held
+                && close_flag_cb.load(Ordering::Acquire)
+                && main_hwnd_raw != 0
+            {
+                hide_main_window(main_hwnd_raw, cx);
+                return false;
+            }
+            tray_cb.shutdown();
             cx.quit();
             true
         });
@@ -149,9 +234,6 @@ impl LynxMenuApp {
             }
         });
 
-        let installed = registry::is_hook_installed();
-        let enabled = registry::is_enabled();
-        let adapt_accent = registry::adapt_accent_color();
         explorer_attach::start_watcher();
         let taskbar_rx = taskbar_menu::start(installed && enabled);
 
@@ -230,11 +312,25 @@ impl LynxMenuApp {
             }
         });
 
+        let tray_task = cx.spawn(async move |this, cx| {
+            while let Ok(event) = tray_rx.recv().await {
+                let _ = this.update(cx, |app, cx| app.handle_tray_event(event, cx));
+            }
+        });
+
         Self {
             installed,
             enabled,
             theme_pref,
             adapt_accent,
+            auto_startup,
+            start_in_tray,
+            close_to_tray,
+            close_to_tray_flag,
+            force_quit,
+            main_window,
+            main_hwnd_raw,
+            tray,
             hook_error: None,
             popup_window: None,
             shell_backend,
@@ -242,7 +338,87 @@ impl LynxMenuApp {
             _pipe_task: pipe_task,
             _more_task: more_task,
             _taskbar_task: taskbar_task,
+            _tray_task: tray_task,
         }
+    }
+
+    fn handle_tray_event(&mut self, event: tray::TrayEvent, cx: &mut Context<Self>) {
+        match event {
+            tray::TrayEvent::ShowWindow => {
+                show_main_window(self.main_window, self.main_hwnd_raw, cx)
+            }
+            tray::TrayEvent::OpenMenu { x, y } => self.open_tray_menu(x, y, cx),
+        }
+    }
+
+    fn open_tray_menu(&mut self, x: i32, y: i32, cx: &mut Context<Self>) {
+        const ID_SHOW: u32 = 1;
+        const ID_TOGGLE: u32 = 2;
+        const ID_RESTART: u32 = 3;
+        const ID_EXIT: u32 = 4;
+
+        let Some(handle) = self.popup_window.clone() else {
+            return;
+        };
+
+        let status = tray::status_label(self.installed, self.enabled);
+        let toggle_label = if !self.installed {
+            "Context Menu (Not Installed)"
+        } else if self.enabled {
+            "Disable Context Menu"
+        } else {
+            "Enable Context Menu"
+        };
+
+        let item = |id: u32, label: String, disabled: bool| MenuEntry::Item {
+            id,
+            label,
+            shortcut: None,
+            disabled,
+            checked: false,
+            radio: false,
+            icon: None,
+        };
+
+        let request = MenuRequest {
+            x,
+            y,
+            top_actions: Vec::new(),
+            items: vec![
+                item(0, format!("LynxMenu v{}", env!("CARGO_PKG_VERSION")), true),
+                item(0, format!("Status: {status}"), true),
+                MenuEntry::Separator,
+                item(ID_SHOW, "Show LynxMenu".into(), false),
+                item(ID_TOGGLE, toggle_label.into(), !self.installed),
+                item(ID_RESTART, "Restart Explorer".into(), false),
+                MenuEntry::Separator,
+                item(ID_EXIT, "Exit".into(), false),
+            ],
+            is_shell_menu: false,
+            tpm_align: TPM_ALIGN_BOTTOM,
+        };
+
+        let (ui_reply_tx, ui_reply_rx) = mpsc::sync_channel::<u32>(1);
+        popup_menu::show_menu_popup(&handle, 0, request, None, ui_reply_tx, cx);
+
+        cx.spawn(async move |this, cx| {
+            let selected = cx
+                .background_executor()
+                .spawn(async move { ui_reply_rx.recv().unwrap_or(0) })
+                .await;
+            let _ = this.update(cx, |app, cx| match selected {
+                ID_SHOW => show_main_window(app.main_window, app.main_hwnd_raw, cx),
+                ID_TOGGLE if app.installed => app.toggle_enabled(!app.enabled, cx),
+                ID_RESTART => app.restart_explorer(cx),
+                ID_EXIT => {
+                    app.force_quit.store(true, Ordering::Release);
+                    app.tray.shutdown();
+                    cx.quit();
+                }
+                _ => {}
+            });
+        })
+        .detach();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -405,6 +581,7 @@ impl LynxMenuApp {
         if registry::set_enabled(next).is_ok() {
             self.enabled = next;
             taskbar_menu::set_active(self.installed && next);
+            self.tray.update_status(self.installed, next);
             if next {
                 explorer_attach::poke();
             }
@@ -421,6 +598,32 @@ impl LynxMenuApp {
         cx.notify();
     }
 
+    fn toggle_auto_startup(&mut self, next: bool, cx: &mut Context<Self>) {
+        match registry::set_auto_startup(next) {
+            Ok(()) => {
+                self.auto_startup = next;
+                self.hook_error = None;
+            }
+            Err(err) => {
+                self.hook_error = Some(err);
+            }
+        }
+        cx.notify();
+    }
+
+    fn toggle_start_in_tray(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.start_in_tray = next;
+        let _ = registry::set_start_in_tray(next);
+        cx.notify();
+    }
+
+    fn toggle_close_to_tray(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.close_to_tray = next;
+        self.close_to_tray_flag.store(next, Ordering::Release);
+        let _ = registry::set_close_to_tray(next);
+        cx.notify();
+    }
+
     fn install_hook(&mut self, cx: &mut Context<Self>) {
         match registry::install_hook() {
             Ok(_) => {
@@ -428,6 +631,7 @@ impl LynxMenuApp {
                 self.enabled = true;
                 self.hook_error = None;
                 taskbar_menu::set_active(true);
+                self.tray.update_status(true, true);
                 explorer_attach::poke();
             }
             Err(err) => {
@@ -444,6 +648,7 @@ impl LynxMenuApp {
                 self.enabled = false;
                 self.hook_error = None;
                 taskbar_menu::set_active(false);
+                self.tray.update_status(false, false);
             }
             Err(err) => {
                 self.hook_error = Some(err);
@@ -457,6 +662,31 @@ impl LynxMenuApp {
         explorer_attach::poke();
         cx.notify();
     }
+}
+
+fn setting_row(
+    title: &'static str,
+    description: &'static str,
+    control: impl IntoElement,
+    theme: &Theme,
+) -> impl IntoElement {
+    h_flex()
+        .justify_between()
+        .items_center()
+        .gap_3()
+        .child(
+            v_flex()
+                .gap(px(2.))
+                .min_w_0()
+                .child(div().text_sm().font_medium().child(title))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(description),
+                ),
+        )
+        .child(control)
 }
 
 impl Render for LynxMenuApp {
@@ -595,34 +825,49 @@ impl Render for LynxMenuApp {
                             ),
                     )
                     .child(div().w_full().h(px(1.)).bg(theme.border))
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                v_flex()
-                                    .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_medium()
-                                            .child("Adapt to accent color"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child("Tint menu glass with your Windows accent color"),
-                                    ),
-                            )
-                            .child(
-                                Switch::new("adapt-accent")
-                                    .checked(self.adapt_accent)
-                                    .on_change(cx.listener(|this, next, _, cx| {
-                                        this.toggle_adapt_accent(*next, cx);
-                                    })),
-                            ),
-                    )
+                    .child(setting_row(
+                        "Adapt to accent color",
+                        "Tint menu glass with your Windows accent color",
+                        Switch::new("adapt-accent")
+                            .checked(self.adapt_accent)
+                            .on_change(cx.listener(|this, next, _, cx| {
+                                this.toggle_adapt_accent(*next, cx);
+                            })),
+                        theme,
+                    ))
+                    .child(div().w_full().h(px(1.)).bg(theme.border))
+                    .child(setting_row(
+                        "Launch on Windows startup",
+                        "Automatically start LynxMenu when you sign in",
+                        Switch::new("auto-startup")
+                            .checked(self.auto_startup)
+                            .on_change(cx.listener(|this, next, _, cx| {
+                                this.toggle_auto_startup(*next, cx);
+                            })),
+                        theme,
+                    ))
+                    .child(div().w_full().h(px(1.)).bg(theme.border))
+                    .child(setting_row(
+                        "Start minimized to tray",
+                        "Keep the window hidden in the system tray on startup",
+                        Switch::new("start-in-tray")
+                            .checked(self.start_in_tray)
+                            .on_change(cx.listener(|this, next, _, cx| {
+                                this.toggle_start_in_tray(*next, cx);
+                            })),
+                        theme,
+                    ))
+                    .child(div().w_full().h(px(1.)).bg(theme.border))
+                    .child(setting_row(
+                        "Close button moves to tray",
+                        "Click X to hide to tray · Hold Ctrl + X to exit completely",
+                        Switch::new("close-to-tray")
+                            .checked(self.close_to_tray)
+                            .on_change(cx.listener(|this, next, _, cx| {
+                                this.toggle_close_to_tray(*next, cx);
+                            })),
+                        theme,
+                    ))
                     .child(div().w_full().h(px(1.)).bg(theme.border))
                     .child(
                         h_flex()
@@ -660,6 +905,8 @@ impl Render for LynxMenuApp {
 }
 
 fn main() {
+    registry::sync_auto_startup_if_enabled();
+    let start_in_tray = registry::start_in_tray();
     let pipe_rx = pipe_server::start();
 
     gpui_kit::application()
@@ -668,13 +915,15 @@ fn main() {
             gpui_kit::init(cx);
             apply_theme_preference(registry::theme_preference(), None, cx);
 
-            let bounds = Bounds::centered(None, size(px(520.), px(355.)), cx);
+            let bounds = Bounds::centered(None, size(px(520.), px(555.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("LynxMenu".into()),
                     ..Default::default()
                 }),
+                focus: !start_in_tray,
+                show: !start_in_tray,
                 is_resizable: false,
                 ..Default::default()
             };

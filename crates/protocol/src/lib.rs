@@ -22,6 +22,15 @@ pub const REG_THEME_MODE_VALUE: &str = "ThemeMode";
 pub const REG_ADAPT_ACCENT_VALUE: &str = "AdaptAccent";
 /// Optional DWORD (`1`) under `HKCU\Software\LynxMenu` to enable per-click hook trace logging.
 pub const REG_DEBUG_LOG_VALUE: &str = "DebugLog";
+/// Optional DWORD under `HKCU\Software\LynxMenu` for launching LynxMenu on Windows sign-in (default `1`).
+pub const REG_AUTO_STARTUP_VALUE: &str = "AutoStartup";
+/// Optional DWORD under `HKCU\Software\LynxMenu` for starting minimized to the system tray (default `1`).
+pub const REG_START_IN_TRAY_VALUE: &str = "StartInTray";
+/// Optional DWORD under `HKCU\Software\LynxMenu` for hiding to the system tray on close (default `1`).
+pub const REG_CLOSE_TO_TRAY_VALUE: &str = "CloseToTray";
+/// Per-user Windows startup Run key and value name.
+pub const REG_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+pub const REG_RUN_VALUE_NAME: &str = "LynxMenu";
 
 /// Per-user COM registration keys under `HKCU\Software\Classes` (no Admin required).
 /// Pairs of `(CLSID key, InprocServer32 subkey)`.
