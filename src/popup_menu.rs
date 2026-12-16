@@ -303,6 +303,18 @@ pub fn set_menu_animation(
     });
 }
 
+/// Sets the duration speed multiplier for menu open animations.
+pub fn set_animation_speed(
+    handle: &PopupWindow,
+    speed: crate::config::AnimationSpeed,
+    cx: &mut App,
+) {
+    handle.update(cx, |coord, cx| {
+        coord.animation_speed = speed;
+        cx.notify();
+    });
+}
+
 fn extract_hwnd_raw(window: &Window) -> isize {
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return 0;
@@ -1084,6 +1096,7 @@ pub struct PopupCoordinator {
     compact: bool,
     hotkey_hint_style: crate::config::HotkeyHintStyle,
     menu_animation: crate::config::MenuAnimation,
+    animation_speed: crate::config::AnimationSpeed,
     open_seqs: [u64; MAX_LEVELS],
     accent_palette: Option<crate::registry::WindowsAccentPalette>,
     _watchdog: Option<Task<()>>,
@@ -1112,6 +1125,7 @@ impl PopupCoordinator {
             compact: false,
             hotkey_hint_style: crate::config::HotkeyHintStyle::Underline,
             menu_animation: crate::config::MenuAnimation::None,
+            animation_speed: crate::config::AnimationSpeed::Snappy,
             open_seqs: [0; MAX_LEVELS],
             accent_palette: None,
             _watchdog: None,
@@ -2707,6 +2721,39 @@ impl MenuPanelView {
     }
 }
 
+fn wrap_staggered(
+    el: AnyElement,
+    row_idx: usize,
+    total_rows: usize,
+    anim_id: u64,
+    anim_dir: (f32, f32),
+    duration: Duration,
+) -> AnyElement {
+    let order_idx = if anim_dir.1 > 0.0 {
+        total_rows.saturating_sub(1).saturating_sub(row_idx)
+    } else {
+        row_idx
+    };
+    let delay = (order_idx.min(10) as f32) * 0.055;
+    div()
+        .w_full()
+        .child(el)
+        .with_animation(
+            ("menu-row-stagger", anim_id ^ ((row_idx as u64) << 48)),
+            Animation::new(duration),
+            move |wrapper, delta| {
+                let local = ((delta - delay) / (1.0 - delay)).clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - local).powi(3);
+                let rem = 1.0 - eased;
+                wrapper
+                    .opacity(eased)
+                    .ml(px(anim_dir.0 * 6.0 * rem))
+                    .mt(px(anim_dir.1 * 8.0 * rem))
+            },
+        )
+        .into_any_element()
+}
+
 impl Render for MenuPanelView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -2714,18 +2761,57 @@ impl Render for MenuPanelView {
         let level = self.level;
 
         // Windows 11 WinUI 3 Acrylic tint & subtle surface tokens from `cx.theme()` semantic colors.
-        let (adapt_accent, compact, hotkey_hint_style, menu_animation, appear_seq, accent_palette, target_version) = {
+        let (
+            adapt_accent,
+            compact,
+            hotkey_hint_style,
+            menu_animation,
+            animation_speed,
+            appear_seq,
+            anim_dir,
+            accent_palette,
+            target_version,
+        ) = {
             let coord = self.coordinator.read(cx);
+            let anim_dir = match &coord.mode {
+                SessionMode::Loading { flip, .. } if level == 0 => {
+                    (0.0_f32, if flip.flip_y { 1.0_f32 } else { -1.0_f32 })
+                }
+                SessionMode::Ready { flip, levels, .. } => {
+                    if level == 0 {
+                        (0.0_f32, if flip.flip_y { 1.0_f32 } else { -1.0_f32 })
+                    } else if let (Some(child), Some(parent)) =
+                        (levels.get(level), levels.get(level - 1))
+                    {
+                        (
+                            if child.rect.0 >= parent.rect.0 {
+                                -1.0_f32
+                            } else {
+                                1.0_f32
+                            },
+                            0.0_f32,
+                        )
+                    } else {
+                        (-1.0_f32, 0.0_f32)
+                    }
+                }
+                _ => (0.0_f32, -1.0_f32),
+            };
             (
                 coord.adapt_accent,
                 coord.compact,
                 coord.hotkey_hint_style,
                 coord.menu_animation,
+                coord.animation_speed,
                 coord.open_seqs.get(level).copied().unwrap_or(0),
+                anim_dir,
                 coord.accent_palette,
                 coord.panel_version(level),
             )
         };
+        let speed_mult = animation_speed.multiplier();
+        let anim_duration =
+            |base_ms: u64| Duration::from_millis(((base_ms as f32) * speed_mult).round() as u64);
         let show_underline = hotkey_hint_style == crate::config::HotkeyHintStyle::Underline;
         let show_accent = hotkey_hint_style == crate::config::HotkeyHintStyle::Accent;
         let show_keycap = hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
@@ -2804,6 +2890,17 @@ impl Render for MenuPanelView {
                 open_child_row,
                 ..
             } => {
+                let anim_id = (level as u64) << 32 | appear_seq;
+                let stagger = menu_animation == crate::config::MenuAnimation::Staggered
+                    && appear_seq != 0;
+                let stagger_duration = anim_duration(220);
+                let total_stagger_rows = usize::from(!top_actions.is_empty())
+                    + items
+                        .iter()
+                        .filter(|e| !matches!(e, MenuEntry::Separator))
+                        .count();
+                let mut stagger_ix = 0usize;
+
                 let mut list = v_flex()
                     .w_full()
                     .py(px(metrics.menu_pad_y))
@@ -2886,7 +2983,20 @@ impl Render for MenuPanelView {
                         }
                     }
 
-                    list = list.child(bar);
+                    list = list.child(if stagger {
+                        let el = wrap_staggered(
+                            bar.into_any_element(),
+                            stagger_ix,
+                            total_stagger_rows,
+                            anim_id,
+                            anim_dir,
+                            stagger_duration,
+                        );
+                        stagger_ix += 1;
+                        el
+                    } else {
+                        bar.into_any_element()
+                    });
                     if !items.is_empty() {
                         list = list.child(div().w_full().h(px(1.)).my(px(3.)).bg(divider_bg));
                     }
@@ -3022,7 +3132,21 @@ impl Render for MenuPanelView {
                             } else {
                                 row
                             };
-                            list = list.child(row);
+                            let row = row.into_any_element();
+                            list = list.child(if stagger {
+                                let el = wrap_staggered(
+                                    row,
+                                    stagger_ix,
+                                    total_stagger_rows,
+                                    anim_id,
+                                    anim_dir,
+                                    stagger_duration,
+                                );
+                                stagger_ix += 1;
+                                el
+                            } else {
+                                row
+                            });
                         }
                         MenuEntry::Submenu {
                             label,
@@ -3131,7 +3255,21 @@ impl Render for MenuPanelView {
                                     .size(px(12.))
                                     .text_color(if !can_open { disabled_fg } else { secondary_fg }),
                             );
-                            list = list.child(row.child(sub_left).child(sub_right));
+                            let row = row.child(sub_left).child(sub_right).into_any_element();
+                            list = list.child(if stagger {
+                                let el = wrap_staggered(
+                                    row,
+                                    stagger_ix,
+                                    total_stagger_rows,
+                                    anim_id,
+                                    anim_dir,
+                                    stagger_duration,
+                                );
+                                stagger_ix += 1;
+                                el
+                            } else {
+                                row
+                            });
                         }
                     }
                 }
@@ -3178,14 +3316,20 @@ impl Render for MenuPanelView {
         let body = if !is_hidden && appear_seq != 0 {
             let anim_id = (level as u64) << 32 | appear_seq;
             match menu_animation {
-                crate::config::MenuAnimation::None => body,
+                crate::config::MenuAnimation::None
+                | crate::config::MenuAnimation::Staggered => body,
                 crate::config::MenuAnimation::Windows => div()
                     .w_full()
                     .child(body)
                     .with_animation(
                         ("menu-appear-win", anim_id),
-                        Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
-                        |el, delta| el.opacity(delta).mt(px(-8.0 * (1.0 - delta))),
+                        Animation::new(anim_duration(150)).with_easing(ease_out_quint()),
+                        move |el, delta| {
+                            let rem = 1.0 - delta;
+                            el.opacity(delta)
+                                .ml(px(anim_dir.0 * 8.0 * rem))
+                                .mt(px(anim_dir.1 * 8.0 * rem))
+                        },
                     )
                     .into_any_element(),
                 crate::config::MenuAnimation::Fade => div()
@@ -3193,8 +3337,22 @@ impl Render for MenuPanelView {
                     .child(body)
                     .with_animation(
                         ("menu-appear-fade", anim_id),
-                        Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+                        Animation::new(anim_duration(140)).with_easing(ease_out_quint()),
                         |el, delta| el.opacity(delta),
+                    )
+                    .into_any_element(),
+                crate::config::MenuAnimation::Slide => div()
+                    .w_full()
+                    .child(body)
+                    .with_animation(
+                        ("menu-appear-slide", anim_id),
+                        Animation::new(anim_duration(150)).with_easing(ease_out_quint()),
+                        move |el, delta| {
+                            let rem = 1.0 - delta;
+                            el.opacity(delta)
+                                .ml(px(anim_dir.0 * 12.0 * rem))
+                                .mt(px(anim_dir.1 * 12.0 * rem))
+                        },
                     )
                     .into_any_element(),
             }

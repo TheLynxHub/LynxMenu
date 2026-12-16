@@ -65,6 +65,27 @@ pub enum MenuAnimation {
     None,
     Windows,
     Fade,
+    Slide,
+    Staggered,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimationSpeed {
+    #[default]
+    Snappy,
+    Smooth,
+    Relaxed,
+}
+
+impl AnimationSpeed {
+    pub fn multiplier(self) -> f32 {
+        match self {
+            Self::Snappy => 1.0,
+            Self::Smooth => 1.6,
+            Self::Relaxed => 2.4,
+        }
+    }
 }
 
 /// Per-folder and per-app exclusions where LynxMenu falls back to the native Windows menu.
@@ -106,6 +127,7 @@ pub struct Config {
     pub menu_density: MenuDensity,
     pub hotkey_hint_style: HotkeyHintStyle,
     pub menu_animation: MenuAnimation,
+    pub animation_speed: AnimationSpeed,
     pub taskbar_menus: bool,
     pub auto_startup: bool,
     pub start_in_tray: bool,
@@ -125,6 +147,7 @@ impl Default for Config {
             menu_density: MenuDensity::Standard,
             hotkey_hint_style: HotkeyHintStyle::Underline,
             menu_animation: MenuAnimation::None,
+            animation_speed: AnimationSpeed::Snappy,
             taskbar_menus: true,
             auto_startup: true,
             start_in_tray: true,
@@ -222,6 +245,7 @@ impl Config {
         self.menu_density = defaults.menu_density;
         self.hotkey_hint_style = defaults.hotkey_hint_style;
         self.menu_animation = defaults.menu_animation;
+        self.animation_speed = defaults.animation_speed;
         self.taskbar_menus = defaults.taskbar_menus;
         self.start_in_tray = defaults.start_in_tray;
         self.close_to_tray = defaults.close_to_tray;
@@ -304,6 +328,7 @@ mod tests {
             adapt_accent: true,
             menu_density: MenuDensity::Compact,
             menu_animation: MenuAnimation::Windows,
+            animation_speed: AnimationSpeed::Smooth,
             taskbar_menus: false,
             auto_startup: false,
             start_in_tray: false,

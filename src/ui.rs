@@ -541,35 +541,100 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                     theme,
                 )
                 .into_any_element(),
+                {
+                    let anim_desc = match app.menu_animation {
+                        crate::config::MenuAnimation::None => "Opens immediately with no animation",
+                        crate::config::MenuAnimation::Windows => "Slides from the cursor and fades in like Windows 11",
+                        crate::config::MenuAnimation::Fade => "Softly fades menu contents in",
+                        crate::config::MenuAnimation::Slide => "Slides from the direction the menu or submenu opens",
+                        crate::config::MenuAnimation::Staggered => "Cascades menu items in one after another",
+                    };
+                    v_flex()
+                        .w_full()
+                        .gap_2p5()
+                        .child(
+                            v_flex()
+                                .gap_0p5()
+                                .child(div().text_sm().font_medium().child("Open animation"))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(anim_desc),
+                                ),
+                        )
+                        .child(
+                            ButtonGroup::new("menu-animation")
+                                .small()
+                                .outline()
+                                .child(
+                                    Button::new("anim-none")
+                                        .label("None")
+                                        .selected(app.menu_animation == crate::config::MenuAnimation::None),
+                                )
+                                .child(
+                                    Button::new("anim-windows")
+                                        .label("Windows")
+                                        .selected(app.menu_animation == crate::config::MenuAnimation::Windows),
+                                )
+                                .child(
+                                    Button::new("anim-fade")
+                                        .label("Fade")
+                                        .selected(app.menu_animation == crate::config::MenuAnimation::Fade),
+                                )
+                                .child(
+                                    Button::new("anim-slide")
+                                        .label("Slide")
+                                        .selected(app.menu_animation == crate::config::MenuAnimation::Slide),
+                                )
+                                .child(
+                                    Button::new("anim-staggered")
+                                        .label("Staggered")
+                                        .selected(app.menu_animation == crate::config::MenuAnimation::Staggered),
+                                )
+                                .on_click(cx.listener(|this, indices: &Vec<usize>, _, cx| {
+                                    let animation = match indices.first().copied() {
+                                        Some(0) => crate::config::MenuAnimation::None,
+                                        Some(1) => crate::config::MenuAnimation::Windows,
+                                        Some(2) => crate::config::MenuAnimation::Fade,
+                                        Some(3) => crate::config::MenuAnimation::Slide,
+                                        Some(4) => crate::config::MenuAnimation::Staggered,
+                                        _ => return,
+                                    };
+                                    this.set_menu_animation(animation, cx);
+                                })),
+                        )
+                        .into_any_element()
+                },
                 setting_row(
-                    "Open animation",
-                    "None opens immediately; Windows slides and fades like Windows 11; Fade softly fades in",
-                    ButtonGroup::new("menu-animation")
+                    "Animation speed",
+                    "Snappy is the crisp default; Smooth and Relaxed slow the motion down",
+                    ButtonGroup::new("animation-speed")
                         .small()
                         .outline()
                         .child(
-                            Button::new("anim-none")
-                                .label("None")
-                                .selected(app.menu_animation == crate::config::MenuAnimation::None),
+                            Button::new("speed-snappy")
+                                .label("Snappy")
+                                .selected(app.animation_speed == crate::config::AnimationSpeed::Snappy),
                         )
                         .child(
-                            Button::new("anim-windows")
-                                .label("Windows")
-                                .selected(app.menu_animation == crate::config::MenuAnimation::Windows),
+                            Button::new("speed-smooth")
+                                .label("Smooth")
+                                .selected(app.animation_speed == crate::config::AnimationSpeed::Smooth),
                         )
                         .child(
-                            Button::new("anim-fade")
-                                .label("Fade")
-                                .selected(app.menu_animation == crate::config::MenuAnimation::Fade),
+                            Button::new("speed-relaxed")
+                                .label("Relaxed")
+                                .selected(app.animation_speed == crate::config::AnimationSpeed::Relaxed),
                         )
                         .on_click(cx.listener(|this, indices: &Vec<usize>, _, cx| {
-                            let animation = match indices.first().copied() {
-                                Some(0) => crate::config::MenuAnimation::None,
-                                Some(1) => crate::config::MenuAnimation::Windows,
-                                Some(2) => crate::config::MenuAnimation::Fade,
+                            let speed = match indices.first().copied() {
+                                Some(0) => crate::config::AnimationSpeed::Snappy,
+                                Some(1) => crate::config::AnimationSpeed::Smooth,
+                                Some(2) => crate::config::AnimationSpeed::Relaxed,
                                 _ => return,
                             };
-                            this.set_menu_animation(animation, cx);
+                            this.set_animation_speed(speed, cx);
                         })),
                     theme,
                 )

@@ -186,6 +186,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) menu_density: registry::MenuDensity,
     pub(crate) hotkey_hint_style: config::HotkeyHintStyle,
     pub(crate) menu_animation: config::MenuAnimation,
+    pub(crate) animation_speed: config::AnimationSpeed,
     pub(crate) auto_startup: bool,
     pub(crate) start_in_tray: bool,
     pub(crate) close_to_tray: bool,
@@ -222,6 +223,7 @@ impl LynxMenuApp {
         let menu_density = config.menu_density;
         let hotkey_hint_style = config.hotkey_hint_style;
         let menu_animation = config.menu_animation;
+        let animation_speed = config.animation_speed;
         let auto_startup = config.auto_startup;
         let start_in_tray = config.start_in_tray;
         let close_to_tray = config.close_to_tray;
@@ -288,6 +290,7 @@ impl LynxMenuApp {
                 popup_menu::set_compact(&handle, initial_compact, cx);
                 popup_menu::set_hotkey_hint_style(&handle, hotkey_hint_style, cx);
                 popup_menu::set_menu_animation(&handle, menu_animation, cx);
+                popup_menu::set_animation_speed(&handle, animation_speed, cx);
                 popup_menu::sync_popup_theme(&handle, cx);
                 let _ = weak_warm.update(cx, |app, cx| {
                     app.popup_window = Some(handle);
@@ -374,6 +377,7 @@ impl LynxMenuApp {
             menu_density,
             hotkey_hint_style,
             menu_animation,
+            animation_speed,
             auto_startup,
             start_in_tray,
             close_to_tray,
@@ -734,6 +738,20 @@ impl LynxMenuApp {
         cx.notify();
     }
 
+    pub(crate) fn set_animation_speed(
+        &mut self,
+        speed: config::AnimationSpeed,
+        cx: &mut Context<Self>,
+    ) {
+        self.animation_speed = speed;
+        self.config.animation_speed = speed;
+        let _ = self.config.save();
+        if let Some(handle) = self.popup_window.as_ref() {
+            popup_menu::set_animation_speed(handle, speed, cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn toggle_auto_startup(&mut self, next: bool, cx: &mut Context<Self>) {
         match registry::sync_auto_startup(next) {
             Ok(()) => {
@@ -806,6 +824,7 @@ impl LynxMenuApp {
         self.menu_density = self.config.menu_density;
         self.hotkey_hint_style = self.config.hotkey_hint_style;
         self.menu_animation = self.config.menu_animation;
+        self.animation_speed = self.config.animation_speed;
         self.taskbar_menus = self.config.taskbar_menus;
         self.start_in_tray = self.config.start_in_tray;
         self.close_to_tray = self.config.close_to_tray;
@@ -818,6 +837,7 @@ impl LynxMenuApp {
             popup_menu::set_compact(handle, false, cx);
             popup_menu::set_hotkey_hint_style(handle, self.hotkey_hint_style, cx);
             popup_menu::set_menu_animation(handle, self.menu_animation, cx);
+            popup_menu::set_animation_speed(handle, self.animation_speed, cx);
             popup_menu::sync_popup_theme(handle, cx);
         }
         self.diagnostics = registry::collect_diagnostics();
