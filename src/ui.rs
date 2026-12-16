@@ -12,15 +12,17 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
     select::Select,
     sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem},
+    slider::{Slider, SliderState},
     status_bar::StatusBar,
     switch::Switch,
     tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, Context, Half as _, InteractiveElement as _, IntoElement, Keystroke, ObjectFit,
-    ParentElement as _, Rgba, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px, relative, rems,
+    AnyElement, Context, Entity, Half as _, Hsla, InteractiveElement as _, IntoElement, Keystroke,
+    ObjectFit, ParentElement as _, Rgba, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px, relative,
+    rems,
 };
 
 use crate::{
@@ -97,13 +99,23 @@ pub(crate) fn render_app(
         .child(render_status_bar(app, cx))
 }
 
+fn scaled_surface_opacity(window_opacity: u8, default_layer: f32) -> f32 {
+    let base = f32::from(window_opacity.min(100)) / 100.0;
+    (base * (default_layer / 0.84)).clamp(0.0, 1.0)
+}
+
+fn window_surface_bg(theme: &Theme, window_opacity: u8, default_layer: f32) -> Hsla {
+    let alpha = scaled_surface_opacity(window_opacity, default_layer);
+    if theme.is_dark() {
+        theme.group_box.opacity(alpha)
+    } else {
+        theme.popover.opacity(alpha)
+    }
+}
+
 fn render_title_bar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
     let theme = cx.theme();
-    let bar_bg = if theme.is_dark() {
-        theme.group_box.opacity(0.65)
-    } else {
-        theme.popover.opacity(0.65)
-    };
+    let bar_bg = window_surface_bg(theme, app.window_opacity, 0.65);
 
     // Keep TitleBar strictly non-interactive so Windows HTCAPTION dragging works across the bar.
     TitleBar::new()
@@ -164,11 +176,7 @@ fn render_sidebar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElem
     );
 
     let theme = cx.theme();
-    let sidebar_bg = if theme.is_dark() {
-        theme.group_box.opacity(0.77)
-    } else {
-        theme.popover.opacity(0.77)
-    };
+    let sidebar_bg = window_surface_bg(theme, app.window_opacity, 0.77);
     Sidebar::new("lynxmenu-sidebar")
         .w(rems(13.5))
         .bg(sidebar_bg)
@@ -210,11 +218,7 @@ fn render_main_pane(
     };
 
     let theme = cx.theme();
-    let pane_bg = if theme.is_dark() {
-        theme.group_box.opacity(0.84)
-    } else {
-        theme.popover.opacity(0.84)
-    };
+    let pane_bg = window_surface_bg(theme, app.window_opacity, 0.84);
     v_flex()
         .flex_1()
         .min_w_0()
@@ -293,11 +297,7 @@ fn render_status_bar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoE
         .child(key_cap("Ctrl", theme))
         .child(s.status_bypass_suffix);
 
-    let status_bg = if theme.is_dark() {
-        theme.group_box.opacity(0.65)
-    } else {
-        theme.popover.opacity(0.65)
-    };
+    let status_bg = window_surface_bg(theme, app.window_opacity, 0.65);
     let bar = StatusBar::new()
         .bg(status_bg)
         .text_color(theme.foreground.opacity(0.84))
@@ -390,6 +390,7 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
             ],
             theme,
             rtl,
+            app.window_opacity,
         ))
         .child(settings_card(
             s.card_startup_tray,
@@ -433,6 +434,7 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
             ],
             theme,
             rtl,
+            app.window_opacity,
         ))
         .child({
             let mut language_rows = vec![
@@ -461,7 +463,7 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
                     .into_any_element(),
                 );
             }
-            settings_card(s.card_language, language_rows, theme, rtl)
+            settings_card(s.card_language, language_rows, theme, rtl, app.window_opacity)
         })
 }
 
@@ -549,9 +551,31 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                     rtl,
                 )
                 .into_any_element(),
+                setting_row(
+                    s.window_opacity_title,
+                    s.window_opacity_desc,
+                    opacity_slider_control(
+                        &app.window_opacity_slider,
+                        app.window_opacity,
+                        theme,
+                        rtl,
+                    ),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
+                setting_row(
+                    s.menu_opacity_title,
+                    s.menu_opacity_desc,
+                    opacity_slider_control(&app.menu_opacity_slider, app.menu_opacity, theme, rtl),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
             ],
             theme,
             rtl,
+            app.window_opacity,
         ))
         .child(settings_card(
             s.card_menu_layout,
@@ -733,6 +757,7 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
             ],
             theme,
             rtl,
+            app.window_opacity,
         ))
 }
 
@@ -782,6 +807,7 @@ fn render_shortcuts_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl I
             ],
             theme,
             rtl,
+            app.window_opacity,
         ))
         .child(settings_card(
             s.card_app_shortcuts,
@@ -829,6 +855,7 @@ fn render_shortcuts_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl I
             ],
             theme,
             rtl,
+            app.window_opacity,
         ))
 }
 
@@ -1022,6 +1049,7 @@ fn render_integration_page(
             ],
             theme,
             rtl,
+            app.window_opacity,
         ))
         .child(section_block(
             s.section_diagnostics,
@@ -1127,6 +1155,7 @@ fn render_integration_page(
             ],
             theme,
             rtl,
+            app.window_opacity,
         ))
 }
 
@@ -1150,17 +1179,43 @@ fn section_block(
         .child(content)
 }
 
+fn opacity_slider_control(
+    state: &Entity<SliderState>,
+    value: u8,
+    theme: &Theme,
+    rtl: bool,
+) -> impl IntoElement {
+    h_flex()
+        .gap_3()
+        .items_center()
+        .when(rtl, |this| this.flex_row_reverse())
+        .child(Slider::new(state).w(rems(9.5)))
+        .child(
+            div()
+                .w(rems(2.5))
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .when(!rtl, |this| this.text_right())
+                .child(format!("{value}%")),
+        )
+}
+
 fn settings_card(
     title: &'static str,
     rows: Vec<AnyElement>,
     theme: &Theme,
     rtl: bool,
+    window_opacity: u8,
 ) -> impl IntoElement {
     let border = theme.border.opacity(0.85);
     let card_bg = if theme.is_dark() {
-        theme.secondary.opacity(0.55)
+        theme
+            .secondary
+            .opacity(scaled_surface_opacity(window_opacity, 0.55))
     } else {
-        theme.popover.opacity(0.92)
+        theme
+            .popover
+            .opacity(scaled_surface_opacity(window_opacity, 0.92))
     };
     let card = v_flex()
         .w_full()
@@ -1308,5 +1363,14 @@ mod tests {
         assert_eq!(Kbd::format(&Keystroke::parse("ctrl-1").unwrap()), "Ctrl+1");
         assert_eq!(Kbd::format(&Keystroke::parse("ctrl-q").unwrap()), "Ctrl+Q");
         assert_eq!(Kbd::format(&Keystroke::parse("cmd-x").unwrap()), "Win+X");
+    }
+
+    #[test]
+    fn window_opacity_scales_all_surfaces_proportionally() {
+        assert!((super::scaled_surface_opacity(84, 0.84) - 0.84).abs() < 1e-5);
+        assert!((super::scaled_surface_opacity(84, 0.77) - 0.77).abs() < 1e-5);
+        assert!((super::scaled_surface_opacity(84, 0.65) - 0.65).abs() < 1e-5);
+        assert_eq!(super::scaled_surface_opacity(0, 0.84), 0.0);
+        assert_eq!(super::scaled_surface_opacity(100, 0.92), 1.0);
     }
 }

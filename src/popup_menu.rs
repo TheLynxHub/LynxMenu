@@ -265,6 +265,15 @@ pub fn set_adapt_accent(handle: &PopupWindow, adapt: bool, cx: &mut App) {
     });
 }
 
+/// Sets the popup menu background tint opacity (`0..=100`).
+pub fn set_menu_opacity(handle: &PopupWindow, opacity: u8, cx: &mut App) {
+    let opacity = opacity.min(100);
+    handle.update(cx, |coord, cx| {
+        coord.menu_opacity = opacity;
+        cx.notify();
+    });
+}
+
 /// Switches popup menus between Standard (Windows 11 default) and Compact row spacing.
 pub fn set_compact(handle: &PopupWindow, compact: bool, cx: &mut App) {
     handle.update(cx, |coord, cx| {
@@ -516,17 +525,20 @@ fn compute_surface_tint(
     is_dark: bool,
     adapt_accent: bool,
     accent_palette: Option<crate::registry::WindowsAccentPalette>,
+    menu_opacity: u8,
+    theme: &gpui_kit::component::Theme,
 ) -> Hsla {
+    let alpha = f32::from(menu_opacity.min(100)) / 100.0;
     if adapt_accent && let Some(palette) = accent_palette {
         if is_dark {
-            // Deep Dark2 stop (~42% brightness) at 0.65 alpha keeps Win11's rich accent hue
-            // while letting ~35% of the blurred wallpaper shine through (not solid).
+            // Deep Dark2 stop (~42% brightness) keeps Win11's rich accent hue while letting the
+            // blurred wallpaper shine through according to `menu_opacity`.
             let (r, g, b) = palette.dark;
             return Rgba {
                 r: f32::from(r) * 0.42 / 255.0,
                 g: f32::from(g) * 0.42 / 255.0,
                 b: f32::from(b) * 0.42 / 255.0,
-                a: 0.65,
+                a: alpha,
             }
             .into();
         }
@@ -535,13 +547,21 @@ fn compute_surface_tint(
             r: f32::from(r) / 255.0,
             g: f32::from(g) / 255.0,
             b: f32::from(b) / 255.0,
-            a: 0.68,
+            a: alpha,
         }
         .into();
     }
 
-    // The system Acrylic backdrop already carries the native tint; any overlay re-washes it.
-    transparent_black()
+    if menu_opacity == 0 {
+        // Pure system Acrylic backdrop with no extra surface wash.
+        return transparent_black();
+    }
+
+    if is_dark {
+        theme.group_box.opacity(alpha)
+    } else {
+        theme.popover.opacity(alpha)
+    }
 }
 
 fn estimate_width(
@@ -1123,6 +1143,7 @@ pub struct PopupCoordinator {
     next_version: u64,
     icon_cache: HashMap<u64, Arc<RenderImage>>,
     adapt_accent: bool,
+    menu_opacity: u8,
     compact: bool,
     rtl: bool,
     font_family: SharedString,
@@ -1154,6 +1175,7 @@ impl PopupCoordinator {
             next_version: 1,
             icon_cache: HashMap::new(),
             adapt_accent: false,
+            menu_opacity: 65,
             compact: false,
             rtl: false,
             font_family: "Segoe UI Variable".into(),
@@ -2814,6 +2836,7 @@ impl Render for MenuPanelView {
         // Windows 11 WinUI 3 Acrylic tint & subtle surface tokens from `cx.theme()` semantic colors.
         let (
             adapt_accent,
+            menu_opacity,
             compact,
             rtl,
             font_family,
@@ -2852,6 +2875,7 @@ impl Render for MenuPanelView {
             };
             (
                 coord.adapt_accent,
+                coord.menu_opacity,
                 coord.compact,
                 coord.rtl,
                 coord.font_family.clone(),
@@ -2889,7 +2913,8 @@ impl Render for MenuPanelView {
             }
         });
         let metrics = MenuMetrics::for_density(compact);
-        let surface_tint = compute_surface_tint(is_dark, adapt_accent, accent_palette);
+        let surface_tint =
+            compute_surface_tint(is_dark, adapt_accent, accent_palette, menu_opacity, theme);
         let fg = theme.foreground;
         let disabled_fg = fg.opacity(0.38);
         let secondary_fg = fg.opacity(0.62);

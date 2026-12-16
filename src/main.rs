@@ -18,6 +18,7 @@ use gpui_kit::component::{
     ActiveTheme as _, IndexPath, Theme, ThemeMode, TitleBar, WindowExt as _,
     notification::Notification,
     select::{SelectEvent, SelectState},
+    slider::{SliderEvent, SliderState},
 };
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Image,
@@ -235,6 +236,10 @@ pub(crate) struct LynxMenuApp {
     pub(crate) language_select: Entity<SelectState<Vec<String>>>,
     pub(crate) theme_pref: registry::ThemePreference,
     pub(crate) adapt_accent: bool,
+    pub(crate) window_opacity: u8,
+    pub(crate) menu_opacity: u8,
+    pub(crate) window_opacity_slider: Entity<SliderState>,
+    pub(crate) menu_opacity_slider: Entity<SliderState>,
     pub(crate) menu_density: registry::MenuDensity,
     pub(crate) hotkey_hint_style: config::HotkeyHintStyle,
     pub(crate) menu_animation: config::MenuAnimation,
@@ -257,6 +262,8 @@ pub(crate) struct LynxMenuApp {
     shell_backend: Arc<shell_menu::ShellBackend>,
     _appearance_sub: Subscription,
     _language_sub: Subscription,
+    _window_opacity_sub: Subscription,
+    _menu_opacity_sub: Subscription,
     _pipe_task: Task<()>,
     _more_task: Task<()>,
     _taskbar_task: Task<()>,
@@ -279,6 +286,8 @@ impl LynxMenuApp {
         let rtl_layout = config.rtl_layout;
         i18n::set_active_language(language);
         let adapt_accent = config.adapt_accent;
+        let window_opacity = config.window_opacity.min(100);
+        let menu_opacity = config.menu_opacity.min(100);
         let menu_density = config.menu_density;
         let hotkey_hint_style = config.hotkey_hint_style;
         let menu_animation = config.menu_animation;
@@ -348,6 +357,7 @@ impl LynxMenuApp {
         popup_menu::warm_up_popup(
             move |handle, cx| {
                 popup_menu::set_adapt_accent(&handle, adapt_accent, cx);
+                popup_menu::set_menu_opacity(&handle, menu_opacity, cx);
                 popup_menu::set_compact(&handle, initial_compact, cx);
                 popup_menu::set_rtl(&handle, initial_rtl, cx);
                 popup_menu::set_font_family(&handle, initial_font, cx);
@@ -456,6 +466,46 @@ impl LynxMenuApp {
             },
         );
 
+        let window_opacity_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(f32::from(window_opacity))
+        });
+        let window_opacity_sub = cx.subscribe_in(
+            &window_opacity_slider,
+            window,
+            |this, _, event: &SliderEvent, _, cx| match event {
+                SliderEvent::Change(val) => {
+                    this.set_window_opacity(val.end().round() as u8, false, cx);
+                }
+                SliderEvent::Release(val) => {
+                    this.set_window_opacity(val.end().round() as u8, true, cx);
+                }
+            },
+        );
+
+        let menu_opacity_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(f32::from(menu_opacity))
+        });
+        let menu_opacity_sub = cx.subscribe_in(
+            &menu_opacity_slider,
+            window,
+            |this, _, event: &SliderEvent, _, cx| match event {
+                SliderEvent::Change(val) => {
+                    this.set_menu_opacity(val.end().round() as u8, false, cx);
+                }
+                SliderEvent::Release(val) => {
+                    this.set_menu_opacity(val.end().round() as u8, true, cx);
+                }
+            },
+        );
+
         Self {
             config,
             active_page: ui::AppPage::General,
@@ -468,6 +518,10 @@ impl LynxMenuApp {
             language_select,
             theme_pref,
             adapt_accent,
+            window_opacity,
+            menu_opacity,
+            window_opacity_slider,
+            menu_opacity_slider,
             menu_density,
             hotkey_hint_style,
             menu_animation,
@@ -490,6 +544,8 @@ impl LynxMenuApp {
             shell_backend,
             _appearance_sub: appearance_sub,
             _language_sub: language_sub,
+            _window_opacity_sub: window_opacity_sub,
+            _menu_opacity_sub: menu_opacity_sub,
             _pipe_task: pipe_task,
             _more_task: more_task,
             _taskbar_task: taskbar_task,
@@ -808,6 +864,39 @@ impl LynxMenuApp {
         cx.notify();
     }
 
+    pub(crate) fn set_window_opacity(
+        &mut self,
+        opacity: u8,
+        persist: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let opacity = opacity.min(100);
+        self.window_opacity = opacity;
+        if persist {
+            self.config.window_opacity = opacity;
+            let _ = self.config.save();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_menu_opacity(
+        &mut self,
+        opacity: u8,
+        persist: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let opacity = opacity.min(100);
+        self.menu_opacity = opacity;
+        if persist {
+            self.config.menu_opacity = opacity;
+            let _ = self.config.save();
+        }
+        if let Some(handle) = self.popup_window.as_ref() {
+            popup_menu::set_menu_opacity(handle, opacity, cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn set_hotkey_hint_style(
         &mut self,
         style: config::HotkeyHintStyle,
@@ -979,6 +1068,14 @@ impl LynxMenuApp {
         apply_language_font(self.language, popup.as_ref(), cx);
         set_window_dark_titlebar(window, cx.theme().is_dark());
         self.adapt_accent = self.config.adapt_accent;
+        self.window_opacity = self.config.window_opacity;
+        self.menu_opacity = self.config.menu_opacity;
+        self.window_opacity_slider.update(cx, |slider, cx| {
+            slider.set_value(f32::from(self.window_opacity), window, cx);
+        });
+        self.menu_opacity_slider.update(cx, |slider, cx| {
+            slider.set_value(f32::from(self.menu_opacity), window, cx);
+        });
         self.menu_density = self.config.menu_density;
         self.hotkey_hint_style = self.config.hotkey_hint_style;
         self.menu_animation = self.config.menu_animation;
@@ -993,6 +1090,7 @@ impl LynxMenuApp {
         taskbar_menu::set_active(self.installed && self.enabled);
         if let Some(handle) = self.popup_window.as_ref() {
             popup_menu::set_adapt_accent(handle, false, cx);
+            popup_menu::set_menu_opacity(handle, self.menu_opacity, cx);
             popup_menu::set_compact(handle, false, cx);
             popup_menu::set_rtl(handle, self.is_rtl(), cx);
             popup_menu::set_hotkey_hint_style(handle, self.hotkey_hint_style, cx);

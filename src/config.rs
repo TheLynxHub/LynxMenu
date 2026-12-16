@@ -126,6 +126,8 @@ pub struct Config {
     pub rtl_layout: bool,
     pub theme: ThemePreference,
     pub adapt_accent: bool,
+    pub window_opacity: u8,
+    pub menu_opacity: u8,
     pub menu_density: MenuDensity,
     pub hotkey_hint_style: HotkeyHintStyle,
     pub menu_animation: MenuAnimation,
@@ -148,6 +150,8 @@ impl Default for Config {
             rtl_layout: true,
             theme: ThemePreference::System,
             adapt_accent: false,
+            window_opacity: 84,
+            menu_opacity: 65,
             menu_density: MenuDensity::Standard,
             hotkey_hint_style: HotkeyHintStyle::Underline,
             menu_animation: MenuAnimation::None,
@@ -248,6 +252,8 @@ impl Config {
         self.rtl_layout = defaults.rtl_layout;
         self.theme = defaults.theme;
         self.adapt_accent = defaults.adapt_accent;
+        self.window_opacity = defaults.window_opacity;
+        self.menu_opacity = defaults.menu_opacity;
         self.menu_density = defaults.menu_density;
         self.hotkey_hint_style = defaults.hotkey_hint_style;
         self.menu_animation = defaults.menu_animation;
@@ -294,6 +300,8 @@ fn migrate_schema(cfg: &mut Config) {
         }
         cfg.version = 1;
     }
+    cfg.window_opacity = cfg.window_opacity.min(100);
+    cfg.menu_opacity = cfg.menu_opacity.min(100);
 }
 
 #[cfg(test)]
