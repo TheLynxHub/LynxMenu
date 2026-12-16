@@ -10,7 +10,7 @@ edition = "2024"
 
 [dependencies]
 async-channel = "2"
-gpui-kit = "0.13.0"
+gpui-kit = { version = "1.0.0", features = ["gpui-fast"] }
 raw-window-handle = "0.6"
 lynxmenu-protocol = { path = "crates/protocol" }
 serde_json = "1"
@@ -44,7 +44,7 @@ winresource = "0.1"
 [profile.dev.package."*"]
 opt-level = 2
 
-[profile.dev.package.gpui-pre]
+[profile.dev.package.gpui]
 opt-level = 3
 
 [profile.dev.package.gpui-component]
