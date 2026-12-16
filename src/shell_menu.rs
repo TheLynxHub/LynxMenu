@@ -98,8 +98,8 @@ pub const CMD_SHELL_EXT_BASE: u32 = 0x10000;
 
 /// Submenu labels used across instant construction and async hydration.
 pub const NEW_MENU_LABEL: &str = "New";
+#[cfg(test)]
 pub const APP_EXTENSIONS_LABEL: &str = "App extensions";
-pub const SHOW_MORE_OPTIONS_LABEL: &str = "Show more options";
 
 // Standard Windows ShellView (`SHELLDLL_DefView`) WM_COMMAND IDs (shlobj/shell32).
 const FCIDM_SHVIEW_DELETE: usize = 0x7011;
@@ -419,7 +419,7 @@ fn fallback_msg_id() -> u32 {
 fn loading_placeholder() -> MenuEntry {
     MenuEntry::Item {
         id: 0,
-        label: "Loading…".into(),
+        label: crate::i18n::active_language().strings().menu_loading.into(),
         shortcut: None,
         disabled: true,
         checked: false,
@@ -774,13 +774,14 @@ fn build_menu_with_hoisted(
     can_paste: bool,
     hoisted: Option<&HoistedSlots>,
 ) -> InstantMenuData {
+    let s = crate::i18n::active_language().strings();
     let app_ext_children = match hoisted {
         None => vec![loading_placeholder()],
         Some(h) => h.app_extensions.clone(),
     };
     let show_app_extensions = hoisted.is_none() || !app_ext_children.is_empty();
     let app_extensions = MenuEntry::Submenu {
-        label: APP_EXTENSIONS_LABEL.into(),
+        label: s.menu_app_extensions.into(),
         disabled: false,
         icon: Some(MenuIcon::Named("blocks".into())),
         mnemonic: Some('x'),
@@ -788,7 +789,7 @@ fn build_menu_with_hoisted(
     };
     let show_more_options = item(
         CMD_SHOW_MORE_OPTIONS,
-        "Show &more options",
+        s.menu_show_more_options,
         None,
         false,
         "square-arrow-out-up-right",
@@ -1272,9 +1273,10 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
         items.extend(primary_misc);
         items.push(MenuEntry::Separator);
     }
+    let s = crate::i18n::active_language().strings();
     if has_app_ext {
         items.push(MenuEntry::Submenu {
-            label: APP_EXTENSIONS_LABEL.into(),
+            label: s.menu_app_extensions.into(),
             disabled: false,
             icon: Some(MenuIcon::Named("blocks".into())),
             mnemonic: Some('x'),
@@ -1285,7 +1287,7 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
     if has_show_more {
         items.push(item(
             CMD_SHOW_MORE_OPTIONS,
-            SHOW_MORE_OPTIONS_LABEL,
+            s.menu_show_more_options,
             None,
             false,
             "square-arrow-out-up-right",

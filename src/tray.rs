@@ -123,12 +123,13 @@ fn copy_tip(buf: &mut [u16; 128], text: &str) {
 }
 
 pub fn status_label(installed: bool, enabled: bool) -> &'static str {
+    let s = crate::i18n::active_language().strings();
     if installed && enabled {
-        "Active"
+        s.tray_active
     } else if installed {
-        "Paused"
+        s.tray_paused
     } else {
-        "Not Installed"
+        s.tray_not_installed
     }
 }
 

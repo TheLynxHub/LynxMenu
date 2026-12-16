@@ -122,6 +122,8 @@ pub struct LegacyRegistryPrefs {
 #[serde(default)]
 pub struct Config {
     pub version: u32,
+    pub language: crate::i18n::LanguagePreference,
+    pub rtl_layout: bool,
     pub theme: ThemePreference,
     pub adapt_accent: bool,
     pub menu_density: MenuDensity,
@@ -142,6 +144,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             version: CURRENT_VERSION,
+            language: crate::i18n::LanguagePreference::System,
+            rtl_layout: true,
             theme: ThemePreference::System,
             adapt_accent: false,
             menu_density: MenuDensity::Standard,
@@ -240,6 +244,8 @@ impl Config {
     /// Restores user preferences to defaults while keeping profiles and exclusions intact.
     pub fn reset_preferences(&mut self) -> Result<(), String> {
         let defaults = Self::default();
+        self.language = defaults.language;
+        self.rtl_layout = defaults.rtl_layout;
         self.theme = defaults.theme;
         self.adapt_accent = defaults.adapt_accent;
         self.menu_density = defaults.menu_density;

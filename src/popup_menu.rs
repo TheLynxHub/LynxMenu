@@ -15,7 +15,7 @@ use gpui_kit::{
     Rgba, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _, StyledText, Subscription, Task, UnderlineStyle, WeakEntity, Window,
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div,
-    ease_out_quint, img, point, px, size, transparent_black,
+    ease_out_quint, img, point, prelude::FluentBuilder as _, px, size, transparent_black,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use lynxmenu_protocol::{
@@ -269,6 +269,22 @@ pub fn set_adapt_accent(handle: &PopupWindow, adapt: bool, cx: &mut App) {
 pub fn set_compact(handle: &PopupWindow, compact: bool, cx: &mut App) {
     handle.update(cx, |coord, cx| {
         coord.compact = compact;
+        cx.notify();
+    });
+}
+
+/// Enables or disables right-to-left (RTL) layout for popup menus.
+pub fn set_rtl(handle: &PopupWindow, rtl: bool, cx: &mut App) {
+    handle.update(cx, |coord, cx| {
+        coord.rtl = rtl;
+        cx.notify();
+    });
+}
+
+/// Sets the font family used by popup menus.
+pub fn set_font_family(handle: &PopupWindow, font_family: SharedString, cx: &mut App) {
+    handle.update(cx, |coord, cx| {
+        coord.font_family = font_family;
         cx.notify();
     });
 }
@@ -761,11 +777,25 @@ fn place_submenu_rect(
     overlap_px: i32,
     pad_top_px: i32,
     work: RECT,
+    rtl: bool,
 ) -> (i32, i32) {
     let (px, _py, pw, _ph) = parent_rect;
     let right_x = px + pw - overlap_px;
     let left_x = px - child_w + overlap_px;
-    let x = if right_x + child_w <= work.right {
+    let x = if rtl {
+        if left_x >= work.left {
+            left_x
+        } else if right_x + child_w <= work.right {
+            right_x
+        } else {
+            let max_x = (work.right - child_w).max(work.left);
+            if (px - work.left) >= (work.right - (px + pw)) {
+                left_x.clamp(work.left, max_x)
+            } else {
+                right_x.clamp(work.left, max_x)
+            }
+        }
+    } else if right_x + child_w <= work.right {
         right_x
     } else if left_x >= work.left {
         left_x
@@ -1094,6 +1124,8 @@ pub struct PopupCoordinator {
     icon_cache: HashMap<u64, Arc<RenderImage>>,
     adapt_accent: bool,
     compact: bool,
+    rtl: bool,
+    font_family: SharedString,
     hotkey_hint_style: crate::config::HotkeyHintStyle,
     menu_animation: crate::config::MenuAnimation,
     animation_speed: crate::config::AnimationSpeed,
@@ -1123,6 +1155,8 @@ impl PopupCoordinator {
             icon_cache: HashMap::new(),
             adapt_accent: false,
             compact: false,
+            rtl: false,
+            font_family: "Segoe UI Variable".into(),
             hotkey_hint_style: crate::config::HotkeyHintStyle::Underline,
             menu_animation: crate::config::MenuAnimation::None,
             animation_speed: crate::config::AnimationSpeed::Snappy,
@@ -1453,6 +1487,7 @@ impl PopupCoordinator {
                             overlap_px,
                             pad_top_px,
                             parent_work,
+                            self.rtl,
                         );
                         levels[1].parent_row = Some(new_parent_row);
                         levels[1].images = build_level_images(icon_cache, &children, cx);
@@ -1779,6 +1814,7 @@ impl PopupCoordinator {
                 overlap_px,
                 pad_top_px,
                 parent_work,
+                self.rtl,
             );
 
             let child_level = parent_level + 1;
@@ -2160,28 +2196,36 @@ impl PopupCoordinator {
                     self.set_highlight_edge(false, cx);
                     return;
                 }
-                "right" => {
-                    if let SessionMode::Ready {
-                        levels,
-                        active_level,
-                        ..
-                    } = &self.mode
-                        && let Some(panel) = levels.get(*active_level)
-                        && let Some(idx) = panel.highlighted
-                        && matches!(
-                            panel.items.get(idx),
-                            Some(MenuEntry::Submenu {
-                                disabled: false,
-                                children,
-                                ..
-                            }) if !children.is_empty()
-                        )
+                "right" | "left" => {
+                    let is_open_key = (key == "right" && !self.rtl) || (key == "left" && self.rtl);
+                    if is_open_key {
+                        if let SessionMode::Ready {
+                            levels,
+                            active_level,
+                            ..
+                        } = &self.mode
+                            && let Some(panel) = levels.get(*active_level)
+                            && let Some(idx) = panel.highlighted
+                            && matches!(
+                                panel.items.get(idx),
+                                Some(MenuEntry::Submenu {
+                                    disabled: false,
+                                    children,
+                                    ..
+                                }) if !children.is_empty()
+                            )
+                        {
+                            self.open_submenu_at(*active_level, idx, true, cx);
+                        }
+                    } else if let SessionMode::Ready { active_level, .. } = &self.mode
+                        && *active_level > 0
                     {
-                        self.open_submenu_at(*active_level, idx, true, cx);
+                        let target = *active_level;
+                        self.close_levels_from(target, cx);
                     }
                     return;
                 }
-                "left" | "backspace" => {
+                "backspace" => {
                     if let SessionMode::Ready { active_level, .. } = &self.mode
                         && *active_level > 0
                     {
@@ -2562,7 +2606,12 @@ fn render_hotkey_keycap(mnemonic: char, disabled: bool, fg: Hsla, is_dark: bool)
         .into_any_element()
 }
 
-fn render_menu_label(label: &str, mnemonic: Option<char>, accent_color: Option<Hsla>) -> AnyElement {
+fn render_menu_label(
+    label: &str,
+    mnemonic: Option<char>,
+    accent_color: Option<Hsla>,
+    rtl: bool,
+) -> AnyElement {
     if let Some(m) = mnemonic {
         let target = lowercase_char(m);
         if let Some((byte_idx, ch)) = label
@@ -2588,6 +2637,7 @@ fn render_menu_label(label: &str, mnemonic: Option<char>, accent_color: Option<H
             return div()
                 .truncate()
                 .min_w_0()
+                .when(rtl, |this| this.text_right())
                 .child(StyledText::new(SharedString::from(label.to_owned())).with_highlights([(range, style)]))
                 .into_any_element();
         }
@@ -2595,6 +2645,7 @@ fn render_menu_label(label: &str, mnemonic: Option<char>, accent_color: Option<H
     div()
         .truncate()
         .min_w_0()
+        .when(rtl, |this| this.text_right())
         .child(SharedString::from(label.to_owned()))
         .into_any_element()
 }
@@ -2764,6 +2815,8 @@ impl Render for MenuPanelView {
         let (
             adapt_accent,
             compact,
+            rtl,
+            font_family,
             hotkey_hint_style,
             menu_animation,
             animation_speed,
@@ -2800,6 +2853,8 @@ impl Render for MenuPanelView {
             (
                 coord.adapt_accent,
                 coord.compact,
+                coord.rtl,
+                coord.font_family.clone(),
                 coord.hotkey_hint_style,
                 coord.menu_animation,
                 coord.animation_speed,
@@ -2914,7 +2969,8 @@ impl Render for MenuPanelView {
                         .h(px(metrics.top_bar_height))
                         .px(px(ROW_MARGIN_X))
                         .py(px(3.))
-                        .items_center();
+                        .items_center()
+                        .when(rtl, |this| this.flex_row_reverse());
 
                     for (idx, action) in top_actions.into_iter().enumerate() {
                         let cached_img = top_images.get(idx).and_then(|i| i.as_ref());
@@ -3037,6 +3093,7 @@ impl Render for MenuPanelView {
                                 .gap(px(12.))
                                 .items_center()
                                 .justify_between()
+                                .when(rtl, |this| this.flex_row_reverse())
                                 .rounded(px(4.))
                                 .text_size(px(metrics.font_size))
                                 .text_color(if disabled { disabled_fg } else { fg })
@@ -3064,10 +3121,14 @@ impl Render for MenuPanelView {
 
                             let display_mnemonic = (show_underline || show_accent).then_some(mnemonic).flatten();
                             let row_accent = accent_hint_color.map(|c| if disabled { c.opacity(0.38) } else { c });
-                            let mut left = h_flex().flex_1().min_w_0().items_center();
+                            let mut left = h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .when(rtl, |this| this.flex_row_reverse());
                             match leading_layout {
                                 LeadingLayout::None => {
-                                    left = left.child(render_menu_label(&label, display_mnemonic, row_accent));
+                                    left = left.child(render_menu_label(&label, display_mnemonic, row_accent, rtl));
                                 }
                                 LeadingLayout::Single => {
                                     let icon_el = render_icon_slot(
@@ -3083,7 +3144,7 @@ impl Render for MenuPanelView {
                                     left = left
                                         .gap(px(12.))
                                         .child(icon_el)
-                                        .child(render_menu_label(&label, display_mnemonic, row_accent));
+                                        .child(render_menu_label(&label, display_mnemonic, row_accent, rtl));
                                 }
                                 LeadingLayout::CheckAndIcon => {
                                     let icon_el = render_icon_slot(
@@ -3102,20 +3163,25 @@ impl Render for MenuPanelView {
                                                 .gap(px(10.))
                                                 .items_center()
                                                 .flex_shrink_0()
-                                                .mr(px(12.))
+                                                .when(rtl, |this| this.flex_row_reverse().ml(px(12.)))
+                                                .when(!rtl, |this| this.mr(px(12.)))
                                                 .child(render_check_indicator(
                                                     checked, radio, icon_color,
                                                 ))
                                                 .child(icon_el),
                                         )
-                                        .child(render_menu_label(&label, display_mnemonic, row_accent));
+                                        .child(render_menu_label(&label, display_mnemonic, row_accent, rtl));
                                 }
                             }
 
                             let row = row.child(left);
                             let keycap_mnemonic = show_keycap.then_some(mnemonic).flatten();
                             let row = if shortcut.is_some() || keycap_mnemonic.is_some() {
-                                let mut right = h_flex().flex_shrink_0().items_center().gap(px(6.));
+                                let mut right = h_flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .when(rtl, |this| this.flex_row_reverse());
                                 if let Some(shortcut) = shortcut {
                                     right = right.child(
                                         div()
@@ -3168,6 +3234,7 @@ impl Render for MenuPanelView {
                                 .gap(px(12.))
                                 .items_center()
                                 .justify_between()
+                                .when(rtl, |this| this.flex_row_reverse())
                                 .rounded(px(4.))
                                 .text_size(px(metrics.font_size))
                                 .text_color(if !can_open { disabled_fg } else { fg })
@@ -3195,10 +3262,14 @@ impl Render for MenuPanelView {
 
                             let display_mnemonic = (show_underline || show_accent).then_some(mnemonic).flatten();
                             let row_accent = accent_hint_color.map(|c| if !can_open { c.opacity(0.38) } else { c });
-                            let mut sub_left = h_flex().flex_1().min_w_0().items_center();
+                            let mut sub_left = h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .when(rtl, |this| this.flex_row_reverse());
                             match leading_layout {
                                 LeadingLayout::None => {
-                                    sub_left = sub_left.child(render_menu_label(&label, display_mnemonic, row_accent));
+                                    sub_left = sub_left.child(render_menu_label(&label, display_mnemonic, row_accent, rtl));
                                 }
                                 LeadingLayout::Single => {
                                     let icon_el = render_icon_slot(
@@ -3214,7 +3285,7 @@ impl Render for MenuPanelView {
                                     sub_left = sub_left
                                         .gap(px(12.))
                                         .child(icon_el)
-                                        .child(render_menu_label(&label, display_mnemonic, row_accent));
+                                        .child(render_menu_label(&label, display_mnemonic, row_accent, rtl));
                                 }
                                 LeadingLayout::CheckAndIcon => {
                                     let icon_el = render_icon_slot(
@@ -3233,27 +3304,36 @@ impl Render for MenuPanelView {
                                                 .gap(px(10.))
                                                 .items_center()
                                                 .flex_shrink_0()
-                                                .mr(px(12.))
+                                                .when(rtl, |this| this.flex_row_reverse().ml(px(12.)))
+                                                .when(!rtl, |this| this.mr(px(12.)))
                                                 .child(render_check_indicator(
                                                     false, false, icon_color,
                                                 ))
                                                 .child(icon_el),
                                         )
-                                        .child(render_menu_label(&label, display_mnemonic, row_accent));
+                                        .child(render_menu_label(&label, display_mnemonic, row_accent, rtl));
                                 }
                             }
 
                             let keycap_mnemonic = show_keycap.then_some(mnemonic).flatten();
-                            let mut sub_right = h_flex().flex_shrink_0().items_center().gap(px(6.));
+                            let mut sub_right = h_flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap(px(6.))
+                                .when(rtl, |this| this.flex_row_reverse());
                             if let Some(m) = keycap_mnemonic {
                                 sub_right = sub_right.child(render_hotkey_keycap(
                                     m, !can_open, fg, is_dark,
                                 ));
                             }
                             sub_right = sub_right.child(
-                                Icon::new(IconName::ChevronRight)
-                                    .size(px(12.))
-                                    .text_color(if !can_open { disabled_fg } else { secondary_fg }),
+                                Icon::new(if rtl {
+                                    IconName::ChevronLeft
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .size(px(12.))
+                                .text_color(if !can_open { disabled_fg } else { secondary_fg }),
                             );
                             let row = row.child(sub_left).child(sub_right).into_any_element();
                             list = list.child(if stagger {
@@ -3282,7 +3362,7 @@ impl Render for MenuPanelView {
         let root = div()
             .id(("lynxmenu-popup-root", level))
             .size_full()
-            .font_family("Segoe UI Variable")
+            .font_family(font_family)
             .bg(surface_tint);
 
         let root = if needs_scroll {
@@ -3428,13 +3508,21 @@ mod tests {
             right: 1920,
             bottom: 1080,
         };
-        let (x, y) = place_submenu_rect((400, 200, 272, 300), 310, 256, 180, 2, 4, work);
+        let (x, y) = place_submenu_rect((400, 200, 272, 300), 310, 256, 180, 2, 4, work, false);
         assert_eq!((x, y), (670, 306));
 
         let (x_left, y_clamped) =
-            place_submenu_rect((1700, 800, 272, 260), 980, 256, 240, 2, 4, work);
+            place_submenu_rect((1700, 800, 272, 260), 980, 256, 240, 2, 4, work, false);
         assert_eq!(x_left, 1446);
         assert_eq!(y_clamped, 840);
+
+        let (x_rtl, _) =
+            place_submenu_rect((400, 200, 272, 300), 310, 256, 180, 2, 4, work, true);
+        assert_eq!(x_rtl, 146);
+
+        let (x_rtl_flip, _) =
+            place_submenu_rect((50, 200, 272, 300), 310, 256, 180, 2, 4, work, true);
+        assert_eq!(x_rtl_flip, 320);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 mod config;
 mod explorer_attach;
+mod i18n;
 mod pipe_server;
 mod popup_menu;
 mod registry;
@@ -14,12 +15,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use gpui_kit::component::{
-    ActiveTheme as _, Theme, ThemeMode, TitleBar, WindowExt as _, notification::Notification,
+    ActiveTheme as _, IndexPath, Theme, ThemeMode, TitleBar, WindowExt as _,
+    notification::Notification,
+    select::{SelectEvent, SelectState},
 };
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, FocusHandle, Image, ImageFormat,
-    IntoElement, KeyBinding, Render, RenderImage, Subscription, Task, TaskExt as _, Window,
-    WindowBounds, actions, px, size,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Image,
+    ImageFormat, IntoElement, KeyBinding, Render, RenderImage, SharedString, Subscription, Task,
+    TaskExt as _, Window, WindowBounds, actions, px, size,
 };
 use lynxmenu_protocol::{MenuEntry, MenuRequest, TPM_ALIGN_BOTTOM};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -46,6 +49,30 @@ actions!(
 );
 
 const APP_ICON_ICO: &[u8] = include_bytes!("../assets/icons/lynxmenu.ico");
+
+fn resolve_language_font(lang: i18n::Language, cx: &App) -> SharedString {
+    let available = cx.text_system().all_font_names();
+    let candidates = lang.font_candidates();
+    for &candidate in candidates {
+        if available.iter().any(|name| name.eq_ignore_ascii_case(candidate)) {
+            return candidate.into();
+        }
+    }
+    candidates[0].into()
+}
+
+fn apply_language_font(
+    lang: i18n::Language,
+    popup_window: Option<&popup_menu::PopupWindow>,
+    cx: &mut App,
+) -> SharedString {
+    let font = resolve_language_font(lang, cx);
+    Theme::global_mut(cx).font_family = font.clone();
+    if let Some(handle) = popup_window {
+        popup_menu::set_font_family(handle, font.clone(), cx);
+    }
+    font
+}
 
 fn apply_theme_preference(
     pref: registry::ThemePreference,
@@ -169,6 +196,13 @@ fn set_window_app_icon(window: &Window) {
     }
 }
 
+fn language_select_items(active: i18n::Language) -> Vec<String> {
+    i18n::LanguagePreference::ALL
+        .iter()
+        .map(|pref| pref.display_label(active))
+        .collect()
+}
+
 fn decode_brand_icon(cx: &App) -> Option<Arc<RenderImage>> {
     Image::from_bytes(ImageFormat::Ico, APP_ICON_ICO.to_vec())
         .to_image_data(cx.svg_renderer())
@@ -181,6 +215,10 @@ pub(crate) struct LynxMenuApp {
     pub(crate) installed: bool,
     pub(crate) enabled: bool,
     pub(crate) taskbar_menus: bool,
+    pub(crate) language_pref: i18n::LanguagePreference,
+    pub(crate) language: i18n::Language,
+    pub(crate) rtl_layout: bool,
+    pub(crate) language_select: Entity<SelectState<Vec<String>>>,
     pub(crate) theme_pref: registry::ThemePreference,
     pub(crate) adapt_accent: bool,
     pub(crate) menu_density: registry::MenuDensity,
@@ -204,6 +242,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) popup_window: Option<popup_menu::PopupWindow>,
     shell_backend: Arc<shell_menu::ShellBackend>,
     _appearance_sub: Subscription,
+    _language_sub: Subscription,
     _pipe_task: Task<()>,
     _more_task: Task<()>,
     _taskbar_task: Task<()>,
@@ -221,6 +260,10 @@ impl LynxMenuApp {
         let installed = registry::is_hook_installed();
         let enabled = registry::is_enabled();
         let taskbar_menus = config.taskbar_menus;
+        let language_pref = config.language;
+        let language = language_pref.resolve();
+        let rtl_layout = config.rtl_layout;
+        i18n::set_active_language(language);
         let adapt_accent = config.adapt_accent;
         let menu_density = config.menu_density;
         let hotkey_hint_style = config.hotkey_hint_style;
@@ -286,10 +329,14 @@ impl LynxMenuApp {
 
         let weak_warm = cx.weak_entity();
         let initial_compact = menu_density.is_compact();
+        let initial_rtl = language.is_rtl() && rtl_layout;
+        let initial_font = resolve_language_font(language, cx);
         popup_menu::warm_up_popup(
             move |handle, cx| {
                 popup_menu::set_adapt_accent(&handle, adapt_accent, cx);
                 popup_menu::set_compact(&handle, initial_compact, cx);
+                popup_menu::set_rtl(&handle, initial_rtl, cx);
+                popup_menu::set_font_family(&handle, initial_font, cx);
                 popup_menu::set_hotkey_hint_style(&handle, hotkey_hint_style, cx);
                 popup_menu::set_menu_animation(&handle, menu_animation, cx);
                 popup_menu::set_animation_speed(&handle, animation_speed, cx);
@@ -374,12 +421,37 @@ impl LynxMenuApp {
             }
         });
 
+        let lang_items = language_select_items(language);
+        let lang_index = i18n::LanguagePreference::ALL
+            .iter()
+            .position(|&p| p == language_pref)
+            .unwrap_or(0);
+        let language_select = cx.new(|cx| {
+            SelectState::new(lang_items, Some(IndexPath::new(lang_index)), window, cx)
+        });
+        let language_sub = cx.subscribe_in(
+            &language_select,
+            window,
+            |this, state, event: &SelectEvent<Vec<String>>, window, cx| {
+                if let SelectEvent::Confirm(_) = event
+                    && let Some(ix) = state.read(cx).selected_index(cx)
+                    && let Some(&pref) = i18n::LanguagePreference::ALL.get(ix.row)
+                {
+                    this.set_language_preference(pref, window, cx);
+                }
+            },
+        );
+
         Self {
             config,
             active_page: ui::AppPage::General,
             installed,
             enabled,
             taskbar_menus,
+            language_pref,
+            language,
+            rtl_layout,
+            language_select,
             theme_pref,
             adapt_accent,
             menu_density,
@@ -403,6 +475,7 @@ impl LynxMenuApp {
             popup_window: None,
             shell_backend,
             _appearance_sub: appearance_sub,
+            _language_sub: language_sub,
             _pipe_task: pipe_task,
             _more_task: more_task,
             _taskbar_task: taskbar_task,
@@ -456,13 +529,14 @@ impl LynxMenuApp {
             return;
         };
 
+        let s = self.language.strings();
         let status = tray::status_label(self.installed, self.enabled);
         let toggle_label = if !self.installed {
-            "Context Menu (Not Installed)"
+            s.tray_ctx_not_installed
         } else if self.enabled {
-            "Disable Context Menu"
+            s.tray_disable_ctx
         } else {
-            "Enable Context Menu"
+            s.tray_enable_ctx
         };
 
         let item = |id: u32, label: String, disabled: bool| MenuEntry::Item {
@@ -482,13 +556,13 @@ impl LynxMenuApp {
             top_actions: Vec::new(),
             items: vec![
                 item(0, format!("LynxMenu v{}", env!("CARGO_PKG_VERSION")), true),
-                item(0, format!("Status: {status}"), true),
+                item(0, self.language.fmt_status_line(status), true),
                 MenuEntry::Separator,
-                item(ID_SHOW, "Show LynxMenu".into(), false),
+                item(ID_SHOW, s.tray_show.into(), false),
                 item(ID_TOGGLE, toggle_label.into(), !self.installed),
-                item(ID_RESTART, "Restart Explorer".into(), false),
+                item(ID_RESTART, s.tray_restart_explorer.into(), false),
                 MenuEntry::Separator,
-                item(ID_EXIT, "Exit".into(), false),
+                item(ID_EXIT, s.tray_exit.into(), false),
             ],
             is_shell_menu: false,
             tpm_align: TPM_ALIGN_BOTTOM,
@@ -801,20 +875,69 @@ impl LynxMenuApp {
         cx.notify();
     }
 
+    pub(crate) fn is_rtl(&self) -> bool {
+        self.language.is_rtl() && self.rtl_layout
+    }
+
+    pub(crate) fn set_language_preference(
+        &mut self,
+        pref: i18n::LanguagePreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.language_pref = pref;
+        self.language = pref.resolve();
+        self.config.language = pref;
+        let _ = self.config.save();
+        i18n::set_active_language(self.language);
+        self.tray.update_status(self.installed, self.enabled);
+        let rtl = self.is_rtl();
+        let popup = self.popup_window.clone();
+        apply_language_font(self.language, popup.as_ref(), cx);
+        if let Some(handle) = popup.as_ref() {
+            popup_menu::set_rtl(handle, rtl, cx);
+        }
+        let items = language_select_items(self.language);
+        let lang_index = i18n::LanguagePreference::ALL
+            .iter()
+            .position(|&p| p == pref)
+            .unwrap_or(0);
+        self.language_select.update(cx, |select, cx| {
+            select.set_items(items, window, cx);
+            select.set_selected_index(Some(IndexPath::new(lang_index)), window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_rtl_layout(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.rtl_layout = next;
+        self.config.rtl_layout = next;
+        let _ = self.config.save();
+        let rtl = self.is_rtl();
+        if let Some(handle) = self.popup_window.as_ref() {
+            popup_menu::set_rtl(handle, rtl, cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn open_debug_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(err) = registry::open_debug_log() {
-            window.push_notification(Notification::error(err).title("Hook log"), cx);
+            window.push_notification(
+                Notification::error(err).title(self.language.strings().notif_hook_log),
+                cx,
+            );
         }
     }
 
     pub(crate) fn clear_debug_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let s = self.language.strings();
         match registry::clear_debug_log() {
             Ok(()) => {
                 self.diagnostics.debug_log_bytes = None;
-                window.push_notification(Notification::info("Debug log cleared"), cx);
+                window.push_notification(Notification::info(s.notif_log_cleared), cx);
             }
             Err(err) => {
-                window.push_notification(Notification::error(err).title("Hook log"), cx);
+                window.push_notification(Notification::error(err).title(s.notif_hook_log), cx);
             }
         }
         cx.notify();
@@ -827,8 +950,19 @@ impl LynxMenuApp {
             return;
         }
         let _ = registry::sync_debug_logging(self.config.debug_logging);
+        self.language_pref = self.config.language;
+        self.language = self.language_pref.resolve();
+        self.rtl_layout = self.config.rtl_layout;
+        i18n::set_active_language(self.language);
+        let lang_items = language_select_items(self.language);
+        self.language_select.update(cx, |select, cx| {
+            select.set_items(lang_items, window, cx);
+            select.set_selected_index(Some(IndexPath::new(0)), window, cx);
+        });
         self.theme_pref = self.config.theme;
         apply_theme_preference(self.theme_pref, Some(window), cx);
+        let popup = self.popup_window.clone();
+        apply_language_font(self.language, popup.as_ref(), cx);
         set_window_dark_titlebar(window, cx.theme().is_dark());
         self.adapt_accent = self.config.adapt_accent;
         self.menu_density = self.config.menu_density;
@@ -841,21 +975,27 @@ impl LynxMenuApp {
         self.close_to_tray_flag
             .store(self.config.close_to_tray, Ordering::Release);
         self.debug_logging = self.config.debug_logging;
+        self.tray.update_status(self.installed, self.enabled);
         taskbar_menu::set_active(self.installed && self.enabled);
         if let Some(handle) = self.popup_window.as_ref() {
             popup_menu::set_adapt_accent(handle, false, cx);
             popup_menu::set_compact(handle, false, cx);
+            popup_menu::set_rtl(handle, self.is_rtl(), cx);
             popup_menu::set_hotkey_hint_style(handle, self.hotkey_hint_style, cx);
             popup_menu::set_menu_animation(handle, self.menu_animation, cx);
             popup_menu::set_animation_speed(handle, self.animation_speed, cx);
             popup_menu::sync_popup_theme(handle, cx);
         }
         self.diagnostics = registry::collect_diagnostics();
-        window.push_notification(Notification::info("Preferences restored to defaults"), cx);
+        window.push_notification(
+            Notification::info(self.language.strings().notif_prefs_reset),
+            cx,
+        );
         cx.notify();
     }
 
     pub(crate) fn install_hook(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let s = self.language.strings();
         match registry::install_hook() {
             Ok(_) => {
                 self.installed = true;
@@ -867,8 +1007,7 @@ impl LynxMenuApp {
                 self.diagnostics = registry::collect_diagnostics();
                 if let Some(window) = window {
                     window.push_notification(
-                        Notification::success("Per-user shell hook installed")
-                            .title("Shell hook"),
+                        Notification::success(s.notif_hook_installed).title(s.card_shell_hook),
                         cx,
                     );
                 }
@@ -881,6 +1020,7 @@ impl LynxMenuApp {
     }
 
     pub(crate) fn uninstall_hook(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let s = self.language.strings();
         match registry::uninstall_hook() {
             Ok(()) => {
                 self.installed = false;
@@ -891,8 +1031,7 @@ impl LynxMenuApp {
                 self.diagnostics = registry::collect_diagnostics();
                 if let Some(window) = window {
                     window.push_notification(
-                        Notification::info("Shell hook removed; Windows 11 default menu restored")
-                            .title("Shell hook"),
+                        Notification::info(s.notif_hook_removed).title(s.card_shell_hook),
                         cx,
                     );
                 }
@@ -905,10 +1044,11 @@ impl LynxMenuApp {
     }
 
     pub(crate) fn reattach_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let s = self.language.strings();
         explorer_attach::poke();
         self.diagnostics = registry::collect_diagnostics();
         window.push_notification(
-            Notification::info("Scanned open File Explorer windows").title("Integration"),
+            Notification::info(s.notif_scanned_explorer).title(s.page_integration_title),
             cx,
         );
         cx.notify();
@@ -948,9 +1088,10 @@ impl LynxMenuApp {
             });
 
             if ok && let Some(handle) = notify_window {
+                let s = i18n::active_language().strings();
                 let _ = handle.update(cx, |_, window, cx| {
                     window.push_notification(
-                        Notification::info("File Explorer restarted").title("Integration"),
+                        Notification::info(s.notif_explorer_restarted).title(s.page_integration_title),
                         cx,
                     );
                 });
@@ -1001,6 +1142,8 @@ fn main() {
     let _ = registry::sync_debug_logging(cfg.debug_logging);
     let start_in_tray = cfg.start_in_tray;
     let initial_theme = cfg.theme;
+    let initial_lang = cfg.language.resolve();
+    i18n::set_active_language(initial_lang);
     let pipe_rx = pipe_server::start();
 
     gpui_kit::application()
@@ -1008,6 +1151,7 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             apply_theme_preference(initial_theme, None, cx);
+            apply_language_font(initial_lang, None, cx);
 
             cx.bind_keys([
                 KeyBinding::new("ctrl-1", NavGeneral, Some("LynxMenuApp")),
