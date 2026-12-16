@@ -55,6 +55,41 @@ const MENU_PAD_Y: f32 = 4.0;
 const ROW_MARGIN_X: f32 = 4.0;
 const SCREEN_MARGIN_Y: f32 = 16.0;
 const DEFAULT_LOADING_HEIGHT: f32 = 280.0;
+
+#[derive(Clone, Copy, Debug)]
+struct MenuMetrics {
+    top_bar_height: f32,
+    row_height: f32,
+    row_gap: f32,
+    menu_pad_y: f32,
+    font_size: f32,
+}
+
+impl MenuMetrics {
+    const STANDARD: Self = Self {
+        top_bar_height: TOP_BAR_HEIGHT,
+        row_height: ROW_HEIGHT,
+        row_gap: ROW_GAP,
+        menu_pad_y: MENU_PAD_Y,
+        font_size: 14.0,
+    };
+
+    const COMPACT: Self = Self {
+        top_bar_height: 46.0,
+        row_height: 25.0,
+        row_gap: 1.0,
+        menu_pad_y: 3.0,
+        font_size: 13.0,
+    };
+
+    const fn for_density(compact: bool) -> Self {
+        if compact {
+            Self::COMPACT
+        } else {
+            Self::STANDARD
+        }
+    }
+}
 const SUBMENU_OVERLAP: f32 = 2.0;
 const PRESHOW_WATCHDOG_MS: u64 = 900;
 const SUBMENU_OPEN_DELAY_MS: u64 = 120;
@@ -224,6 +259,14 @@ pub fn set_adapt_accent(handle: &PopupWindow, adapt: bool, cx: &mut App) {
     handle.update(cx, |coord, cx| {
         coord.adapt_accent = adapt;
         coord.accent_palette = accent_palette;
+        cx.notify();
+    });
+}
+
+/// Switches popup menus between Standard (Windows 11 default) and Compact row spacing.
+pub fn set_compact(handle: &PopupWindow, compact: bool, cx: &mut App) {
+    handle.update(cx, |coord, cx| {
+        coord.compact = compact;
         cx.notify();
     });
 }
@@ -482,30 +525,30 @@ fn estimate_width(top_actions: &[TopAction], entries: &[MenuEntry], is_root: boo
     w.clamp(MIN_SUBMENU_WIDTH, MAX_MENU_WIDTH).ceil()
 }
 
-fn top_bar_total_height(top_actions: &[TopAction]) -> f32 {
+fn top_bar_total_height(top_actions: &[TopAction], metrics: MenuMetrics) -> f32 {
     if top_actions.is_empty() {
         0.0
     } else {
-        TOP_BAR_HEIGHT + SEP_HEIGHT
+        metrics.top_bar_height + SEP_HEIGHT
     }
 }
 
-fn content_height(top_actions: &[TopAction], entries: &[MenuEntry]) -> f32 {
+fn content_height(top_actions: &[TopAction], entries: &[MenuEntry], metrics: MenuMetrics) -> f32 {
     let inner: f32 = entries
         .iter()
         .map(|e| match e {
             MenuEntry::Separator => SEP_HEIGHT,
-            MenuEntry::Item { .. } | MenuEntry::Submenu { .. } => ROW_HEIGHT,
+            MenuEntry::Item { .. } | MenuEntry::Submenu { .. } => metrics.row_height,
         })
         .sum();
-    let gaps = entries.len().saturating_sub(1) as f32 * ROW_GAP;
-    let bar = top_bar_total_height(top_actions);
+    let gaps = entries.len().saturating_sub(1) as f32 * metrics.row_gap;
+    let bar = top_bar_total_height(top_actions, metrics);
     let bar_gap = if bar > 0.0 && !entries.is_empty() {
-        ROW_GAP
+        metrics.row_gap
     } else {
         0.0
     };
-    bar + bar_gap + inner + gaps + MENU_PAD_Y * 2.0
+    bar + bar_gap + inner + gaps + metrics.menu_pad_y * 2.0
 }
 
 fn max_menu_height(work: RECT, scale: f32) -> f32 {
@@ -513,14 +556,25 @@ fn max_menu_height(work: RECT, scale: f32) -> f32 {
     (work_h - SCREEN_MARGIN_Y).max(200.0)
 }
 
-fn estimate_height(top_actions: &[TopAction], entries: &[MenuEntry], max_height: f32) -> f32 {
-    content_height(top_actions, entries).clamp(ROW_HEIGHT + MENU_PAD_Y * 2.0, max_height)
+fn estimate_height(
+    top_actions: &[TopAction],
+    entries: &[MenuEntry],
+    max_height: f32,
+    metrics: MenuMetrics,
+) -> f32 {
+    content_height(top_actions, entries, metrics)
+        .clamp(metrics.row_height + metrics.menu_pad_y * 2.0, max_height)
 }
 
-fn row_logical_y(top_actions: &[TopAction], entries: &[MenuEntry], row_idx: usize) -> f32 {
-    let mut y = MENU_PAD_Y + top_bar_total_height(top_actions);
+fn row_logical_y(
+    top_actions: &[TopAction],
+    entries: &[MenuEntry],
+    row_idx: usize,
+    metrics: MenuMetrics,
+) -> f32 {
+    let mut y = metrics.menu_pad_y + top_bar_total_height(top_actions, metrics);
     if !top_actions.is_empty() {
-        y += ROW_GAP;
+        y += metrics.row_gap;
     }
     for (i, entry) in entries.iter().enumerate() {
         if i == row_idx {
@@ -528,9 +582,9 @@ fn row_logical_y(top_actions: &[TopAction], entries: &[MenuEntry], row_idx: usiz
         }
         y += match entry {
             MenuEntry::Separator => SEP_HEIGHT,
-            MenuEntry::Item { .. } | MenuEntry::Submenu { .. } => ROW_HEIGHT,
+            MenuEntry::Item { .. } | MenuEntry::Submenu { .. } => metrics.row_height,
         };
-        y += ROW_GAP;
+        y += metrics.row_gap;
     }
     y
 }
@@ -975,6 +1029,7 @@ pub struct PopupCoordinator {
     next_version: u64,
     icon_cache: HashMap<u64, Arc<RenderImage>>,
     adapt_accent: bool,
+    compact: bool,
     accent_palette: Option<crate::registry::WindowsAccentPalette>,
     _watchdog: Option<Task<()>>,
     _hover_task: Option<Task<()>>,
@@ -999,6 +1054,7 @@ impl PopupCoordinator {
             next_version: 1,
             icon_cache: HashMap::new(),
             adapt_accent: false,
+            compact: false,
             accent_palette: None,
             _watchdog: None,
             _hover_task: None,
@@ -1141,10 +1197,15 @@ impl PopupCoordinator {
             _ => (req.x, req.y, None),
         };
 
+        let metrics = MenuMetrics::for_density(self.compact);
         let (work, scale) = monitor_work_and_scale(anchor_x, anchor_y);
         let logical_width = estimate_width(&req.top_actions, &req.items, true);
-        let logical_height =
-            estimate_height(&req.top_actions, &req.items, max_menu_height(work, scale));
+        let logical_height = estimate_height(
+            &req.top_actions,
+            &req.items,
+            max_menu_height(work, scale),
+            metrics,
+        );
         self.last_logical_height = logical_height;
 
         let width_px = (logical_width * scale).ceil() as i32;
@@ -1198,6 +1259,7 @@ impl PopupCoordinator {
         let mut reposition_level1: Option<(i32, i32, i32, i32)> = None;
         let mut hide_from: Option<usize> = None;
 
+        let metrics = MenuMetrics::for_density(self.compact);
         {
             let Self {
                 mode, icon_cache, ..
@@ -1237,6 +1299,7 @@ impl PopupCoordinator {
                 &top_actions,
                 &items,
                 max_menu_height(root.work, root.scale),
+                metrics,
             ) * root.scale)
                 .ceil() as i32;
             let (rx, ry, _) =
@@ -1283,10 +1346,13 @@ impl PopupCoordinator {
                         let parent_rect = levels[0].rect;
                         let parent_scale = levels[0].scale;
                         let parent_work = levels[0].work;
-                        let row_y =
-                            (row_logical_y(&levels[0].top_actions, &levels[0].items, new_parent_row)
-                                + scroll_y)
-                                .max(0.0);
+                        let row_y = (row_logical_y(
+                            &levels[0].top_actions,
+                            &levels[0].items,
+                            new_parent_row,
+                            metrics,
+                        ) + scroll_y)
+                            .max(0.0);
                         let row_top_px = parent_rect.1 + (row_y * parent_scale).round() as i32;
                         let child_w =
                             (estimate_width(&[], &children, false) * parent_scale).ceil() as i32;
@@ -1294,10 +1360,11 @@ impl PopupCoordinator {
                             &[],
                             &children,
                             max_menu_height(parent_work, parent_scale),
+                            metrics,
                         ) * parent_scale)
                             .ceil() as i32;
                         let overlap_px = (SUBMENU_OVERLAP * parent_scale).round() as i32;
-                        let pad_top_px = (MENU_PAD_Y * parent_scale).round() as i32;
+                        let pad_top_px = (metrics.menu_pad_y * parent_scale).round() as i32;
                         let (cx_pos, cy_pos) = place_submenu_rect(
                             parent_rect,
                             row_top_px,
@@ -1373,9 +1440,11 @@ impl PopupCoordinator {
             };
             let scale = root.scale;
             let work = root.work;
+            let metrics = MenuMetrics::for_density(self.compact);
             let w_px = (estimate_width(&[], &classic, true) * scale).ceil() as i32;
-            let h_px = (estimate_height(&[], &classic, max_menu_height(work, scale)) * scale)
-                .ceil() as i32;
+            let h_px =
+                (estimate_height(&[], &classic, max_menu_height(work, scale), metrics) * scale)
+                    .ceil() as i32;
             let (x, y, _) = place_rect(anchor.0, anchor.1, w_px, h_px, work, 0, Some(*flip));
             let images = build_level_images(icon_cache, &classic, cx);
 
@@ -1600,11 +1669,13 @@ impl PopupCoordinator {
                 return;
             }
 
+            let metrics = MenuMetrics::for_density(self.compact);
             let parent_rect = parent.rect;
             let parent_scale = parent.scale;
             let parent_work = parent.work;
             let visible_row_y =
-                (row_logical_y(&parent.top_actions, &parent.items, row_idx) + scroll_y).max(0.0);
+                (row_logical_y(&parent.top_actions, &parent.items, row_idx, metrics) + scroll_y)
+                    .max(0.0);
             let row_top_px = parent_rect.1 + (visible_row_y * parent_scale).round() as i32;
 
             let child_w = (estimate_width(&[], &children, false) * parent_scale).ceil() as i32;
@@ -1612,10 +1683,11 @@ impl PopupCoordinator {
                 &[],
                 &children,
                 max_menu_height(parent_work, parent_scale),
+                metrics,
             ) * parent_scale)
                 .ceil() as i32;
             let overlap_px = (SUBMENU_OVERLAP * parent_scale).round() as i32;
-            let pad_top_px = (MENU_PAD_Y * parent_scale).round() as i32;
+            let pad_top_px = (metrics.menu_pad_y * parent_scale).round() as i32;
             let (x, y) = place_submenu_rect(
                 parent_rect,
                 row_top_px,
@@ -2081,7 +2153,7 @@ impl MenuPanelView {
         });
     }
 
-    fn render_loading(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn render_loading(&self, metrics: MenuMetrics, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let divider = theme
             .foreground
@@ -2100,7 +2172,10 @@ impl MenuPanelView {
             Some(104.0),
         ];
 
-        let mut list = v_flex().w_full().py(px(MENU_PAD_Y)).gap(px(ROW_GAP));
+        let mut list = v_flex()
+            .w_full()
+            .py(px(metrics.menu_pad_y))
+            .gap(px(metrics.row_gap));
         for (i, width) in widths.iter().enumerate() {
             match width {
                 None => {
@@ -2111,7 +2186,7 @@ impl MenuPanelView {
                         h_flex()
                             .id(("skel-row", i))
                             .mx(px(ROW_MARGIN_X))
-                            .h(px(ROW_HEIGHT))
+                            .h(px(metrics.row_height))
                             .px(px(8.))
                             .gap(px(12.))
                             .items_center()
@@ -2132,14 +2207,16 @@ impl Render for MenuPanelView {
         let level = self.level;
 
         // Windows 11 WinUI 3 Acrylic tint & subtle surface tokens from `cx.theme()` semantic colors.
-        let (adapt_accent, accent_palette, target_version) = {
+        let (adapt_accent, compact, accent_palette, target_version) = {
             let coord = self.coordinator.read(cx);
             (
                 coord.adapt_accent,
+                coord.compact,
                 coord.accent_palette,
                 coord.panel_version(level),
             )
         };
+        let metrics = MenuMetrics::for_density(compact);
         let surface_tint = compute_surface_tint(is_dark, adapt_accent, accent_palette);
         let fg = theme.foreground;
         let disabled_fg = fg.opacity(0.38);
@@ -2168,7 +2245,7 @@ impl Render for MenuPanelView {
             SessionMode::Loading { .. } => PanelSnapshot::Hidden,
             SessionMode::Ready { levels, .. } => match levels.get(level) {
                 Some(panel) => PanelSnapshot::Ready {
-                    needs_scroll: content_height(&panel.top_actions, &panel.items)
+                    needs_scroll: content_height(&panel.top_actions, &panel.items, metrics)
                         > max_menu_height(panel.work, panel.scale),
                     top_actions: panel.top_actions.clone(),
                     top_images: panel.top_images.clone(),
@@ -2185,7 +2262,7 @@ impl Render for MenuPanelView {
 
         let body = match snapshot {
             PanelSnapshot::Hidden => div().size_full().into_any_element(),
-            PanelSnapshot::Loading => self.render_loading(cx).into_any_element(),
+            PanelSnapshot::Loading => self.render_loading(metrics, cx).into_any_element(),
             PanelSnapshot::Ready {
                 top_actions,
                 top_images,
@@ -2195,14 +2272,17 @@ impl Render for MenuPanelView {
                 open_child_row,
                 ..
             } => {
-                let mut list = v_flex().w_full().py(px(MENU_PAD_Y)).gap(px(ROW_GAP));
+                let mut list = v_flex()
+                    .w_full()
+                    .py(px(metrics.menu_pad_y))
+                    .gap(px(metrics.row_gap));
 
                 // Windows 11 24H2+ top command bar (icon above label + vertical dividers).
                 if !top_actions.is_empty() {
                     let count = top_actions.len();
                     let mut bar = h_flex()
                         .w_full()
-                        .h(px(TOP_BAR_HEIGHT))
+                        .h(px(metrics.top_bar_height))
                         .px(px(ROW_MARGIN_X))
                         .py(px(3.))
                         .items_center();
@@ -2309,13 +2389,13 @@ impl Render for MenuPanelView {
                             let row = h_flex()
                                 .id(("menu-item", (idx as u64) << 32 | u64::from(id)))
                                 .mx(px(ROW_MARGIN_X))
-                                .h(px(ROW_HEIGHT))
+                                .h(px(metrics.row_height))
                                 .px(row_px)
                                 .gap(px(12.))
                                 .items_center()
                                 .justify_between()
                                 .rounded(px(4.))
-                                .text_size(px(14.))
+                                .text_size(px(metrics.font_size))
                                 .text_color(if disabled { disabled_fg } else { fg })
                                 .bg(if is_highlighted && !disabled {
                                     hover_bg
@@ -2421,13 +2501,13 @@ impl Render for MenuPanelView {
                             let row = h_flex()
                                 .id(("menu-sub", idx))
                                 .mx(px(ROW_MARGIN_X))
-                                .h(px(ROW_HEIGHT))
+                                .h(px(metrics.row_height))
                                 .px(row_px)
                                 .gap(px(12.))
                                 .items_center()
                                 .justify_between()
                                 .rounded(px(4.))
-                                .text_size(px(14.))
+                                .text_size(px(metrics.font_size))
                                 .text_color(if !can_open { disabled_fg } else { fg })
                                 .bg(if is_highlighted && can_open {
                                     hover_bg
@@ -2656,8 +2736,15 @@ mod tests {
         }];
         assert_eq!(estimate_width(&actions, &items, true), 328.0);
         assert_eq!(
-            row_logical_y(&actions, &items, 0),
+            row_logical_y(&actions, &items, 0, MenuMetrics::STANDARD),
             MENU_PAD_Y + TOP_BAR_HEIGHT + SEP_HEIGHT + ROW_GAP
+        );
+        assert_eq!(
+            row_logical_y(&actions, &items, 0, MenuMetrics::COMPACT),
+            MenuMetrics::COMPACT.menu_pad_y
+                + MenuMetrics::COMPACT.top_bar_height
+                + SEP_HEIGHT
+                + MenuMetrics::COMPACT.row_gap
         );
     }
 
@@ -2748,6 +2835,13 @@ mod tests {
             radio: false,
             icon: Some(MenuIcon::Named("file-archive".into())),
         }];
-        assert_eq!(estimate_height(&[], &single_submenu, 500.0), 38.0);
+        assert_eq!(
+            estimate_height(&[], &single_submenu, 500.0, MenuMetrics::STANDARD),
+            38.0
+        );
+        assert_eq!(
+            estimate_height(&[], &single_submenu, 500.0, MenuMetrics::COMPACT),
+            31.0
+        );
     }
 }

@@ -2,16 +2,24 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use lynxmenu_protocol::{
-    CONTEXT_MENU_SCOPES, LYNXMENU_HANDLER_CLSID, REG_ADAPT_ACCENT_VALUE, REG_AUTO_STARTUP_VALUE,
-    REG_CLOSE_TO_TRAY_VALUE, REG_CONFIG_KEY, REG_ENABLED_VALUE, REG_HANDLER_CLSID_SUBKEY,
-    REG_HANDLER_INPROC_SUBKEY, REG_RUN_KEY, REG_RUN_VALUE_NAME, REG_START_IN_TRAY_VALUE,
-    REG_THEME_MODE_VALUE, REG_WIN11_MENU_KEYS,
+    CONTEXT_MENU_SCOPES, LYNXMENU_HANDLER_CLSID, PIPE_NAME, REG_ADAPT_ACCENT_VALUE,
+    REG_AUTO_STARTUP_VALUE, REG_CLOSE_TO_TRAY_VALUE, REG_CONFIG_KEY, REG_DEBUG_LOG_VALUE,
+    REG_ENABLED_VALUE, REG_HANDLER_CLSID_SUBKEY, REG_HANDLER_INPROC_SUBKEY,
+    REG_MENU_DENSITY_VALUE, REG_RUN_KEY, REG_RUN_VALUE_NAME, REG_START_IN_TRAY_VALUE,
+    REG_TASKBAR_MENU_VALUE, REG_THEME_MODE_VALUE, REG_WIN11_MENU_KEYS,
+};
+use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, PROCESSENTRY32W,
+    Process32FirstW, Process32NextW, TH32CS_SNAPMODULE, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE,
     REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
     RegDeleteTreeW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::PCWSTR;
 
 fn wide_null(s: &str) -> Vec<u16> {
@@ -268,6 +276,210 @@ pub fn set_adapt_accent_color(enabled: bool) -> Result<(), String> {
     write_hkcu_dword(REG_CONFIG_KEY, REG_ADAPT_ACCENT_VALUE, u32::from(enabled))
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MenuDensity {
+    #[default]
+    Standard,
+    Compact,
+}
+
+impl MenuDensity {
+    pub fn from_reg_dword(value: u32) -> Self {
+        match value {
+            1 => Self::Compact,
+            _ => Self::Standard,
+        }
+    }
+
+    pub fn to_reg_dword(self) -> u32 {
+        match self {
+            Self::Standard => 0,
+            Self::Compact => 1,
+        }
+    }
+
+    pub fn is_compact(self) -> bool {
+        matches!(self, Self::Compact)
+    }
+}
+
+pub fn menu_density() -> MenuDensity {
+    read_hkcu_dword(REG_CONFIG_KEY, REG_MENU_DENSITY_VALUE)
+        .map(MenuDensity::from_reg_dword)
+        .unwrap_or_default()
+}
+
+pub fn set_menu_density(density: MenuDensity) -> Result<(), String> {
+    write_hkcu_dword(REG_CONFIG_KEY, REG_MENU_DENSITY_VALUE, density.to_reg_dword())
+}
+
+pub fn taskbar_menus() -> bool {
+    read_hkcu_bool_default_true(REG_TASKBAR_MENU_VALUE)
+}
+
+pub fn set_taskbar_menus(enabled: bool) -> Result<(), String> {
+    write_hkcu_dword(REG_CONFIG_KEY, REG_TASKBAR_MENU_VALUE, u32::from(enabled))
+}
+
+pub fn debug_logging() -> bool {
+    read_hkcu_dword(REG_CONFIG_KEY, REG_DEBUG_LOG_VALUE).is_some_and(|v| v != 0)
+}
+
+pub fn set_debug_logging(enabled: bool) -> Result<(), String> {
+    write_hkcu_dword(REG_CONFIG_KEY, REG_DEBUG_LOG_VALUE, u32::from(enabled))
+}
+
+pub fn debug_log_path() -> PathBuf {
+    std::env::temp_dir().join("lynxmenu_hook.log")
+}
+
+pub fn debug_log_size() -> Option<u64> {
+    std::fs::metadata(debug_log_path()).ok().map(|m| m.len())
+}
+
+pub fn clear_debug_log() -> Result<(), String> {
+    let path = debug_log_path();
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("Failed to clear log: {err}")),
+    }
+}
+
+pub fn open_debug_log() -> Result<(), String> {
+    let path = debug_log_path();
+    if !path.exists() {
+        std::fs::write(&path, "").map_err(|e| format!("Failed to create log file: {e}"))?;
+    }
+    let op = wide_null("open");
+    let file = wide_null(&path.to_string_lossy());
+    let ret = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(op.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if ret.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!("Failed to open {}", path.display()))
+    }
+}
+
+/// Resets user preferences (appearance, density, tray, taskbar, and debug logging) to defaults
+/// without uninstalling the Explorer shell hook.
+pub fn reset_preferences() -> Result<(), String> {
+    set_theme_preference(ThemePreference::System)?;
+    set_adapt_accent_color(false)?;
+    set_menu_density(MenuDensity::Standard)?;
+    set_taskbar_menus(true)?;
+    set_start_in_tray(true)?;
+    set_close_to_tray(true)?;
+    set_debug_logging(false)?;
+    Ok(())
+}
+
+/// Read-only check for whether any running `explorer.exe` process has `lynxmenu_hook.dll` loaded.
+pub fn is_explorer_hook_loaded() -> bool {
+    let Ok(proc_snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return false;
+    };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut found = false;
+    if unsafe { Process32FirstW(proc_snap, &raw mut entry) }.is_ok() {
+        loop {
+            let name_len = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let exe = String::from_utf16_lossy(&entry.szExeFile[..name_len]);
+            if exe.eq_ignore_ascii_case("explorer.exe")
+                && process_has_module(entry.th32ProcessID, "lynxmenu_hook.dll")
+            {
+                found = true;
+                break;
+            }
+            if unsafe { Process32NextW(proc_snap, &raw mut entry) }.is_err() {
+                break;
+            }
+        }
+    }
+    let _ = unsafe { CloseHandle(proc_snap) };
+    found
+}
+
+fn process_has_module(pid: u32, needle: &str) -> bool {
+    let Ok(mod_snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid) }) else {
+        return false;
+    };
+    let mut entry = MODULEENTRY32W {
+        dwSize: size_of::<MODULEENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut found = false;
+    if unsafe { Module32FirstW(mod_snap, &raw mut entry) }.is_ok() {
+        loop {
+            let len = entry
+                .szModule
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szModule.len());
+            let module = String::from_utf16_lossy(&entry.szModule[..len]);
+            if module.eq_ignore_ascii_case(needle) {
+                found = true;
+                break;
+            }
+            if unsafe { Module32NextW(mod_snap, &raw mut entry) }.is_err() {
+                break;
+            }
+        }
+    }
+    let _ = unsafe { CloseHandle(mod_snap) };
+    found
+}
+
+#[derive(Clone, Debug)]
+pub struct DiagnosticsSnapshot {
+    pub hook_dll_path: PathBuf,
+    pub hook_dll_exists: bool,
+    pub registered_dll_path: Option<String>,
+    pub registered_path_matches: bool,
+    pub win11_override_active: bool,
+    pub explorer_hook_loaded: bool,
+    pub pipe_name: &'static str,
+    pub debug_log_bytes: Option<u64>,
+    pub accent_palette: Option<WindowsAccentPalette>,
+}
+
+/// Collects a read-only snapshot of LynxMenu's shell hook, registry, Explorer module, and log state.
+pub fn collect_diagnostics() -> DiagnosticsSnapshot {
+    let hook_dll_path = hook_dll_path();
+    let hook_dll_exists = hook_dll_path.exists();
+    let registered_dll_path = registered_dll_path();
+    let registered_path_matches = registered_dll_path
+        .as_deref()
+        .is_some_and(|reg| Path::new(reg).eq(&hook_dll_path));
+    DiagnosticsSnapshot {
+        hook_dll_path,
+        hook_dll_exists,
+        registered_dll_path,
+        registered_path_matches,
+        win11_override_active: has_win11_classic_override(),
+        explorer_hook_loaded: is_explorer_hook_loaded(),
+        pipe_name: PIPE_NAME,
+        debug_log_bytes: debug_log_size(),
+        accent_palette: windows_accent_palette(),
+    }
+}
+
 fn read_hkcu_bool_default_true(value_name: &str) -> bool {
     read_hkcu_dword(REG_CONFIG_KEY, value_name).is_none_or(|v| v != 0)
 }
@@ -480,7 +692,7 @@ fn write_hkcu_sz(subkey: &str, value_name: Option<&str>, data: &str) -> Result<(
 
 #[cfg(test)]
 mod tests {
-    use super::ThemePreference;
+    use super::{MenuDensity, ThemePreference};
 
     #[test]
     fn theme_preference_roundtrips_registry_dwords() {
@@ -493,6 +705,17 @@ mod tests {
             assert_eq!(ThemePreference::from_reg_dword(pref.to_reg_dword()), pref);
         }
         assert_eq!(ThemePreference::from_reg_dword(99), ThemePreference::System);
+    }
+
+    #[test]
+    fn menu_density_roundtrips_registry_dwords() {
+        assert_eq!(MenuDensity::default(), MenuDensity::Standard);
+        for density in [MenuDensity::Standard, MenuDensity::Compact] {
+            assert_eq!(MenuDensity::from_reg_dword(density.to_reg_dword()), density);
+        }
+        assert!(!MenuDensity::Standard.is_compact());
+        assert!(MenuDensity::Compact.is_compact());
+        assert_eq!(MenuDensity::from_reg_dword(99), MenuDensity::Standard);
     }
 
     #[test]

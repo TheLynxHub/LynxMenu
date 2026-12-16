@@ -20,6 +20,10 @@ pub const REG_ENABLED_VALUE: &str = "Enabled";
 pub const REG_THEME_MODE_VALUE: &str = "ThemeMode";
 /// Optional DWORD (`1`) under `HKCU\Software\LynxMenu` to tint the popup surface with the Windows accent color.
 pub const REG_ADAPT_ACCENT_VALUE: &str = "AdaptAccent";
+/// Optional DWORD under `HKCU\Software\LynxMenu` for menu row density (`0` = standard, `1` = compact).
+pub const REG_MENU_DENSITY_VALUE: &str = "MenuDensity";
+/// Optional DWORD under `HKCU\Software\LynxMenu` for replacing Taskbar & Win+X menus (default `1`).
+pub const REG_TASKBAR_MENU_VALUE: &str = "TaskbarMenu";
 /// Optional DWORD (`1`) under `HKCU\Software\LynxMenu` to enable per-click hook trace logging.
 pub const REG_DEBUG_LOG_VALUE: &str = "DebugLog";
 /// Optional DWORD under `HKCU\Software\LynxMenu` for launching LynxMenu on Windows sign-in (default `1`).
