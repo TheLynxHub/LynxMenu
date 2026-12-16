@@ -142,6 +142,7 @@ enum TerminalIconCache {
 #[derive(Default)]
 struct PrimaryVerbCache {
     by_ext: HashMap<String, Option<(String, Option<MenuIcon>)>>,
+    open_with_by_ext: HashMap<String, bool>,
     common_fallback: Option<(String, Option<MenuIcon>)>,
     last_seen_label: Option<String>,
 }
@@ -192,6 +193,31 @@ fn store_primary_app_verb(path: &Path, entry: Option<&MenuEntry>) {
             }
         }
         cache.by_ext.insert(file_ext_key(path), val);
+    }
+}
+
+fn should_show_instant_open_with(path: &Path) -> bool {
+    let key = file_ext_key(path);
+    if matches!(
+        key.as_str(),
+        "lnk" | "exe" | "bat" | "cmd" | "com" | "msi" | "scr" | "cpl" | "pif" | "url"
+    ) {
+        return false;
+    }
+    PRIMARY_APP_VERB_CACHE
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref()?.open_with_by_ext.get(&key).copied())
+        .unwrap_or(true)
+}
+
+fn store_open_with_support(path: &Path, supported: bool) {
+    if let Ok(mut guard) = PRIMARY_APP_VERB_CACHE.lock() {
+        let cache = guard.get_or_insert_with(PrimaryVerbCache::default);
+        if cache.open_with_by_ext.len() >= 128 {
+            cache.open_with_by_ext.clear();
+        }
+        cache.open_with_by_ext.insert(file_ext_key(path), supported);
     }
 }
 
@@ -931,12 +957,15 @@ fn build_menu_with_hoisted(
         }
     } else if single {
         match hoisted {
-            None => entries.push(MenuEntry::Submenu {
-                label: "Open with".into(),
-                disabled: false,
-                icon: Some(MenuIcon::Named("app-window".into())),
-                children: vec![loading_placeholder()],
-            }),
+            None if should_show_instant_open_with(&target.selected[0]) => {
+                entries.push(MenuEntry::Submenu {
+                    label: "Open with".into(),
+                    disabled: false,
+                    icon: Some(MenuIcon::Named("app-window".into())),
+                    children: vec![loading_placeholder()],
+                });
+            }
+            None => {}
             Some(h) => {
                 if let Some(ow) = &h.open_with {
                     entries.push(ow.clone());
@@ -1920,6 +1949,7 @@ fn handle_ext_job(
             let hoisted = partition_ext_entries(&target, tagged);
             if target.selected.len() == 1 && !target.selected[0].is_dir() {
                 store_primary_app_verb(&target.selected[0], hoisted.primary_app_verbs.first());
+                store_open_with_support(&target.selected[0], hoisted.open_with.is_some());
             }
             let hydrated = build_menu_with_hoisted(&target, can_paste, Some(&hoisted));
 
@@ -3120,6 +3150,18 @@ mod tests {
         another.selected = vec![PathBuf::from(r"C:\Temp\README.md")];
         let cleared_menu = build_instant_menu(&another, false);
         assert!(!cleared_menu.items.iter().any(|e| matches!(e, MenuEntry::Item { label, .. } if label == "Edit with Notepad++")));
+
+        // Shortcuts/executables never show "Open with", and extensions observed without it stay hidden.
+        let mut lnk = another.clone();
+        lnk.selected = vec![PathBuf::from(r"C:\Users\Test\Desktop\App.lnk")];
+        let lnk_menu = build_instant_menu(&lnk, false);
+        assert!(!lnk_menu.items.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "Open with")));
+
+        let mut custom = another;
+        custom.selected = vec![PathBuf::from(r"C:\Temp\archive.customext")];
+        store_open_with_support(&custom.selected[0], false);
+        let custom_menu = build_instant_menu(&custom, false);
+        assert!(!custom_menu.items.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "Open with")));
     }
 
     #[test]
