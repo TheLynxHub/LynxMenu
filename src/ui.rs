@@ -71,7 +71,9 @@ pub(crate) fn render_app(
         .text_color(theme.foreground)
         .track_focus(&app.focus_handle)
         .key_context("LynxMenuApp")
-        .on_action(cx.listener(|this, _: &NavGeneral, _, cx| this.select_page(AppPage::General, cx)))
+        .on_action(
+            cx.listener(|this, _: &NavGeneral, _, cx| this.select_page(AppPage::General, cx)),
+        )
         .on_action(
             cx.listener(|this, _: &NavAppearance, _, cx| this.select_page(AppPage::Appearance, cx)),
         )
@@ -98,9 +100,9 @@ pub(crate) fn render_app(
 fn render_title_bar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
     let theme = cx.theme();
     let bar_bg = if theme.is_dark() {
-        theme.group_box.opacity(0.55)
+        theme.group_box.opacity(0.65)
     } else {
-        theme.popover.opacity(0.78)
+        theme.popover.opacity(0.65)
     };
 
     // Keep TitleBar strictly non-interactive so Windows HTCAPTION dragging works across the bar.
@@ -163,9 +165,9 @@ fn render_sidebar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElem
 
     let theme = cx.theme();
     let sidebar_bg = if theme.is_dark() {
-        theme.group_box.opacity(0.52)
+        theme.group_box.opacity(0.77)
     } else {
-        theme.popover.opacity(0.74)
+        theme.popover.opacity(0.77)
     };
     Sidebar::new("lynxmenu-sidebar")
         .w(rems(13.5))
@@ -209,7 +211,7 @@ fn render_main_pane(
 
     let theme = cx.theme();
     let pane_bg = if theme.is_dark() {
-        theme.group_box.opacity(0.68)
+        theme.group_box.opacity(0.84)
     } else {
         theme.popover.opacity(0.84)
     };
@@ -292,9 +294,9 @@ fn render_status_bar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoE
         .child(s.status_bypass_suffix);
 
     let status_bg = if theme.is_dark() {
-        theme.group_box.opacity(0.55)
+        theme.group_box.opacity(0.65)
     } else {
-        theme.popover.opacity(0.78)
+        theme.popover.opacity(0.65)
     };
     let bar = StatusBar::new()
         .bg(status_bg)
@@ -589,9 +591,9 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                         .small()
                         .outline()
                         .child(
-                            Button::new("hotkey-off")
-                                .label(s.hotkey_off)
-                                .selected(app.hotkey_hint_style == crate::config::HotkeyHintStyle::Off),
+                            Button::new("hotkey-off").label(s.hotkey_off).selected(
+                                app.hotkey_hint_style == crate::config::HotkeyHintStyle::Off,
+                            ),
                         )
                         .child(
                             Button::new("hotkey-underline")
@@ -605,8 +607,7 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                             Button::new("hotkey-accent")
                                 .label(s.hotkey_accent)
                                 .selected(
-                                    app.hotkey_hint_style
-                                        == crate::config::HotkeyHintStyle::Accent,
+                                    app.hotkey_hint_style == crate::config::HotkeyHintStyle::Accent,
                                 ),
                         )
                         .child(
@@ -659,30 +660,25 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                             ButtonGroup::new("menu-animation")
                                 .small()
                                 .outline()
-                                .child(
-                                    Button::new("anim-none")
-                                        .label(s.anim_none)
-                                        .selected(app.menu_animation == crate::config::MenuAnimation::None),
-                                )
-                                .child(
-                                    Button::new("anim-windows")
-                                        .label(s.anim_windows)
-                                        .selected(app.menu_animation == crate::config::MenuAnimation::Windows),
-                                )
-                                .child(
-                                    Button::new("anim-fade")
-                                        .label(s.anim_fade)
-                                        .selected(app.menu_animation == crate::config::MenuAnimation::Fade),
-                                )
-                                .child(
-                                    Button::new("anim-slide")
-                                        .label(s.anim_slide)
-                                        .selected(app.menu_animation == crate::config::MenuAnimation::Slide),
-                                )
+                                .child(Button::new("anim-none").label(s.anim_none).selected(
+                                    app.menu_animation == crate::config::MenuAnimation::None,
+                                ))
+                                .child(Button::new("anim-windows").label(s.anim_windows).selected(
+                                    app.menu_animation == crate::config::MenuAnimation::Windows,
+                                ))
+                                .child(Button::new("anim-fade").label(s.anim_fade).selected(
+                                    app.menu_animation == crate::config::MenuAnimation::Fade,
+                                ))
+                                .child(Button::new("anim-slide").label(s.anim_slide).selected(
+                                    app.menu_animation == crate::config::MenuAnimation::Slide,
+                                ))
                                 .child(
                                     Button::new("anim-staggered")
                                         .label(s.anim_staggered)
-                                        .selected(app.menu_animation == crate::config::MenuAnimation::Staggered),
+                                        .selected(
+                                            app.menu_animation
+                                                == crate::config::MenuAnimation::Staggered,
+                                        ),
                                 )
                                 .on_click(cx.listener(|this, indices: &Vec<usize>, _, cx| {
                                     let animation = match indices.first().copied() {
@@ -705,19 +701,21 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                         .small()
                         .outline()
                         .child(
-                            Button::new("speed-snappy")
-                                .label(s.speed_snappy)
-                                .selected(app.animation_speed == crate::config::AnimationSpeed::Snappy),
+                            Button::new("speed-snappy").label(s.speed_snappy).selected(
+                                app.animation_speed == crate::config::AnimationSpeed::Snappy,
+                            ),
                         )
                         .child(
-                            Button::new("speed-smooth")
-                                .label(s.speed_smooth)
-                                .selected(app.animation_speed == crate::config::AnimationSpeed::Smooth),
+                            Button::new("speed-smooth").label(s.speed_smooth).selected(
+                                app.animation_speed == crate::config::AnimationSpeed::Smooth,
+                            ),
                         )
                         .child(
                             Button::new("speed-relaxed")
                                 .label(s.speed_relaxed)
-                                .selected(app.animation_speed == crate::config::AnimationSpeed::Relaxed),
+                                .selected(
+                                    app.animation_speed == crate::config::AnimationSpeed::Relaxed,
+                                ),
                         )
                         .on_click(cx.listener(|this, indices: &Vec<usize>, _, cx| {
                             let speed = match indices.first().copied() {
@@ -1035,16 +1033,18 @@ fn render_integration_page(
                     DescriptionItem::new(s.diag_hook_dll)
                         .value(mono_value("diag-dll", dll_status, theme)),
                 )
-                .child(
-                    DescriptionItem::new(s.diag_com_handler)
-                        .value(mono_value("diag-handler", handler_status, theme)),
-                )
+                .child(DescriptionItem::new(s.diag_com_handler).value(mono_value(
+                    "diag-handler",
+                    handler_status,
+                    theme,
+                )))
                 .child(DescriptionItem::new(s.diag_win11_override).value(win11_status))
                 .child(DescriptionItem::new(s.diag_explorer_module).value(explorer_status))
-                .child(
-                    DescriptionItem::new(s.diag_named_pipe)
-                        .value(mono_value("diag-pipe", diag.pipe_name.to_string(), theme)),
-                ),
+                .child(DescriptionItem::new(s.diag_named_pipe).value(mono_value(
+                    "diag-pipe",
+                    diag.pipe_name.to_string(),
+                    theme,
+                ))),
             theme,
             rtl,
         ))
