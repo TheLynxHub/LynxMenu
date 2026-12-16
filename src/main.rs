@@ -200,6 +200,7 @@ pub(crate) struct LynxMenuApp {
     main_hwnd_raw: isize,
     tray: Arc<tray::TrayHandle>,
     pub(crate) hook_error: Option<String>,
+    pub(crate) restarting_explorer: bool,
     pub(crate) popup_window: Option<popup_menu::PopupWindow>,
     shell_backend: Arc<shell_menu::ShellBackend>,
     _appearance_sub: Subscription,
@@ -207,6 +208,7 @@ pub(crate) struct LynxMenuApp {
     _more_task: Task<()>,
     _taskbar_task: Task<()>,
     _tray_task: Task<()>,
+    _restart_task: Option<Task<()>>,
 }
 
 impl LynxMenuApp {
@@ -319,7 +321,12 @@ impl LynxMenuApp {
 
         let pipe_task = cx.spawn(async move |this, cx| {
             while let Ok(event) = rx.recv().await {
-                let _ = this.update(cx, |app, cx| match event {
+                let _ = this.update(cx, |app, cx| {
+                    if !app.diagnostics.explorer_hook_loaded {
+                        app.diagnostics.explorer_hook_loaded = true;
+                        cx.notify();
+                    }
+                    match event {
                     pipe_server::PipeEvent::InstantMenu {
                         seq,
                         x,
@@ -350,6 +357,7 @@ impl LynxMenuApp {
                         request,
                         reply,
                     } => app.handle_show_menu(seq, request, reply, cx),
+                    }
                 });
             }
         });
@@ -391,6 +399,7 @@ impl LynxMenuApp {
             main_hwnd_raw,
             tray,
             hook_error: None,
+            restarting_explorer: false,
             popup_window: None,
             shell_backend,
             _appearance_sub: appearance_sub,
@@ -398,6 +407,7 @@ impl LynxMenuApp {
             _more_task: more_task,
             _taskbar_task: taskbar_task,
             _tray_task: tray_task,
+            _restart_task: None,
         }
     }
 
@@ -905,22 +915,74 @@ impl LynxMenuApp {
     }
 
     pub(crate) fn restart_explorer(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        match registry::restart_explorer() {
-            Ok(()) => {
-                explorer_attach::poke();
-                self.diagnostics = registry::collect_diagnostics();
-                if let Some(window) = window {
+        if self.restarting_explorer {
+            return;
+        }
+        self.restarting_explorer = true;
+        self.hook_error = None;
+        let notify_window = window.as_deref().map(Window::window_handle);
+        cx.notify();
+
+        self._restart_task = Some(cx.spawn(async move |this, cx| {
+            let (res, diagnostics) = cx
+                .background_executor()
+                .spawn(async move {
+                    let res = registry::restart_explorer();
+                    if res.is_ok() {
+                        explorer_attach::poke();
+                    }
+                    (res, registry::collect_diagnostics())
+                })
+                .await;
+
+            let ok = res.is_ok();
+            let loaded = diagnostics.explorer_hook_loaded;
+            let _ = this.update(cx, |app, cx| {
+                app.restarting_explorer = false;
+                app.diagnostics = diagnostics;
+                if let Err(err) = res {
+                    app.hook_error = Some(err);
+                }
+                cx.notify();
+            });
+
+            if ok && let Some(handle) = notify_window {
+                let _ = handle.update(cx, |_, window, cx| {
                     window.push_notification(
                         Notification::info("File Explorer restarted").title("Integration"),
                         cx,
                     );
+                });
+            }
+
+            // Explorer finishes creating its shell windows shortly after spawn;
+            // re-check briefly so the "Waiting for File Explorer" banner clears automatically.
+            if ok && !loaded {
+                let attached = cx
+                    .background_executor()
+                    .spawn(async move {
+                        for _ in 0..8 {
+                            std::thread::sleep(std::time::Duration::from_millis(400));
+                            explorer_attach::poke();
+                            if registry::is_explorer_hook_loaded() {
+                                return true;
+                            }
+                        }
+                        false
+                    })
+                    .await;
+                if attached {
+                    let _ = this.update(cx, |app, cx| {
+                        app.diagnostics.explorer_hook_loaded = true;
+                        cx.notify();
+                    });
                 }
             }
-            Err(err) => {
-                self.hook_error = Some(err);
-            }
-        }
-        cx.notify();
+
+            let _ = this.update(cx, |app, _| {
+                app._restart_task = None;
+            });
+        }));
     }
 }
 

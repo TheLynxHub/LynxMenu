@@ -857,7 +857,12 @@ fn render_integration_page(
                                     .outline()
                                     .small()
                                     .icon(IconName::RefreshCw)
-                                    .label("Restart Explorer…")
+                                    .loading(app.restarting_explorer)
+                                    .label(if app.restarting_explorer {
+                                        "Restarting Explorer…"
+                                    } else {
+                                        "Restart Explorer…"
+                                    })
                                     .on_click(move |_, window, cx| {
                                         let entity = entity_restart.clone();
                                         window.open_alert_dialog(cx, move |alert, _, _| {
