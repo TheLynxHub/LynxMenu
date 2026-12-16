@@ -9,12 +9,13 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, FocusHandle, FontWeight, HighlightStyle,
-    Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke,
-    ObjectFit, ParentElement as _, Render, RenderImage, Rgba, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, Subscription, Task,
-    UnderlineStyle, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, div, img, point, px, size, transparent_black, Entity,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Bounds, Context, Entity,
+    FocusHandle, FontWeight, HighlightStyle, Hsla, Image, ImageFormat, InteractiveElement as _,
+    IntoElement, KeyDownEvent, Keystroke, ObjectFit, ParentElement as _, Render, RenderImage,
+    Rgba, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, StyledText, Subscription, Task, UnderlineStyle, WeakEntity, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div,
+    ease_out_quint, img, point, px, size, transparent_black,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use lynxmenu_protocol::{
@@ -286,6 +287,18 @@ pub fn set_hotkey_hint_style(
         if let Some(palette) = accent_palette {
             coord.accent_palette = Some(palette);
         }
+        cx.notify();
+    });
+}
+
+/// Sets the appear-in animation used when a menu or submenu opens.
+pub fn set_menu_animation(
+    handle: &PopupWindow,
+    animation: crate::config::MenuAnimation,
+    cx: &mut App,
+) {
+    handle.update(cx, |coord, cx| {
+        coord.menu_animation = animation;
         cx.notify();
     });
 }
@@ -1070,6 +1083,8 @@ pub struct PopupCoordinator {
     adapt_accent: bool,
     compact: bool,
     hotkey_hint_style: crate::config::HotkeyHintStyle,
+    menu_animation: crate::config::MenuAnimation,
+    open_seqs: [u64; MAX_LEVELS],
     accent_palette: Option<crate::registry::WindowsAccentPalette>,
     _watchdog: Option<Task<()>>,
     _hover_task: Option<Task<()>>,
@@ -1096,6 +1111,8 @@ impl PopupCoordinator {
             adapt_accent: false,
             compact: false,
             hotkey_hint_style: crate::config::HotkeyHintStyle::Underline,
+            menu_animation: crate::config::MenuAnimation::None,
+            open_seqs: [0; MAX_LEVELS],
             accent_palette: None,
             _watchdog: None,
             _hover_task: None,
@@ -1178,6 +1195,7 @@ impl PopupCoordinator {
         let (x, y, flip) = place_rect(anchor_x, anchor_y, width_px, height_px, work, 0, None);
 
         let version = self.next_panel_version();
+        self.open_seqs[0] = self.open_seqs[0].wrapping_add(1).max(1);
         self.mode = SessionMode::Loading {
             seq,
             version,
@@ -1254,6 +1272,9 @@ impl PopupCoordinator {
         let height_px = (logical_height * scale).ceil() as i32;
         let (x, y, flip) = place_rect(anchor_x, anchor_y, width_px, height_px, work, req.tpm_align, lock);
         let version = self.next_panel_version();
+        if lock.is_none() {
+            self.open_seqs[0] = self.open_seqs[0].wrapping_add(1).max(1);
+        }
         let top_images = build_top_images(&mut self.icon_cache, &req.top_actions, cx);
         let images = build_level_images(&mut self.icon_cache, &req.items, cx);
 
@@ -1783,6 +1804,10 @@ impl PopupCoordinator {
                 },
             )
         };
+
+        if child_level < MAX_LEVELS {
+            self.open_seqs[child_level] = self.open_seqs[child_level].wrapping_add(1).max(1);
+        }
 
         if let Some(from) = hide_from {
             self.hide_panels_from(from, cx);
@@ -2689,12 +2714,14 @@ impl Render for MenuPanelView {
         let level = self.level;
 
         // Windows 11 WinUI 3 Acrylic tint & subtle surface tokens from `cx.theme()` semantic colors.
-        let (adapt_accent, compact, hotkey_hint_style, accent_palette, target_version) = {
+        let (adapt_accent, compact, hotkey_hint_style, menu_animation, appear_seq, accent_palette, target_version) = {
             let coord = self.coordinator.read(cx);
             (
                 coord.adapt_accent,
                 coord.compact,
                 coord.hotkey_hint_style,
+                coord.menu_animation,
+                coord.open_seqs.get(level).copied().unwrap_or(0),
                 coord.accent_palette,
                 coord.panel_version(level),
             )
@@ -2762,6 +2789,7 @@ impl Render for MenuPanelView {
             },
         };
 
+        let is_hidden = matches!(snapshot, PanelSnapshot::Hidden);
         let needs_scroll = matches!(snapshot, PanelSnapshot::Ready { needs_scroll: true, .. });
 
         let body = match snapshot {
@@ -3146,6 +3174,33 @@ impl Render for MenuPanelView {
                     .detach();
             }
         }
+
+        let body = if !is_hidden && appear_seq != 0 {
+            let anim_id = (level as u64) << 32 | appear_seq;
+            match menu_animation {
+                crate::config::MenuAnimation::None => body,
+                crate::config::MenuAnimation::Windows => div()
+                    .w_full()
+                    .child(body)
+                    .with_animation(
+                        ("menu-appear-win", anim_id),
+                        Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
+                        |el, delta| el.opacity(delta).mt(px(-8.0 * (1.0 - delta))),
+                    )
+                    .into_any_element(),
+                crate::config::MenuAnimation::Fade => div()
+                    .w_full()
+                    .child(body)
+                    .with_animation(
+                        ("menu-appear-fade", anim_id),
+                        Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+                        |el, delta| el.opacity(delta),
+                    )
+                    .into_any_element(),
+            }
+        } else {
+            body
+        };
 
         root.track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
