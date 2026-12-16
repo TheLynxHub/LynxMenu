@@ -9,12 +9,12 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, HighlightStyle, Hsla,
-    Image, ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, ObjectFit,
-    ParentElement as _, Render, RenderImage, Rgba, ScrollHandle, SharedString,
+    AnyElement, App, AppContext as _, Bounds, Context, FocusHandle, FontWeight, HighlightStyle,
+    Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke,
+    ObjectFit, ParentElement as _, Render, RenderImage, Rgba, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, Subscription, Task,
     UnderlineStyle, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, div, img, point, px, size, transparent_black,
+    WindowKind, WindowOptions, div, img, point, px, size, transparent_black, Entity,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use lynxmenu_protocol::{
@@ -272,14 +272,20 @@ pub fn set_compact(handle: &PopupWindow, compact: bool, cx: &mut App) {
     });
 }
 
-/// Sets how menu hotkey mnemonics are visually hinted (`Off`, `Underline`, or `Keycaps`).
+/// Sets how menu hotkey mnemonics are visually hinted (`Off`, `Underline`, `Accent`, or `Keycaps`).
 pub fn set_hotkey_hint_style(
     handle: &PopupWindow,
     style: crate::config::HotkeyHintStyle,
     cx: &mut App,
 ) {
+    let accent_palette = (style == crate::config::HotkeyHintStyle::Accent)
+        .then(crate::registry::windows_accent_palette)
+        .flatten();
     handle.update(cx, |coord, cx| {
         coord.hotkey_hint_style = style;
+        if let Some(palette) = accent_palette {
+            coord.accent_palette = Some(palette);
+        }
         cx.notify();
     });
 }
@@ -497,7 +503,12 @@ fn compute_surface_tint(
     transparent_black()
 }
 
-fn estimate_width(top_actions: &[TopAction], entries: &[MenuEntry], is_root: bool) -> f32 {
+fn estimate_width(
+    top_actions: &[TopAction],
+    entries: &[MenuEntry],
+    is_root: bool,
+    show_keycaps: bool,
+) -> f32 {
     let mut w = if is_root {
         BASE_MENU_WIDTH
     } else {
@@ -517,16 +528,31 @@ fn estimate_width(top_actions: &[TopAction], entries: &[MenuEntry], is_root: boo
     for entry in entries {
         let needed = match entry {
             MenuEntry::Item {
-                label, shortcut, ..
+                label,
+                shortcut,
+                mnemonic,
+                ..
             } => {
                 let sc_w = shortcut
                     .as_deref()
                     .map_or(0.0, |s| s.chars().count() as f32 * 6.5 + 24.0);
-                leading_chrome + label.chars().count() as f32 * 6.6 + sc_w
+                let cap_w = if show_keycaps && mnemonic.is_some() {
+                    24.0
+                } else {
+                    0.0
+                };
+                leading_chrome + label.chars().count() as f32 * 6.6 + sc_w + cap_w
             }
-            MenuEntry::Submenu { label, .. } => {
+            MenuEntry::Submenu {
+                label, mnemonic, ..
+            } => {
                 // Extra 20px for right chevron.
-                leading_chrome + 20.0 + label.chars().count() as f32 * 6.6
+                let cap_w = if show_keycaps && mnemonic.is_some() {
+                    24.0
+                } else {
+                    0.0
+                };
+                leading_chrome + 20.0 + label.chars().count() as f32 * 6.6 + cap_w
             }
             MenuEntry::Separator => 0.0,
         };
@@ -1214,7 +1240,8 @@ impl PopupCoordinator {
 
         let metrics = MenuMetrics::for_density(self.compact);
         let (work, scale) = monitor_work_and_scale(anchor_x, anchor_y);
-        let logical_width = estimate_width(&req.top_actions, &req.items, true);
+        let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
+        let logical_width = estimate_width(&req.top_actions, &req.items, true, show_keycaps);
         let logical_height = estimate_height(
             &req.top_actions,
             &req.items,
@@ -1275,6 +1302,7 @@ impl PopupCoordinator {
         let mut hide_from: Option<usize> = None;
 
         let metrics = MenuMetrics::for_density(self.compact);
+        let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
         {
             let Self {
                 mode, icon_cache, ..
@@ -1309,7 +1337,8 @@ impl PopupCoordinator {
                 .and_then(entry_label)
                 .map(str::to_owned);
 
-            let new_w = (estimate_width(&top_actions, &items, true) * root.scale).ceil() as i32;
+            let new_w = (estimate_width(&top_actions, &items, true, show_keycaps) * root.scale)
+                .ceil() as i32;
             let new_h = (estimate_height(
                 &top_actions,
                 &items,
@@ -1369,8 +1398,9 @@ impl PopupCoordinator {
                         ) + scroll_y)
                             .max(0.0);
                         let row_top_px = parent_rect.1 + (row_y * parent_scale).round() as i32;
-                        let child_w =
-                            (estimate_width(&[], &children, false) * parent_scale).ceil() as i32;
+                        let child_w = (estimate_width(&[], &children, false, show_keycaps)
+                            * parent_scale)
+                            .ceil() as i32;
                         let child_h = (estimate_height(
                             &[],
                             &children,
@@ -1456,7 +1486,8 @@ impl PopupCoordinator {
             let scale = root.scale;
             let work = root.work;
             let metrics = MenuMetrics::for_density(self.compact);
-            let w_px = (estimate_width(&[], &classic, true) * scale).ceil() as i32;
+            let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
+            let w_px = (estimate_width(&[], &classic, true, show_keycaps) * scale).ceil() as i32;
             let h_px =
                 (estimate_height(&[], &classic, max_menu_height(work, scale), metrics) * scale)
                     .ceil() as i32;
@@ -1693,7 +1724,9 @@ impl PopupCoordinator {
                     .max(0.0);
             let row_top_px = parent_rect.1 + (visible_row_y * parent_scale).round() as i32;
 
-            let child_w = (estimate_width(&[], &children, false) * parent_scale).ceil() as i32;
+            let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
+            let child_w =
+                (estimate_width(&[], &children, false, show_keycaps) * parent_scale).ceil() as i32;
             let child_h = (estimate_height(
                 &[],
                 &children,
@@ -2490,7 +2523,7 @@ fn render_hotkey_keycap(mnemonic: char, disabled: bool, fg: Hsla, is_dark: bool)
         .into_any_element()
 }
 
-fn render_menu_label(label: &str, mnemonic: Option<char>) -> AnyElement {
+fn render_menu_label(label: &str, mnemonic: Option<char>, accent_color: Option<Hsla>) -> AnyElement {
     if let Some(m) = mnemonic {
         let target = lowercase_char(m);
         if let Some((byte_idx, ch)) = label
@@ -2498,12 +2531,20 @@ fn render_menu_label(label: &str, mnemonic: Option<char>) -> AnyElement {
             .find(|(_, c)| lowercase_char(*c) == target)
         {
             let range = byte_idx..(byte_idx + ch.len_utf8());
-            let style = HighlightStyle {
-                underline: Some(UnderlineStyle {
-                    thickness: px(1.0),
+            let style = if let Some(color) = accent_color {
+                HighlightStyle {
+                    color: Some(color),
+                    font_weight: Some(FontWeight::BOLD),
                     ..Default::default()
-                }),
-                ..Default::default()
+                }
+            } else {
+                HighlightStyle {
+                    underline: Some(UnderlineStyle {
+                        thickness: px(1.0),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }
             };
             return div()
                 .truncate()
@@ -2659,7 +2700,26 @@ impl Render for MenuPanelView {
             )
         };
         let show_underline = hotkey_hint_style == crate::config::HotkeyHintStyle::Underline;
+        let show_accent = hotkey_hint_style == crate::config::HotkeyHintStyle::Accent;
         let show_keycap = hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
+        let accent_hint_color = show_accent.then(|| {
+            if let Some(palette) = accent_palette {
+                let (r, g, b) = if is_dark {
+                    palette.hint_light
+                } else {
+                    palette.hint_dark
+                };
+                Rgba {
+                    r: f32::from(r) / 255.0,
+                    g: f32::from(g) / 255.0,
+                    b: f32::from(b) / 255.0,
+                    a: 1.0,
+                }
+                .into()
+            } else {
+                theme.primary
+            }
+        });
         let metrics = MenuMetrics::for_density(compact);
         let surface_tint = compute_surface_tint(is_dark, adapt_accent, accent_palette);
         let fg = theme.foreground;
@@ -2864,11 +2924,12 @@ impl Render for MenuPanelView {
                                 row
                             };
 
-                            let display_mnemonic = show_underline.then_some(mnemonic).flatten();
+                            let display_mnemonic = (show_underline || show_accent).then_some(mnemonic).flatten();
+                            let row_accent = accent_hint_color.map(|c| if disabled { c.opacity(0.38) } else { c });
                             let mut left = h_flex().flex_1().min_w_0().items_center();
                             match leading_layout {
                                 LeadingLayout::None => {
-                                    left = left.child(render_menu_label(&label, display_mnemonic));
+                                    left = left.child(render_menu_label(&label, display_mnemonic, row_accent));
                                 }
                                 LeadingLayout::Single => {
                                     let icon_el = render_icon_slot(
@@ -2884,7 +2945,7 @@ impl Render for MenuPanelView {
                                     left = left
                                         .gap(px(12.))
                                         .child(icon_el)
-                                        .child(render_menu_label(&label, display_mnemonic));
+                                        .child(render_menu_label(&label, display_mnemonic, row_accent));
                                 }
                                 LeadingLayout::CheckAndIcon => {
                                     let icon_el = render_icon_slot(
@@ -2909,7 +2970,7 @@ impl Render for MenuPanelView {
                                                 ))
                                                 .child(icon_el),
                                         )
-                                        .child(render_menu_label(&label, display_mnemonic));
+                                        .child(render_menu_label(&label, display_mnemonic, row_accent));
                                 }
                             }
 
@@ -2980,11 +3041,12 @@ impl Render for MenuPanelView {
                                 row
                             };
 
-                            let display_mnemonic = show_underline.then_some(mnemonic).flatten();
+                            let display_mnemonic = (show_underline || show_accent).then_some(mnemonic).flatten();
+                            let row_accent = accent_hint_color.map(|c| if !can_open { c.opacity(0.38) } else { c });
                             let mut sub_left = h_flex().flex_1().min_w_0().items_center();
                             match leading_layout {
                                 LeadingLayout::None => {
-                                    sub_left = sub_left.child(render_menu_label(&label, display_mnemonic));
+                                    sub_left = sub_left.child(render_menu_label(&label, display_mnemonic, row_accent));
                                 }
                                 LeadingLayout::Single => {
                                     let icon_el = render_icon_slot(
@@ -3000,7 +3062,7 @@ impl Render for MenuPanelView {
                                     sub_left = sub_left
                                         .gap(px(12.))
                                         .child(icon_el)
-                                        .child(render_menu_label(&label, display_mnemonic));
+                                        .child(render_menu_label(&label, display_mnemonic, row_accent));
                                 }
                                 LeadingLayout::CheckAndIcon => {
                                     let icon_el = render_icon_slot(
@@ -3025,7 +3087,7 @@ impl Render for MenuPanelView {
                                                 ))
                                                 .child(icon_el),
                                         )
-                                        .child(render_menu_label(&label, display_mnemonic));
+                                        .child(render_menu_label(&label, display_mnemonic, row_accent));
                                 }
                             }
 
@@ -3185,7 +3247,7 @@ mod tests {
             icon: None,
             mnemonic: None,
         }];
-        assert_eq!(estimate_width(&actions, &items, true), 328.0);
+        assert_eq!(estimate_width(&actions, &items, true, false), 328.0);
         assert_eq!(
             row_logical_y(&actions, &items, 0, MenuMetrics::STANDARD),
             MENU_PAD_Y + TOP_BAR_HEIGHT + SEP_HEIGHT + ROW_GAP
@@ -3227,7 +3289,7 @@ mod tests {
             panel_leading_layout(&view_items),
             LeadingLayout::CheckAndIcon
         );
-        let w = estimate_width(&[], &view_items, false);
+        let w = estimate_width(&[], &view_items, false, false);
         assert!(w >= 260.0 && w <= MAX_MENU_WIDTH, "unexpected width {w}");
 
         let explorer_sort_items = vec![MenuEntry::Item {
@@ -3281,7 +3343,7 @@ mod tests {
             panel_leading_layout(&desktop_sort_items),
             LeadingLayout::None
         );
-        assert_eq!(estimate_width(&[], &desktop_sort_items, false), 120.0);
+        assert_eq!(estimate_width(&[], &desktop_sort_items, false, false), 120.0);
 
         let single_submenu = vec![MenuEntry::Item {
             id: 7,

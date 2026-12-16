@@ -54,6 +54,7 @@ pub enum HotkeyHintStyle {
     Off,
     #[default]
     Underline,
+    Accent,
     Keycaps,
 }
 

@@ -495,7 +495,7 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                 .into_any_element(),
                 setting_row(
                     "Hotkey hints",
-                    "Choose how keyboard access keys appear: hidden, underlined, or modern keycap pills",
+                    "Choose how keyboard access keys appear: hidden, underlined, accent-tinted, or keycap pills",
                     ButtonGroup::new("hotkey-hint-style")
                         .small()
                         .outline()
@@ -513,6 +513,14 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                                 ),
                         )
                         .child(
+                            Button::new("hotkey-accent")
+                                .label("Accent")
+                                .selected(
+                                    app.hotkey_hint_style
+                                        == crate::config::HotkeyHintStyle::Accent,
+                                ),
+                        )
+                        .child(
                             Button::new("hotkey-keycaps")
                                 .label("Keycaps")
                                 .selected(
@@ -524,7 +532,8 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                             let style = match indices.first().copied() {
                                 Some(0) => crate::config::HotkeyHintStyle::Off,
                                 Some(1) => crate::config::HotkeyHintStyle::Underline,
-                                Some(2) => crate::config::HotkeyHintStyle::Keycaps,
+                                Some(2) => crate::config::HotkeyHintStyle::Accent,
+                                Some(3) => crate::config::HotkeyHintStyle::Keycaps,
                                 _ => return,
                             };
                             this.set_hotkey_hint_style(style, cx);

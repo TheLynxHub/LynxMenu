@@ -430,10 +430,14 @@ fn decode_argb_rgb(raw: u32) -> (u8, u8, u8) {
 /// Windows 11 `AccentPalette` stops used for Acrylic menu tinting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowsAccentPalette {
-    /// `SystemAccentColorLight3` (`AccentPalette[0]`) for light mode.
+    /// `SystemAccentColorLight3` (`AccentPalette[0]`) for light mode glass tint.
     pub light: (u8, u8, u8),
-    /// `SystemAccentColorDark2` (`AccentPalette[5]`) for dark mode.
+    /// `SystemAccentColorDark2` (`AccentPalette[5]`) for dark mode glass tint.
     pub dark: (u8, u8, u8),
+    /// `SystemAccentColorLight1` (`AccentPalette[2]`) for text/hotkey hints on dark glass.
+    pub hint_light: (u8, u8, u8),
+    /// `SystemAccentColorDark1` (`AccentPalette[4]`) for text/hotkey hints on light glass.
+    pub hint_dark: (u8, u8, u8),
 }
 
 fn read_hkcu_binary(subkey: &str, value_name: &str, buf: &mut [u8]) -> Option<usize> {
@@ -464,6 +468,8 @@ pub fn windows_accent_palette() -> Option<WindowsAccentPalette> {
         return Some(WindowsAccentPalette {
             light: (buf[0], buf[1], buf[2]),
             dark: (buf[20], buf[21], buf[22]),
+            hint_light: (buf[8], buf[9], buf[10]),
+            hint_dark: (buf[16], buf[17], buf[18]),
         });
     }
 
@@ -474,6 +480,8 @@ pub fn windows_accent_palette() -> Option<WindowsAccentPalette> {
     Some(WindowsAccentPalette {
         light: base,
         dark: base,
+        hint_light: base,
+        hint_dark: base,
     })
 }
 
