@@ -494,12 +494,40 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                 )
                 .into_any_element(),
                 setting_row(
-                    "Underline hotkey letters",
-                    "Show an underline under each menu item's keyboard access key",
-                    Switch::new("show-hotkey-underlines")
-                        .checked(app.show_hotkey_underlines)
-                        .on_change(cx.listener(|this, next, _, cx| {
-                            this.toggle_show_hotkey_underlines(*next, cx);
+                    "Hotkey hints",
+                    "Choose how keyboard access keys appear: hidden, underlined, or modern keycap pills",
+                    ButtonGroup::new("hotkey-hint-style")
+                        .small()
+                        .outline()
+                        .child(
+                            Button::new("hotkey-off")
+                                .label("Off")
+                                .selected(app.hotkey_hint_style == crate::config::HotkeyHintStyle::Off),
+                        )
+                        .child(
+                            Button::new("hotkey-underline")
+                                .label("Underline")
+                                .selected(
+                                    app.hotkey_hint_style
+                                        == crate::config::HotkeyHintStyle::Underline,
+                                ),
+                        )
+                        .child(
+                            Button::new("hotkey-keycaps")
+                                .label("Keycaps")
+                                .selected(
+                                    app.hotkey_hint_style
+                                        == crate::config::HotkeyHintStyle::Keycaps,
+                                ),
+                        )
+                        .on_click(cx.listener(|this, indices: &Vec<usize>, _, cx| {
+                            let style = match indices.first().copied() {
+                                Some(0) => crate::config::HotkeyHintStyle::Off,
+                                Some(1) => crate::config::HotkeyHintStyle::Underline,
+                                Some(2) => crate::config::HotkeyHintStyle::Keycaps,
+                                _ => return,
+                            };
+                            this.set_hotkey_hint_style(style, cx);
                         })),
                     theme,
                 )

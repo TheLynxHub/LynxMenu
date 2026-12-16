@@ -48,6 +48,15 @@ impl MenuDensity {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HotkeyHintStyle {
+    Off,
+    #[default]
+    Underline,
+    Keycaps,
+}
+
 /// Per-folder and per-app exclusions where LynxMenu falls back to the native Windows menu.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -85,7 +94,7 @@ pub struct Config {
     pub theme: ThemePreference,
     pub adapt_accent: bool,
     pub menu_density: MenuDensity,
-    pub show_hotkey_underlines: bool,
+    pub hotkey_hint_style: HotkeyHintStyle,
     pub taskbar_menus: bool,
     pub auto_startup: bool,
     pub start_in_tray: bool,
@@ -103,7 +112,7 @@ impl Default for Config {
             theme: ThemePreference::System,
             adapt_accent: false,
             menu_density: MenuDensity::Standard,
-            show_hotkey_underlines: true,
+            hotkey_hint_style: HotkeyHintStyle::Underline,
             taskbar_menus: true,
             auto_startup: true,
             start_in_tray: true,
@@ -199,7 +208,7 @@ impl Config {
         self.theme = defaults.theme;
         self.adapt_accent = defaults.adapt_accent;
         self.menu_density = defaults.menu_density;
-        self.show_hotkey_underlines = defaults.show_hotkey_underlines;
+        self.hotkey_hint_style = defaults.hotkey_hint_style;
         self.taskbar_menus = defaults.taskbar_menus;
         self.start_in_tray = defaults.start_in_tray;
         self.close_to_tray = defaults.close_to_tray;

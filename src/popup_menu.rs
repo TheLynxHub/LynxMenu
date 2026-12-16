@@ -6,6 +6,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, HighlightStyle, Hsla,
@@ -271,10 +272,14 @@ pub fn set_compact(handle: &PopupWindow, compact: bool, cx: &mut App) {
     });
 }
 
-/// Shows or hides the underline on hotkey mnemonic characters in menu item labels.
-pub fn set_show_hotkey_underlines(handle: &PopupWindow, show: bool, cx: &mut App) {
+/// Sets how menu hotkey mnemonics are visually hinted (`Off`, `Underline`, or `Keycaps`).
+pub fn set_hotkey_hint_style(
+    handle: &PopupWindow,
+    style: crate::config::HotkeyHintStyle,
+    cx: &mut App,
+) {
     handle.update(cx, |coord, cx| {
-        coord.show_hotkey_underlines = show;
+        coord.hotkey_hint_style = style;
         cx.notify();
     });
 }
@@ -1038,7 +1043,7 @@ pub struct PopupCoordinator {
     icon_cache: HashMap<u64, Arc<RenderImage>>,
     adapt_accent: bool,
     compact: bool,
-    show_hotkey_underlines: bool,
+    hotkey_hint_style: crate::config::HotkeyHintStyle,
     accent_palette: Option<crate::registry::WindowsAccentPalette>,
     _watchdog: Option<Task<()>>,
     _hover_task: Option<Task<()>>,
@@ -1064,7 +1069,7 @@ impl PopupCoordinator {
             icon_cache: HashMap::new(),
             adapt_accent: false,
             compact: false,
-            show_hotkey_underlines: true,
+            hotkey_hint_style: crate::config::HotkeyHintStyle::Underline,
             accent_palette: None,
             _watchdog: None,
             _hover_task: None,
@@ -2450,6 +2455,41 @@ fn match_shortcut_action(
     None
 }
 
+fn render_hotkey_keycap(mnemonic: char, disabled: bool, fg: Hsla, is_dark: bool) -> AnyElement {
+    let label: String = mnemonic.to_uppercase().collect();
+    let bg = fg.opacity(if disabled {
+        0.04
+    } else if is_dark {
+        0.09
+    } else {
+        0.06
+    });
+    let border = fg.opacity(if disabled {
+        0.07
+    } else if is_dark {
+        0.15
+    } else {
+        0.12
+    });
+    let text_color = fg.opacity(if disabled { 0.32 } else { 0.68 });
+    h_flex()
+        .flex_shrink_0()
+        .min_w(px(18.))
+        .h(px(18.))
+        .px(px(5.))
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .text_size(px(10.5))
+        .font_medium()
+        .text_color(text_color)
+        .child(label)
+        .into_any_element()
+}
+
 fn render_menu_label(label: &str, mnemonic: Option<char>) -> AnyElement {
     if let Some(m) = mnemonic {
         let target = lowercase_char(m);
@@ -2608,16 +2648,18 @@ impl Render for MenuPanelView {
         let level = self.level;
 
         // Windows 11 WinUI 3 Acrylic tint & subtle surface tokens from `cx.theme()` semantic colors.
-        let (adapt_accent, compact, show_hotkey_underlines, accent_palette, target_version) = {
+        let (adapt_accent, compact, hotkey_hint_style, accent_palette, target_version) = {
             let coord = self.coordinator.read(cx);
             (
                 coord.adapt_accent,
                 coord.compact,
-                coord.show_hotkey_underlines,
+                coord.hotkey_hint_style,
                 coord.accent_palette,
                 coord.panel_version(level),
             )
         };
+        let show_underline = hotkey_hint_style == crate::config::HotkeyHintStyle::Underline;
+        let show_keycap = hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
         let metrics = MenuMetrics::for_density(compact);
         let surface_tint = compute_surface_tint(is_dark, adapt_accent, accent_palette);
         let fg = theme.foreground;
@@ -2822,7 +2864,7 @@ impl Render for MenuPanelView {
                                 row
                             };
 
-                            let display_mnemonic = show_hotkey_underlines.then_some(mnemonic).flatten();
+                            let display_mnemonic = show_underline.then_some(mnemonic).flatten();
                             let mut left = h_flex().flex_1().min_w_0().items_center();
                             match leading_layout {
                                 LeadingLayout::None => {
@@ -2872,14 +2914,22 @@ impl Render for MenuPanelView {
                             }
 
                             let row = row.child(left);
-                            let row = if let Some(shortcut) = shortcut {
-                                row.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_size(px(12.))
-                                        .text_color(if disabled { disabled_fg } else { secondary_fg })
-                                        .child(shortcut),
-                                )
+                            let keycap_mnemonic = show_keycap.then_some(mnemonic).flatten();
+                            let row = if shortcut.is_some() || keycap_mnemonic.is_some() {
+                                let mut right = h_flex().flex_shrink_0().items_center().gap(px(6.));
+                                if let Some(shortcut) = shortcut {
+                                    right = right.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(px(12.))
+                                            .text_color(if disabled { disabled_fg } else { secondary_fg })
+                                            .child(shortcut),
+                                    );
+                                }
+                                if let Some(m) = keycap_mnemonic {
+                                    right = right.child(render_hotkey_keycap(m, disabled, fg, is_dark));
+                                }
+                                row.child(right)
                             } else {
                                 row
                             };
@@ -2930,7 +2980,7 @@ impl Render for MenuPanelView {
                                 row
                             };
 
-                            let display_mnemonic = show_hotkey_underlines.then_some(mnemonic).flatten();
+                            let display_mnemonic = show_underline.then_some(mnemonic).flatten();
                             let mut sub_left = h_flex().flex_1().min_w_0().items_center();
                             match leading_layout {
                                 LeadingLayout::None => {
@@ -2979,14 +3029,19 @@ impl Render for MenuPanelView {
                                 }
                             }
 
-                            list = list.child(
-                                row.child(sub_left)
-                                .child(
-                                    Icon::new(IconName::ChevronRight)
-                                        .size(px(12.))
-                                        .text_color(if !can_open { disabled_fg } else { secondary_fg }),
-                                ),
+                            let keycap_mnemonic = show_keycap.then_some(mnemonic).flatten();
+                            let mut sub_right = h_flex().flex_shrink_0().items_center().gap(px(6.));
+                            if let Some(m) = keycap_mnemonic {
+                                sub_right = sub_right.child(render_hotkey_keycap(
+                                    m, !can_open, fg, is_dark,
+                                ));
+                            }
+                            sub_right = sub_right.child(
+                                Icon::new(IconName::ChevronRight)
+                                    .size(px(12.))
+                                    .text_color(if !can_open { disabled_fg } else { secondary_fg }),
                             );
+                            list = list.child(row.child(sub_left).child(sub_right));
                         }
                     }
                 }

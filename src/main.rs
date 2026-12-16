@@ -184,7 +184,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) theme_pref: registry::ThemePreference,
     pub(crate) adapt_accent: bool,
     pub(crate) menu_density: registry::MenuDensity,
-    pub(crate) show_hotkey_underlines: bool,
+    pub(crate) hotkey_hint_style: config::HotkeyHintStyle,
     pub(crate) auto_startup: bool,
     pub(crate) start_in_tray: bool,
     pub(crate) close_to_tray: bool,
@@ -219,7 +219,7 @@ impl LynxMenuApp {
         let taskbar_menus = config.taskbar_menus;
         let adapt_accent = config.adapt_accent;
         let menu_density = config.menu_density;
-        let show_hotkey_underlines = config.show_hotkey_underlines;
+        let hotkey_hint_style = config.hotkey_hint_style;
         let auto_startup = config.auto_startup;
         let start_in_tray = config.start_in_tray;
         let close_to_tray = config.close_to_tray;
@@ -284,7 +284,7 @@ impl LynxMenuApp {
             move |handle, cx| {
                 popup_menu::set_adapt_accent(&handle, adapt_accent, cx);
                 popup_menu::set_compact(&handle, initial_compact, cx);
-                popup_menu::set_show_hotkey_underlines(&handle, show_hotkey_underlines, cx);
+                popup_menu::set_hotkey_hint_style(&handle, hotkey_hint_style, cx);
                 popup_menu::sync_popup_theme(&handle, cx);
                 let _ = weak_warm.update(cx, |app, cx| {
                     app.popup_window = Some(handle);
@@ -369,7 +369,7 @@ impl LynxMenuApp {
             theme_pref,
             adapt_accent,
             menu_density,
-            show_hotkey_underlines,
+            hotkey_hint_style,
             auto_startup,
             start_in_tray,
             close_to_tray,
@@ -702,12 +702,16 @@ impl LynxMenuApp {
         cx.notify();
     }
 
-    pub(crate) fn toggle_show_hotkey_underlines(&mut self, next: bool, cx: &mut Context<Self>) {
-        self.show_hotkey_underlines = next;
-        self.config.show_hotkey_underlines = next;
+    pub(crate) fn set_hotkey_hint_style(
+        &mut self,
+        style: config::HotkeyHintStyle,
+        cx: &mut Context<Self>,
+    ) {
+        self.hotkey_hint_style = style;
+        self.config.hotkey_hint_style = style;
         let _ = self.config.save();
         if let Some(handle) = self.popup_window.as_ref() {
-            popup_menu::set_show_hotkey_underlines(handle, next, cx);
+            popup_menu::set_hotkey_hint_style(handle, style, cx);
         }
         cx.notify();
     }
@@ -782,7 +786,7 @@ impl LynxMenuApp {
         set_window_dark_titlebar(window, cx.theme().is_dark());
         self.adapt_accent = self.config.adapt_accent;
         self.menu_density = self.config.menu_density;
-        self.show_hotkey_underlines = self.config.show_hotkey_underlines;
+        self.hotkey_hint_style = self.config.hotkey_hint_style;
         self.taskbar_menus = self.config.taskbar_menus;
         self.start_in_tray = self.config.start_in_tray;
         self.close_to_tray = self.config.close_to_tray;
@@ -793,7 +797,7 @@ impl LynxMenuApp {
         if let Some(handle) = self.popup_window.as_ref() {
             popup_menu::set_adapt_accent(handle, false, cx);
             popup_menu::set_compact(handle, false, cx);
-            popup_menu::set_show_hotkey_underlines(handle, self.show_hotkey_underlines, cx);
+            popup_menu::set_hotkey_hint_style(handle, self.hotkey_hint_style, cx);
             popup_menu::sync_popup_theme(handle, cx);
         }
         self.diagnostics = registry::collect_diagnostics();
