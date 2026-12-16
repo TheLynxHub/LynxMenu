@@ -22,12 +22,15 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Image,
     ImageFormat, IntoElement, KeyBinding, Render, RenderImage, SharedString, Subscription, Task,
-    TaskExt as _, Window, WindowBounds, actions, px, size,
+    TaskExt as _, Window, WindowBackgroundAppearance, WindowBounds, actions, px, size,
 };
 use lynxmenu_protocol::{MenuEntry, MenuRequest, TPM_ALIGN_BOTTOM};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{
+    DWM_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -84,6 +87,9 @@ fn apply_theme_preference(
         registry::ThemePreference::Light => Theme::change(ThemeMode::Light, window, cx),
         registry::ThemePreference::Dark => Theme::change(ThemeMode::Dark, window, cx),
     }
+    Theme::update(cx, |theme| {
+        theme.tokens.background = theme.transparent.into();
+    });
 }
 
 fn set_window_dark_titlebar(window: &Window, dark: bool) {
@@ -95,12 +101,20 @@ fn set_window_dark_titlebar(window: &Window, dark: bool) {
     };
     let hwnd = HWND(win32.hwnd.get() as *mut _);
     let use_dark = BOOL::from(dark);
+    let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW;
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             (&raw const use_dark).cast(),
             size_of::<BOOL>() as u32,
+        );
+        // Re-apply the system backdrop so DWM refreshes Light/Dark Acrylic immediately.
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&raw const backdrop).cast(),
+            size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
         );
     }
 }
@@ -312,7 +326,7 @@ impl LynxMenuApp {
         let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
             this.diagnostics.accent_palette = registry::windows_accent_palette();
             if this.theme_pref == registry::ThemePreference::System {
-                Theme::sync_system_appearance(Some(window), cx);
+                apply_theme_preference(this.theme_pref, Some(window), cx);
                 set_window_dark_titlebar(window, cx.theme().is_dark());
                 if let Some(handle) = this.popup_window.as_ref() {
                     popup_menu::sync_popup_theme(handle, cx);
@@ -1171,6 +1185,7 @@ fn main() {
             options.focus = !start_in_tray;
             options.show = !start_in_tray;
             options.is_resizable = true;
+            options.window_background = WindowBackgroundAppearance::Blurred;
 
             gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| LynxMenuApp::new(cfg, pipe_rx, window, cx))

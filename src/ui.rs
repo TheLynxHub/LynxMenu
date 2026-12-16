@@ -68,7 +68,6 @@ pub(crate) fn render_app(
     v_flex()
         .size_full()
         .font_family(theme.font_family.clone())
-        .bg(theme.background)
         .text_color(theme.foreground)
         .track_focus(&app.focus_handle)
         .key_context("LynxMenuApp")
@@ -98,29 +97,37 @@ pub(crate) fn render_app(
 
 fn render_title_bar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
     let theme = cx.theme();
+    let bar_bg = if theme.is_dark() {
+        theme.group_box.opacity(0.55)
+    } else {
+        theme.popover.opacity(0.78)
+    };
 
     // Keep TitleBar strictly non-interactive so Windows HTCAPTION dragging works across the bar.
-    TitleBar::new().child(
-        h_flex()
-            .gap_2()
-            .items_center()
-            .when_some(app.brand_icon.clone(), |this, icon| {
-                this.child(
-                    img(icon)
-                        // Raster brand icon boundary (18x18 DIP matches native Win11 caption icon).
-                        .size(px(18.))
-                        .object_fit(ObjectFit::Contain)
-                        .flex_shrink_0(),
-                )
-            })
-            .child(div().text_xs().font_semibold().child("LynxMenu"))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
-            ),
-    )
+    TitleBar::new()
+        .bg(bar_bg)
+        .text_color(theme.foreground)
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .when_some(app.brand_icon.clone(), |this, icon| {
+                    this.child(
+                        img(icon)
+                            // Raster brand icon boundary (18x18 DIP matches native Win11 caption icon).
+                            .size(px(18.))
+                            .object_fit(ObjectFit::Contain)
+                            .flex_shrink_0(),
+                    )
+                })
+                .child(div().text_xs().font_semibold().child("LynxMenu"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.foreground.opacity(0.72))
+                        .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                ),
+        )
 }
 
 fn render_sidebar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
@@ -154,8 +161,15 @@ fn render_sidebar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElem
             .on_click(cx.listener(|this, _, _, cx| this.select_page(AppPage::Integration, cx))),
     );
 
+    let theme = cx.theme();
+    let sidebar_bg = if theme.is_dark() {
+        theme.group_box.opacity(0.52)
+    } else {
+        theme.popover.opacity(0.74)
+    };
     Sidebar::new("lynxmenu-sidebar")
         .w(rems(13.5))
+        .bg(sidebar_bg)
         .collapsible(false)
         .child(SidebarGroup::new(s.sidebar_settings).child(settings_menu))
         .child(SidebarGroup::new(s.sidebar_system).child(system_menu))
@@ -194,11 +208,16 @@ fn render_main_pane(
     };
 
     let theme = cx.theme();
+    let pane_bg = if theme.is_dark() {
+        theme.group_box.opacity(0.68)
+    } else {
+        theme.popover.opacity(0.84)
+    };
     v_flex()
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .bg(theme.background)
+        .bg(pane_bg)
         .child(
             h_flex()
                 .flex_shrink_0()
@@ -219,7 +238,7 @@ fn render_main_pane(
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(theme.muted_foreground)
+                                .text_color(theme.foreground.opacity(0.82))
                                 .child(page.subtitle(s)),
                         ),
                 )
@@ -272,7 +291,16 @@ fn render_status_bar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoE
         .child(key_cap("Ctrl", theme))
         .child(s.status_bypass_suffix);
 
-    let bar = StatusBar::new().px_3().py_1p5();
+    let status_bg = if theme.is_dark() {
+        theme.group_box.opacity(0.55)
+    } else {
+        theme.popover.opacity(0.78)
+    };
+    let bar = StatusBar::new()
+        .bg(status_bg)
+        .text_color(theme.foreground.opacity(0.84))
+        .px_3()
+        .py_1p5();
     if rtl {
         bar.left(bypass_el).right(status_el)
     } else {
@@ -1115,7 +1143,7 @@ fn section_block(
             div()
                 .text_xs()
                 .font_medium()
-                .text_color(theme.muted_foreground)
+                .text_color(theme.foreground.opacity(0.82))
                 .when(rtl, |this| this.text_right())
                 .child(title),
         )
@@ -1128,12 +1156,17 @@ fn settings_card(
     theme: &Theme,
     rtl: bool,
 ) -> impl IntoElement {
-    let border = theme.border;
+    let border = theme.border.opacity(0.85);
+    let card_bg = if theme.is_dark() {
+        theme.secondary.opacity(0.55)
+    } else {
+        theme.popover.opacity(0.92)
+    };
     let card = v_flex()
         .w_full()
         .rounded(theme.radius)
-        .bg(theme.group_box)
-        .text_color(theme.group_box_foreground)
+        .bg(card_bg)
+        .text_color(theme.foreground)
         .border_1()
         .border_color(border)
         .children(rows.into_iter().enumerate().map(move |(ix, row)| {
@@ -1181,7 +1214,7 @@ fn setting_row_owned(
                 .child(
                     div()
                         .text_xs()
-                        .text_color(theme.muted_foreground)
+                        .text_color(theme.foreground.opacity(0.82))
                         .child(description),
                 ),
         )
@@ -1209,8 +1242,8 @@ fn combo_hint(
 
 fn key_cap(label: &'static str, theme: &Theme) -> impl IntoElement {
     div()
-        .text_color(theme.muted_foreground)
-        .bg(theme.background)
+        .text_color(theme.foreground.opacity(0.85))
+        .bg(theme.secondary.opacity(0.55))
         .border_1()
         .border_color(theme.border)
         .py_0p5()
