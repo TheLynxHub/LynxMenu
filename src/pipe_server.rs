@@ -241,6 +241,7 @@ mod tests {
                 checked: false,
                 radio: false,
                 icon: None,
+                mnemonic: None,
             }],
             is_shell_menu: false,
             tpm_align: 0,

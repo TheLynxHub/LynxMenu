@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use lynxmenu_protocol::{MenuEntry, MenuIcon, MenuRequest, TPM_ALIGN_BOTTOM};
+use lynxmenu_protocol::{MenuEntry, MenuIcon, MenuRequest, TPM_ALIGN_BOTTOM, parse_menu_label};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
@@ -580,27 +580,31 @@ fn refresh_snapshot(automation: Option<&IUIAutomation>) {
     }
 }
 
-fn plain_item(id: u32, label: &str) -> MenuEntry {
+fn plain_item(id: u32, raw_label: &str) -> MenuEntry {
+    let (label, shortcut, mnemonic) = parse_menu_label(raw_label);
     MenuEntry::Item {
         id,
-        label: label.into(),
-        shortcut: None,
+        label,
+        shortcut,
         disabled: false,
         checked: false,
         radio: false,
         icon: None,
+        mnemonic,
     }
 }
 
-fn icon_item(id: u32, label: &str, icon: &str) -> MenuEntry {
+fn icon_item(id: u32, raw_label: &str, icon: &str) -> MenuEntry {
+    let (label, shortcut, mnemonic) = parse_menu_label(raw_label);
     MenuEntry::Item {
         id,
-        label: label.into(),
-        shortcut: None,
+        label,
+        shortcut,
         disabled: false,
         checked: false,
         radio: false,
         icon: Some(MenuIcon::Named(icon.into())),
+        mnemonic,
     }
 }
 
@@ -613,14 +617,14 @@ fn is_terminal_installed() -> bool {
 pub fn build_winx_request(x: i32, y: i32, tpm_align: u32) -> MenuRequest {
     let has_wt = is_terminal_installed();
     let term_label = if has_wt {
-        "Terminal"
+        "Term&inal"
     } else {
         "Windows PowerShell"
     };
     let term_admin_label = if has_wt {
-        "Terminal (Admin)"
+        "Terminal (&Admin)"
     } else {
-        "Windows PowerShell (Admin)"
+        "Windows PowerShell (&Admin)"
     };
 
     MenuRequest {
@@ -629,34 +633,35 @@ pub fn build_winx_request(x: i32, y: i32, tpm_align: u32) -> MenuRequest {
         top_actions: Vec::new(),
         items: vec![
             plain_item(CMD_WINX_INSTALLED_APPS, "Installed apps"),
-            plain_item(CMD_WINX_POWER_OPTIONS, "Power Options"),
-            plain_item(CMD_WINX_EVENT_VIEWER, "Event Viewer"),
-            plain_item(CMD_WINX_SYSTEM, "System"),
-            plain_item(CMD_WINX_DEVICE_MGR, "Device Manager"),
-            plain_item(CMD_WINX_NETWORK, "Network Connections"),
-            plain_item(CMD_WINX_DISK_MGR, "Disk Management"),
-            plain_item(CMD_WINX_COMP_MGR, "Computer Management"),
+            plain_item(CMD_WINX_POWER_OPTIONS, "P&ower Options"),
+            plain_item(CMD_WINX_EVENT_VIEWER, "E&vent Viewer"),
+            plain_item(CMD_WINX_SYSTEM, "S&ystem"),
+            plain_item(CMD_WINX_DEVICE_MGR, "Device &Manager"),
+            plain_item(CMD_WINX_NETWORK, "Net&work Connections"),
+            plain_item(CMD_WINX_DISK_MGR, "Dis&k Management"),
+            plain_item(CMD_WINX_COMP_MGR, "Computer Mana&gement"),
             plain_item(CMD_WINX_TERMINAL, term_label),
             plain_item(CMD_WINX_TERMINAL_ADMIN, term_admin_label),
             MenuEntry::Separator,
-            plain_item(CMD_WINX_TASK_MGR, "Task Manager"),
-            plain_item(CMD_WINX_SETTINGS, "Settings"),
-            plain_item(CMD_WINX_EXPLORER, "File Explorer"),
-            plain_item(CMD_WINX_SEARCH, "Search"),
-            plain_item(CMD_WINX_RUN, "Run"),
+            plain_item(CMD_WINX_TASK_MGR, "&Task Manager"),
+            plain_item(CMD_WINX_SETTINGS, "Setti&ngs"),
+            plain_item(CMD_WINX_EXPLORER, "File &Explorer"),
+            plain_item(CMD_WINX_SEARCH, "&Search"),
+            plain_item(CMD_WINX_RUN, "&Run"),
             MenuEntry::Separator,
             MenuEntry::Submenu {
                 label: "Shut down or sign out".into(),
                 disabled: false,
                 icon: None,
+                mnemonic: Some('u'),
                 children: vec![
-                    plain_item(CMD_WINX_SIGN_OUT, "Sign out"),
-                    plain_item(CMD_WINX_SLEEP, "Sleep"),
-                    plain_item(CMD_WINX_SHUT_DOWN, "Shut down"),
-                    plain_item(CMD_WINX_RESTART, "Restart"),
+                    plain_item(CMD_WINX_SIGN_OUT, "S&ign out"),
+                    plain_item(CMD_WINX_SLEEP, "&Sleep"),
+                    plain_item(CMD_WINX_SHUT_DOWN, "Sh&ut down"),
+                    plain_item(CMD_WINX_RESTART, "&Restart"),
                 ],
             },
-            plain_item(CMD_WINX_DESKTOP, "Desktop"),
+            plain_item(CMD_WINX_DESKTOP, "&Desktop"),
         ],
         is_shell_menu: false,
         tpm_align,
@@ -672,8 +677,8 @@ pub fn build_menu_request(kind: TaskbarMenuKind, x: i32, y: i32, tpm_align: u32)
             y,
             tpm_align,
             vec![
-                icon_item(CMD_CLOCK_DATE_TIME, "Adjust date and time", "clock"),
-                icon_item(CMD_CLOCK_NOTIFICATIONS, "Notification settings", "bell"),
+                icon_item(CMD_CLOCK_DATE_TIME, "&Adjust date and time", "clock"),
+                icon_item(CMD_CLOCK_NOTIFICATIONS, "&Notification settings", "bell"),
             ],
         ),
         TaskbarMenuKind::Network => simple_menu_request(
@@ -681,8 +686,8 @@ pub fn build_menu_request(kind: TaskbarMenuKind, x: i32, y: i32, tpm_align: u32)
             y,
             tpm_align,
             vec![
-                icon_item(CMD_NET_SETTINGS, "Network & internet settings", "wifi"),
-                icon_item(CMD_NET_CONNECTIONS, "Network Connections", "sliders-horizontal"),
+                icon_item(CMD_NET_SETTINGS, "Network && &internet settings", "wifi"),
+                icon_item(CMD_NET_CONNECTIONS, "&Network Connections", "sliders-horizontal"),
             ],
         ),
         TaskbarMenuKind::Sound => simple_menu_request(
@@ -690,8 +695,8 @@ pub fn build_menu_request(kind: TaskbarMenuKind, x: i32, y: i32, tpm_align: u32)
             y,
             tpm_align,
             vec![
-                icon_item(CMD_SOUND_SETTINGS, "Sound settings", "volume-2"),
-                icon_item(CMD_SOUND_MIXER, "Open volume mixer", "sliders-horizontal"),
+                icon_item(CMD_SOUND_SETTINGS, "&Sound settings", "volume-2"),
+                icon_item(CMD_SOUND_MIXER, "&Open volume mixer", "sliders-horizontal"),
             ],
         ),
         TaskbarMenuKind::ShowDesktop => simple_menu_request(
@@ -699,8 +704,8 @@ pub fn build_menu_request(kind: TaskbarMenuKind, x: i32, y: i32, tpm_align: u32)
             y,
             tpm_align,
             vec![
-                icon_item(CMD_SHOW_DESKTOP, "Show desktop", "monitor"),
-                icon_item(CMD_TASKBAR_SETTINGS, "Taskbar settings", "settings"),
+                icon_item(CMD_SHOW_DESKTOP, "Show &desktop", "monitor"),
+                icon_item(CMD_TASKBAR_SETTINGS, "Taskbar &settings", "settings"),
             ],
         ),
     }
@@ -723,8 +728,8 @@ pub fn build_taskbar_request(x: i32, y: i32, tpm_align: u32) -> MenuRequest {
         y,
         tpm_align,
         vec![
-            icon_item(CMD_TASKBAR_TASKMGR, "Task Manager", "monitor"),
-            icon_item(CMD_TASKBAR_SETTINGS, "Taskbar settings", "settings"),
+            icon_item(CMD_TASKBAR_TASKMGR, "&Task Manager", "monitor"),
+            icon_item(CMD_TASKBAR_SETTINGS, "Taskbar &settings", "settings"),
         ],
     )
 }

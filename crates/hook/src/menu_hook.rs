@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use lynxmenu_protocol::{
     FALLBACK_CONTEXTMENU_MSG, MenuEntry, MenuRequest, MenuResponse, PIPE_NAME, PipeMessage,
-    TPM_ALIGN_MASK, clean_menu_label, tidy_entries,
+    TPM_ALIGN_MASK, parse_menu_label, tidy_entries,
 };
 use windows::Win32::Foundation::{
     CloseHandle, E_FAIL, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT,
@@ -856,7 +856,7 @@ unsafe fn read_hmenu(
             }
         };
 
-        let (label, shortcut) = clean_menu_label(&raw_label);
+        let (label, shortcut, mnemonic) = parse_menu_label(&raw_label);
         if label.is_empty() {
             // Skip owner-drawn blank entries in v0.1 rather than showing empty rows.
             continue;
@@ -891,6 +891,7 @@ unsafe fn read_hmenu(
                 disabled,
                 children,
                 icon: None,
+                mnemonic,
             });
         } else {
             out.push(MenuEntry::Item {
@@ -901,6 +902,7 @@ unsafe fn read_hmenu(
                 checked,
                 radio,
                 icon: None,
+                mnemonic,
             });
         }
     }

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 
 use lynxmenu_protocol::{
-    FALLBACK_CONTEXTMENU_MSG, MenuEntry, MenuIcon, MenuRequest, TopAction, clean_menu_label,
+    FALLBACK_CONTEXTMENU_MSG, MenuEntry, MenuIcon, MenuRequest, TopAction, parse_menu_label,
     tidy_entries,
 };
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, PROPERTYKEY, WPARAM};
@@ -425,82 +425,101 @@ fn loading_placeholder() -> MenuEntry {
         checked: false,
         radio: false,
         icon: None,
+        mnemonic: None,
     }
 }
 
-fn radio_item(id: u32, label: &str, checked: bool) -> MenuEntry {
+fn radio_item(id: u32, raw_label: &str, checked: bool) -> MenuEntry {
+    let (label, shortcut, mnemonic) = parse_menu_label(raw_label);
     MenuEntry::Item {
         id,
-        label: label.into(),
-        shortcut: None,
+        label,
+        shortcut,
         disabled: false,
         checked,
         radio: true,
         icon: None,
+        mnemonic,
     }
 }
 
 fn view_item(
     id: u32,
-    label: &str,
+    raw_label: &str,
     shortcut: Option<&str>,
     checked: bool,
     radio: bool,
     icon_name: &str,
 ) -> MenuEntry {
+    let (label, _, mnemonic) = parse_menu_label(raw_label);
     MenuEntry::Item {
         id,
-        label: label.into(),
+        label,
         shortcut: shortcut.map(str::to_owned),
         disabled: false,
         checked,
         radio,
         icon: Some(MenuIcon::Named(icon_name.into())),
+        mnemonic,
     }
 }
 
 fn item(
     id: u32,
-    label: &str,
+    raw_label: &str,
     shortcut: Option<&str>,
     disabled: bool,
     icon_name: &str,
 ) -> MenuEntry {
+    let (label, _, mnemonic) = parse_menu_label(raw_label);
     MenuEntry::Item {
         id,
-        label: label.into(),
+        label,
         shortcut: shortcut.map(str::to_owned),
         disabled,
         checked: false,
         radio: false,
         icon: Some(MenuIcon::Named(icon_name.into())),
+        mnemonic,
     }
 }
 
 fn item_with_icon(
     id: u32,
-    label: &str,
+    raw_label: &str,
     shortcut: Option<&str>,
     disabled: bool,
     icon: Option<MenuIcon>,
 ) -> MenuEntry {
+    let (label, _, mnemonic) = parse_menu_label(raw_label);
     MenuEntry::Item {
         id,
-        label: label.into(),
+        label,
         shortcut: shortcut.map(str::to_owned),
         disabled,
         checked: false,
         radio: false,
         icon,
+        mnemonic,
     }
 }
 
 fn top_action(id: u32, label: &str, disabled: bool, icon_name: &str) -> TopAction {
+    let mnemonic = match label {
+        "Cut" => Some('t'),
+        "Copy" => Some('c'),
+        "Paste" => Some('p'),
+        "Rename" => Some('m'),
+        "Share" => Some('h'),
+        "Delete" => Some('d'),
+        _ => label.chars().next().map(|c| c.to_ascii_lowercase()),
+    };
     TopAction {
         id,
         label: label.into(),
         disabled,
         icon: Some(MenuIcon::Named(icon_name.into())),
+        mnemonic,
     }
 }
 
@@ -670,6 +689,7 @@ fn build_view_submenu(target: &ExplorerTarget) -> MenuEntry {
         label: "View".into(),
         disabled: false,
         icon: Some(MenuIcon::Named("layout-grid".into())),
+        mnemonic: Some('v'),
         children,
     }
 }
@@ -720,6 +740,7 @@ fn build_sort_submenu(target: &ExplorerTarget) -> MenuEntry {
         label: "Sort by".into(),
         disabled: false,
         icon: Some(MenuIcon::Named("arrow-up-down".into())),
+        mnemonic: Some('o'),
         children,
     }
 }
@@ -762,11 +783,12 @@ fn build_menu_with_hoisted(
         label: APP_EXTENSIONS_LABEL.into(),
         disabled: false,
         icon: Some(MenuIcon::Named("blocks".into())),
+        mnemonic: Some('x'),
         children: app_ext_children,
     };
     let show_more_options = item(
         CMD_SHOW_MORE_OPTIONS,
-        SHOW_MORE_OPTIONS_LABEL,
+        "Show &more options",
         None,
         false,
         "square-arrow-out-up-right",
@@ -788,6 +810,7 @@ fn build_menu_with_hoisted(
                 checked: false,
                 radio: false,
                 icon: None,
+                mnemonic: None,
             }],
             None => vec![loading_placeholder()],
         };
@@ -795,12 +818,12 @@ fn build_menu_with_hoisted(
         let (undo_id, undo_label) = hoisted
             .and_then(|h| h.undo_item.as_ref())
             .map(|(id, lbl)| (*id, lbl.as_str()))
-            .unwrap_or((CMD_UNDO, "Undo"));
+            .unwrap_or((CMD_UNDO, "&Undo"));
 
         let mut entries = vec![
             build_view_submenu(target),
             build_sort_submenu(target),
-            item(CMD_REFRESH, "Refresh", None, false, "refresh-cw"),
+            item(CMD_REFRESH, "R&efresh", None, false, "refresh-cw"),
             MenuEntry::Separator,
         ];
 
@@ -812,7 +835,7 @@ fn build_menu_with_hoisted(
                 .unwrap_or(CMD_NEXT_WALLPAPER);
             entries.push(item(
                 next_id,
-                "Next desktop background",
+                "&Next desktop background",
                 None,
                 false,
                 "image-play",
@@ -825,6 +848,7 @@ fn build_menu_with_hoisted(
                 label: NEW_MENU_LABEL.into(),
                 disabled: false,
                 icon: Some(MenuIcon::Named("circle-plus".into())),
+                mnemonic: Some('w'),
                 children: new_children,
             },
             MenuEntry::Separator,
@@ -834,17 +858,17 @@ fn build_menu_with_hoisted(
             entries.extend([
                 item(
                     CMD_DISPLAY_SETTINGS,
-                    "Display settings",
+                    "&Display settings",
                     None,
                     false,
                     "monitor-cog",
                 ),
-                item(CMD_PERSONALIZE, "Personalize", None, false, "paintbrush"),
+                item(CMD_PERSONALIZE, "&Personalize", None, false, "paintbrush"),
             ]);
         } else {
             entries.push(item(
                 CMD_PROPERTIES,
-                "Properties",
+                "P&roperties",
                 Some("Alt+Enter"),
                 false,
                 "wrench",
@@ -854,7 +878,7 @@ fn build_menu_with_hoisted(
         entries.push(MenuEntry::Separator);
         entries.push(item_with_icon(
             CMD_OPEN_TERMINAL,
-            "Open in Terminal",
+            "Open in &Terminal",
             None,
             false,
             terminal_icon(hoisted.and_then(|h| h.terminal_icon.clone())),
@@ -906,7 +930,7 @@ fn build_menu_with_hoisted(
 
     let mut entries = vec![item_with_icon(
         CMD_OPEN,
-        "Open",
+        "&Open",
         Some("Enter"),
         false,
         open_icon,
@@ -917,14 +941,14 @@ fn build_menu_with_hoisted(
             None => {
                 entries.push(item(
                     CMD_OPEN_NEW_TAB,
-                    "Open in new tab",
+                    "Open in new &tab",
                     None,
                     false,
                     "square-arrow-out-up-right",
                 ));
                 entries.push(item(
                     CMD_OPEN_NEW_WINDOW,
-                    "Open in new window",
+                    "Open in new &window",
                     None,
                     false,
                     "external-link",
@@ -936,7 +960,7 @@ fn build_menu_with_hoisted(
                 } else {
                     entries.push(item(
                         CMD_OPEN_NEW_TAB,
-                        "Open in new tab",
+                        "Open in new &tab",
                         None,
                         false,
                         "square-arrow-out-up-right",
@@ -947,7 +971,7 @@ fn build_menu_with_hoisted(
                 } else {
                     entries.push(item(
                         CMD_OPEN_NEW_WINDOW,
-                        "Open in new window",
+                        "Open in new &window",
                         None,
                         false,
                         "external-link",
@@ -962,6 +986,7 @@ fn build_menu_with_hoisted(
                     label: "Open with".into(),
                     disabled: false,
                     icon: Some(MenuIcon::Named("app-window".into())),
+                    mnemonic: Some('h'),
                     children: vec![loading_placeholder()],
                 });
             }
@@ -979,6 +1004,7 @@ fn build_menu_with_hoisted(
             label: "Send to".into(),
             disabled: false,
             icon: Some(MenuIcon::Named("forward".into())),
+            mnemonic: Some('n'),
             children: vec![loading_placeholder()],
         }),
         Some(h) => {
@@ -990,7 +1016,7 @@ fn build_menu_with_hoisted(
 
     entries.push(item(
         CMD_COPY_PATH,
-        "Copy as path",
+        "Copy as &path",
         Some("Ctrl+Shift+C"),
         false,
         "link",
@@ -1001,6 +1027,7 @@ fn build_menu_with_hoisted(
             label: "Compress to".into(),
             disabled: false,
             icon: Some(MenuIcon::Named("folder-archive".into())),
+            mnemonic: Some('c'),
             children: vec![loading_placeholder()],
         }),
         Some(h) => {
@@ -1015,12 +1042,12 @@ fn build_menu_with_hoisted(
             None => {
                 entries.push(item(
                     CMD_PIN_QUICK_ACCESS,
-                    "Pin to Quick access",
+                    "Pin to &Quick access",
                     None,
                     false,
                     "pin",
                 ));
-                entries.push(item(CMD_PIN_START, "Pin to Start", None, false, "pin"));
+                entries.push(item(CMD_PIN_START, "Pin to &Start", None, false, "pin"));
             }
             Some(h) => {
                 if let Some(qa) = &h.pin_quick_access {
@@ -1033,7 +1060,7 @@ fn build_menu_with_hoisted(
         }
     } else if single {
         match hoisted {
-            None => entries.push(item(0, "Add to Favorites", None, false, "star")),
+            None => entries.push(item(0, "Add to &Favorites", None, false, "star")),
             Some(h) => {
                 if let Some(fav) = &h.favorites {
                     entries.push(fav.clone());
@@ -1044,7 +1071,7 @@ fn build_menu_with_hoisted(
 
     entries.push(item(
         CMD_PROPERTIES,
-        "Properties",
+        "P&roperties",
         Some("Alt+Enter"),
         false,
         "wrench",
@@ -1054,7 +1081,7 @@ fn build_menu_with_hoisted(
     if single_dir {
         entries.push(item_with_icon(
             CMD_OPEN_TERMINAL,
-            "Open in Terminal",
+            "Open in &Terminal",
             None,
             false,
             terminal_icon(hoisted.and_then(|h| h.terminal_icon.clone())),
@@ -1159,7 +1186,8 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
                         label: "Compress to".into(),
                         disabled: false,
                         icon: Some(MenuIcon::Named("folder-archive".into())),
-                        children: vec![item(zip_id, "ZIP file", None, false, "file-archive")],
+                        mnemonic: Some('c'),
+                        children: vec![item(zip_id, "&ZIP file", None, false, "file-archive")],
                     });
                 }
                 primary_top.push(entry);
@@ -1249,6 +1277,7 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
             label: APP_EXTENSIONS_LABEL.into(),
             disabled: false,
             icon: Some(MenuIcon::Named("blocks".into())),
+            mnemonic: Some('x'),
             children: app_extensions,
         });
     }
@@ -2225,6 +2254,7 @@ fn with_fallback_icon(entry: MenuEntry, fallback_icon: &str) -> MenuEntry {
             checked,
             radio,
             icon,
+            mnemonic,
         } => MenuEntry::Item {
             id,
             label,
@@ -2233,17 +2263,20 @@ fn with_fallback_icon(entry: MenuEntry, fallback_icon: &str) -> MenuEntry {
             checked,
             radio,
             icon: icon.or_else(|| Some(MenuIcon::Named(fallback_icon.into()))),
+            mnemonic,
         },
         MenuEntry::Submenu {
             label,
             disabled,
             children,
             icon,
+            mnemonic,
         } => MenuEntry::Submenu {
             label,
             disabled,
             children,
             icon: icon.or_else(|| Some(MenuIcon::Named(fallback_icon.into()))),
+            mnemonic,
         },
         MenuEntry::Separator => MenuEntry::Separator,
     }
@@ -2340,7 +2373,8 @@ fn partition_ext_entries(target: &ExplorerTarget, tagged: Vec<TaggedEntry>) -> H
                     label: "Compress to".into(),
                     disabled: false,
                     icon: Some(MenuIcon::Named("folder-archive".into())),
-                    children: vec![item(zip_id, "ZIP file", None, false, "file-archive")],
+                    mnemonic: Some('c'),
+                    children: vec![item(zip_id, "&ZIP file", None, false, "file-archive")],
                 });
             }
             hoisted.send_to = Some(with_fallback_icon(entry, "forward"));
@@ -2661,7 +2695,7 @@ unsafe fn read_ext_hmenu_tagged(
             });
             continue;
         }
-        let (label, shortcut) = clean_menu_label(&raw_label);
+        let (label, shortcut, mnemonic) = parse_menu_label(&raw_label);
         if label.is_empty() {
             continue;
         }
@@ -2691,6 +2725,7 @@ unsafe fn read_ext_hmenu_tagged(
                     disabled,
                     children,
                     icon,
+                    mnemonic,
                 },
                 verb,
             });
@@ -2704,6 +2739,7 @@ unsafe fn read_ext_hmenu_tagged(
                     checked,
                     radio,
                     icon,
+                    mnemonic,
                 },
                 verb,
             });
@@ -2793,7 +2829,7 @@ unsafe fn read_ext_hmenu(
             out.push(MenuEntry::Separator);
             continue;
         }
-        let (label, shortcut) = clean_menu_label(&raw_label);
+        let (label, shortcut, mnemonic) = parse_menu_label(&raw_label);
         if label.is_empty() {
             continue;
         }
@@ -2820,6 +2856,7 @@ unsafe fn read_ext_hmenu(
                 disabled,
                 children,
                 icon,
+                mnemonic,
             });
         } else if info.wID >= 1 {
             out.push(MenuEntry::Item {
@@ -2830,6 +2867,7 @@ unsafe fn read_ext_hmenu(
                 checked,
                 radio,
                 icon,
+                mnemonic,
             });
         }
     }
@@ -3198,6 +3236,7 @@ mod tests {
                     label: "Send to".into(),
                     disabled: false,
                     icon: None,
+                    mnemonic: None,
                     children: vec![item(
                         CMD_SHELL_EXT_BASE + 20,
                         "Compressed (zipped) folder",
@@ -3288,6 +3327,7 @@ mod tests {
                     label: "Give access to".into(),
                     disabled: false,
                     icon: None,
+                    mnemonic: None,
                     children: Vec::new(),
                 },
                 verb: None,
@@ -3301,6 +3341,7 @@ mod tests {
                     label: "New".into(),
                     disabled: false,
                     icon: None,
+                    mnemonic: None,
                     children: Vec::new(),
                 },
                 verb: Some("new".into()),
@@ -3356,6 +3397,7 @@ mod tests {
                 label: "Give access to".into(),
                 disabled: false,
                 icon: None,
+                mnemonic: None,
                 children: Vec::new(),
             },
             item(8, "Restore previous versions", None, false, "undo-2"),

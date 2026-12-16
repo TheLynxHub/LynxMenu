@@ -109,6 +109,8 @@ pub struct TopAction {
     pub disabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<MenuIcon>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mnemonic: Option<char>,
 }
 
 /// Request sent from the hook DLL to the GPUI app when Explorer opens a context menu.
@@ -163,6 +165,8 @@ pub enum MenuEntry {
         radio: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         icon: Option<MenuIcon>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mnemonic: Option<char>,
     },
     Submenu {
         label: String,
@@ -170,6 +174,8 @@ pub enum MenuEntry {
         children: Vec<MenuEntry>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         icon: Option<MenuIcon>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mnemonic: Option<char>,
     },
     Separator,
 }
@@ -181,8 +187,9 @@ pub struct MenuResponse {
     pub selected_id: u32,
 }
 
-/// Strips Win32 `&` mnemonic markers (`&&` -> `&`) and splits optional `\tShortcut` text.
-pub fn clean_menu_label(raw: &str) -> (String, Option<String>) {
+/// Strips Win32 `&` mnemonic markers (`&&` -> `&`), extracts the optional mnemonic key
+/// (lowercased), and splits optional `\tShortcut` text.
+pub fn parse_menu_label(raw: &str) -> (String, Option<String>, Option<char>) {
     let mut parts = raw.splitn(2, '\t');
     let text = parts.next().unwrap_or_default();
     let shortcut = parts
@@ -192,19 +199,31 @@ pub fn clean_menu_label(raw: &str) -> (String, Option<String>) {
         .map(str::to_owned);
 
     let mut clean = String::with_capacity(text.len());
+    let mut mnemonic: Option<char> = None;
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '&' {
             if matches!(chars.peek(), Some('&')) {
                 clean.push('&');
                 chars.next();
+            } else if let Some(&m) = chars.peek()
+                && m.is_alphanumeric()
+                && mnemonic.is_none()
+            {
+                mnemonic = Some(m.to_lowercase().next().unwrap_or(m));
             }
             continue;
         }
         clean.push(c);
     }
 
-    (clean.trim().to_owned(), shortcut)
+    (clean.trim().to_owned(), shortcut, mnemonic)
+}
+
+/// Strips Win32 `&` mnemonic markers (`&&` -> `&`) and splits optional `\tShortcut` text.
+pub fn clean_menu_label(raw: &str) -> (String, Option<String>) {
+    let (label, shortcut, _) = parse_menu_label(raw);
+    (label, shortcut)
 }
 
 /// Drops leading, trailing, and consecutive separators (recursively inside submenus).
@@ -222,12 +241,14 @@ pub fn tidy_entries(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
                 disabled,
                 children,
                 icon,
+                mnemonic,
             } => {
                 out.push(MenuEntry::Submenu {
                     label,
                     disabled,
                     children: tidy_entries(children),
                     icon,
+                    mnemonic,
                 });
             }
             item @ MenuEntry::Item { .. } => out.push(item),
@@ -254,6 +275,14 @@ mod tests {
             ("Open & Edit".into(), None)
         );
         assert_eq!(clean_menu_label("  &Delete  "), ("Delete".into(), None));
+        assert_eq!(
+            parse_menu_label("Term&inal\tCtrl+I"),
+            ("Terminal".into(), Some("Ctrl+I".into()), Some('i'))
+        );
+        assert_eq!(
+            parse_menu_label("Open && &Edit"),
+            ("Open & Edit".into(), None, Some('e'))
+        );
     }
 
     #[test]
@@ -268,6 +297,7 @@ mod tests {
                 checked: false,
                 radio: false,
                 icon: None,
+                mnemonic: Some('o'),
             },
             MenuEntry::Separator,
             MenuEntry::Separator,
@@ -279,6 +309,7 @@ mod tests {
                 checked: false,
                 radio: false,
                 icon: Some(MenuIcon::Named("copy".into())),
+                mnemonic: Some('c'),
             },
             MenuEntry::Separator,
         ];
@@ -297,6 +328,7 @@ mod tests {
                 label: "Cut".into(),
                 disabled: false,
                 icon: Some(MenuIcon::Named("scissors".into())),
+                mnemonic: Some('t'),
             }],
             items: vec![MenuEntry::Item {
                 id: 42,
@@ -306,6 +338,7 @@ mod tests {
                 checked: false,
                 radio: false,
                 icon: Some(MenuIcon::Named("sliders-horizontal".into())),
+                mnemonic: Some('r'),
             }],
             is_shell_menu: true,
             tpm_align: TPM_ALIGN_RIGHT | TPM_ALIGN_BOTTOM,

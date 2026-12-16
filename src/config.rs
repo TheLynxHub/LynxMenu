@@ -85,6 +85,7 @@ pub struct Config {
     pub theme: ThemePreference,
     pub adapt_accent: bool,
     pub menu_density: MenuDensity,
+    pub show_hotkey_underlines: bool,
     pub taskbar_menus: bool,
     pub auto_startup: bool,
     pub start_in_tray: bool,
@@ -102,6 +103,7 @@ impl Default for Config {
             theme: ThemePreference::System,
             adapt_accent: false,
             menu_density: MenuDensity::Standard,
+            show_hotkey_underlines: true,
             taskbar_menus: true,
             auto_startup: true,
             start_in_tray: true,
@@ -197,6 +199,7 @@ impl Config {
         self.theme = defaults.theme;
         self.adapt_accent = defaults.adapt_accent;
         self.menu_density = defaults.menu_density;
+        self.show_hotkey_underlines = defaults.show_hotkey_underlines;
         self.taskbar_menus = defaults.taskbar_menus;
         self.start_in_tray = defaults.start_in_tray;
         self.close_to_tray = defaults.close_to_tray;

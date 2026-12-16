@@ -493,6 +493,17 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                     theme,
                 )
                 .into_any_element(),
+                setting_row(
+                    "Underline hotkey letters",
+                    "Show an underline under each menu item's keyboard access key",
+                    Switch::new("show-hotkey-underlines")
+                        .checked(app.show_hotkey_underlines)
+                        .on_change(cx.listener(|this, next, _, cx| {
+                            this.toggle_show_hotkey_underlines(*next, cx);
+                        })),
+                    theme,
+                )
+                .into_any_element(),
             ],
             theme,
         ))

@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Hsla, Image,
-    ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit, ParentElement as _,
-    Render, RenderImage, Rgba, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, Subscription, Task, WeakEntity, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, img,
-    point, px, size, transparent_black,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, HighlightStyle, Hsla,
+    Image, ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, ObjectFit,
+    ParentElement as _, Render, RenderImage, Rgba, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, Subscription, Task,
+    UnderlineStyle, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
+    WindowKind, WindowOptions, div, img, point, px, size, transparent_black,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use lynxmenu_protocol::{
@@ -267,6 +267,14 @@ pub fn set_adapt_accent(handle: &PopupWindow, adapt: bool, cx: &mut App) {
 pub fn set_compact(handle: &PopupWindow, compact: bool, cx: &mut App) {
     handle.update(cx, |coord, cx| {
         coord.compact = compact;
+        cx.notify();
+    });
+}
+
+/// Shows or hides the underline on hotkey mnemonic characters in menu item labels.
+pub fn set_show_hotkey_underlines(handle: &PopupWindow, show: bool, cx: &mut App) {
+    handle.update(cx, |coord, cx| {
+        coord.show_hotkey_underlines = show;
         cx.notify();
     });
 }
@@ -1030,6 +1038,7 @@ pub struct PopupCoordinator {
     icon_cache: HashMap<u64, Arc<RenderImage>>,
     adapt_accent: bool,
     compact: bool,
+    show_hotkey_underlines: bool,
     accent_palette: Option<crate::registry::WindowsAccentPalette>,
     _watchdog: Option<Task<()>>,
     _hover_task: Option<Task<()>>,
@@ -1055,6 +1064,7 @@ impl PopupCoordinator {
             icon_cache: HashMap::new(),
             adapt_accent: false,
             compact: false,
+            show_hotkey_underlines: true,
             accent_palette: None,
             _watchdog: None,
             _hover_task: None,
@@ -2007,75 +2017,466 @@ impl PopupCoordinator {
         cx.notify();
     }
 
-    fn handle_key_down(&mut self, key: &str, cx: &mut Context<Self>) {
-        match key {
-            "escape" => self.finish(0, cx),
-            "up" => self.move_highlight(-1, cx),
-            "down" => self.move_highlight(1, cx),
-            "right" => {
-                if let SessionMode::Ready {
-                    levels,
-                    active_level,
+    fn set_highlight_edge(&mut self, first: bool, cx: &mut Context<Self>) {
+        let SessionMode::Ready {
+            levels,
+            active_level,
+            ..
+        } = &mut self.mode
+        else {
+            return;
+        };
+        let Some(panel) = levels.get_mut(*active_level) else {
+            return;
+        };
+        let target = if first {
+            first_selectable(&panel.items)
+        } else {
+            panel.items.iter().rposition(|e| match e {
+                MenuEntry::Item {
+                    disabled: false, ..
+                } => true,
+                MenuEntry::Submenu {
+                    disabled: false,
+                    children,
                     ..
-                } = &self.mode
-                    && let Some(panel) = levels.get(*active_level)
-                    && let Some(idx) = panel.highlighted
-                    && matches!(
-                        panel.items.get(idx),
-                        Some(MenuEntry::Submenu {
-                            disabled: false,
-                            children,
-                            ..
-                        }) if !children.is_empty()
-                    )
-                {
-                    self.open_submenu_at(*active_level, idx, true, cx);
-                }
-            }
-            "left" | "backspace" => {
-                if let SessionMode::Ready { active_level, .. } = &self.mode
-                    && *active_level > 0
-                {
-                    let target = *active_level;
-                    self.close_levels_from(target, cx);
-                }
-            }
-            "enter" => {
-                let action = if let SessionMode::Ready {
-                    levels,
-                    active_level,
-                    ..
-                } = &self.mode
-                    && let Some(panel) = levels.get(*active_level)
-                    && let Some(idx) = panel.highlighted
-                {
-                    match panel.items.get(idx) {
-                        Some(MenuEntry::Item {
-                            id,
-                            disabled: false,
-                            ..
-                        }) => Some((*active_level, idx, Some(*id))),
-                        Some(MenuEntry::Submenu {
-                            disabled: false,
-                            children,
-                            ..
-                        }) if !children.is_empty() => Some((*active_level, idx, None)),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-
-                if let Some((lvl, idx, maybe_id)) = action {
-                    match maybe_id {
-                        Some(id) => self.activate_item(id, cx),
-                        None => self.open_submenu_at(lvl, idx, true, cx),
-                    }
-                }
-            }
-            _ => {}
+                } => !children.is_empty(),
+                _ => false,
+            })
+        };
+        if let Some(idx) = target {
+            panel.highlighted = Some(idx);
+            cx.notify();
         }
     }
+
+    fn handle_key_down(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
+        let key = keystroke.key.as_str();
+        let mods = keystroke.modifiers;
+
+        if !mods.control && !mods.alt && !mods.platform {
+            match key {
+                "escape" => {
+                    if let SessionMode::Ready { active_level, .. } = &self.mode
+                        && *active_level > 0
+                    {
+                        let target = *active_level;
+                        self.close_levels_from(target, cx);
+                    } else {
+                        self.finish(0, cx);
+                    }
+                    return;
+                }
+                "up" => {
+                    self.move_highlight(-1, cx);
+                    return;
+                }
+                "down" => {
+                    self.move_highlight(1, cx);
+                    return;
+                }
+                "home" => {
+                    self.set_highlight_edge(true, cx);
+                    return;
+                }
+                "end" => {
+                    self.set_highlight_edge(false, cx);
+                    return;
+                }
+                "right" => {
+                    if let SessionMode::Ready {
+                        levels,
+                        active_level,
+                        ..
+                    } = &self.mode
+                        && let Some(panel) = levels.get(*active_level)
+                        && let Some(idx) = panel.highlighted
+                        && matches!(
+                            panel.items.get(idx),
+                            Some(MenuEntry::Submenu {
+                                disabled: false,
+                                children,
+                                ..
+                            }) if !children.is_empty()
+                        )
+                    {
+                        self.open_submenu_at(*active_level, idx, true, cx);
+                    }
+                    return;
+                }
+                "left" | "backspace" => {
+                    if let SessionMode::Ready { active_level, .. } = &self.mode
+                        && *active_level > 0
+                    {
+                        let target = *active_level;
+                        self.close_levels_from(target, cx);
+                    }
+                    return;
+                }
+                "enter" | "space" => {
+                    let action = if let SessionMode::Ready {
+                        levels,
+                        active_level,
+                        ..
+                    } = &self.mode
+                        && let Some(panel) = levels.get(*active_level)
+                        && let Some(idx) = panel.highlighted
+                    {
+                        match panel.items.get(idx) {
+                            Some(MenuEntry::Item {
+                                id,
+                                disabled: false,
+                                ..
+                            }) => Some((*active_level, idx, Some(*id))),
+                            Some(MenuEntry::Submenu {
+                                disabled: false,
+                                children,
+                                ..
+                            }) if !children.is_empty() => Some((*active_level, idx, None)),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+
+                    if let Some((lvl, idx, maybe_id)) = action {
+                        match maybe_id {
+                            Some(id) => self.activate_item(id, cx),
+                            None => self.open_submenu_at(lvl, idx, true, cx),
+                        }
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        let shortcut_id = if let SessionMode::Ready {
+            levels,
+            active_level,
+            ..
+        } = &self.mode
+            && let Some(panel) = levels.get(*active_level)
+        {
+            match_shortcut_action(
+                &panel.top_actions,
+                &panel.items,
+                keystroke,
+                *active_level == 0,
+            )
+        } else {
+            None
+        };
+        if let Some(id) = shortcut_id {
+            self.activate_item(id, cx);
+            return;
+        }
+
+        if !mods.control
+            && !mods.platform
+            && let Some(ch) = extract_hotkey_char(keystroke)
+        {
+            let hotkey_action = if let SessionMode::Ready {
+                levels,
+                active_level,
+                ..
+            } = &self.mode
+                && let Some(panel) = levels.get(*active_level)
+            {
+                find_hotkey_action(
+                    &panel.top_actions,
+                    &panel.items,
+                    panel.highlighted,
+                    ch,
+                    *active_level == 0,
+                )
+                .map(|act| (*active_level, act))
+            } else {
+                None
+            };
+
+            if let Some((lvl, act)) = hotkey_action {
+                match act {
+                    HotkeyAction::ActivateItem(id) => self.activate_item(id, cx),
+                    HotkeyAction::OpenSubmenu(idx) => self.open_submenu_at(lvl, idx, true, cx),
+                    HotkeyAction::HighlightItem(idx) => {
+                        if let SessionMode::Ready { levels, .. } = &mut self.mode
+                            && let Some(panel) = levels.get_mut(lvl)
+                        {
+                            panel.highlighted = Some(idx);
+                            cx.notify();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HotkeyTarget {
+    Item(usize),
+    Submenu(usize),
+    TopAction(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HotkeyAction {
+    ActivateItem(u32),
+    OpenSubmenu(usize),
+    HighlightItem(usize),
+}
+
+fn lowercase_char(ch: char) -> char {
+    ch.to_lowercase().next().unwrap_or(ch)
+}
+
+fn extract_hotkey_char(keystroke: &Keystroke) -> Option<char> {
+    if let Some(kc) = keystroke.key_char.as_deref() {
+        let mut chars = kc.chars();
+        if let (Some(c), None) = (chars.next(), chars.next())
+            && c.is_alphanumeric()
+        {
+            return Some(lowercase_char(c));
+        }
+    }
+    let mut chars = keystroke.key.chars();
+    if let (Some(c), None) = (chars.next(), chars.next())
+        && c.is_alphanumeric()
+    {
+        return Some(lowercase_char(c));
+    }
+    None
+}
+
+fn find_hotkey_action(
+    top_actions: &[TopAction],
+    items: &[MenuEntry],
+    highlighted: Option<usize>,
+    ch: char,
+    is_root: bool,
+) -> Option<HotkeyAction> {
+    let target_ch = lowercase_char(ch);
+
+    let collect_matches = |explicit_only: bool| -> Vec<HotkeyTarget> {
+        let mut out = Vec::new();
+        if is_root {
+            for action in top_actions {
+                if action.disabled {
+                    continue;
+                }
+                let matched = if explicit_only {
+                    action.mnemonic.map(lowercase_char) == Some(target_ch)
+                } else {
+                    action
+                        .label
+                        .chars()
+                        .find(|c| c.is_alphanumeric())
+                        .is_some_and(|c| lowercase_char(c) == target_ch)
+                };
+                if matched {
+                    out.push(HotkeyTarget::TopAction(action.id));
+                }
+            }
+        }
+        for (idx, entry) in items.iter().enumerate() {
+            match entry {
+                MenuEntry::Item {
+                    disabled: false,
+                    label,
+                    mnemonic,
+                    ..
+                } => {
+                    let matched = if explicit_only {
+                        mnemonic.map(lowercase_char) == Some(target_ch)
+                    } else {
+                        label
+                            .chars()
+                            .find(|c| c.is_alphanumeric())
+                            .is_some_and(|c| lowercase_char(c) == target_ch)
+                    };
+                    if matched {
+                        out.push(HotkeyTarget::Item(idx));
+                    }
+                }
+                MenuEntry::Submenu {
+                    disabled: false,
+                    children,
+                    label,
+                    mnemonic,
+                    ..
+                } if !children.is_empty() => {
+                    let matched = if explicit_only {
+                        mnemonic.map(lowercase_char) == Some(target_ch)
+                    } else {
+                        label
+                            .chars()
+                            .find(|c| c.is_alphanumeric())
+                            .is_some_and(|c| lowercase_char(c) == target_ch)
+                    };
+                    if matched {
+                        out.push(HotkeyTarget::Submenu(idx));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    };
+
+    let mut matches = collect_matches(true);
+    if matches.is_empty() {
+        matches = collect_matches(false);
+    }
+    if matches.is_empty() {
+        return None;
+    }
+
+    if matches.len() == 1 {
+        return match matches[0] {
+            HotkeyTarget::TopAction(id) => Some(HotkeyAction::ActivateItem(id)),
+            HotkeyTarget::Item(idx) => match items.get(idx) {
+                Some(MenuEntry::Item { id, .. }) => Some(HotkeyAction::ActivateItem(*id)),
+                _ => None,
+            },
+            HotkeyTarget::Submenu(idx) => Some(HotkeyAction::OpenSubmenu(idx)),
+        };
+    }
+
+    let row_indices: Vec<usize> = matches
+        .iter()
+        .filter_map(|m| match m {
+            HotkeyTarget::Item(idx) | HotkeyTarget::Submenu(idx) => Some(*idx),
+            HotkeyTarget::TopAction(_) => None,
+        })
+        .collect();
+    if !row_indices.is_empty() {
+        let next_idx = match highlighted {
+            Some(curr) => row_indices
+                .iter()
+                .copied()
+                .find(|&idx| idx > curr)
+                .unwrap_or(row_indices[0]),
+            None => row_indices[0],
+        };
+        return Some(HotkeyAction::HighlightItem(next_idx));
+    }
+
+    matches.iter().find_map(|m| match m {
+        HotkeyTarget::TopAction(id) => Some(HotkeyAction::ActivateItem(*id)),
+        _ => None,
+    })
+}
+
+fn keystroke_matches_shortcut(keystroke: &Keystroke, shortcut: &str) -> bool {
+    let mut need_ctrl = false;
+    let mut need_alt = false;
+    let mut need_shift = false;
+    let mut target_key: Option<&str> = None;
+
+    for raw_part in shortcut.split('+') {
+        let part = raw_part.trim();
+        if part.eq_ignore_ascii_case("ctrl") || part.eq_ignore_ascii_case("control") {
+            need_ctrl = true;
+        } else if part.eq_ignore_ascii_case("alt") {
+            need_alt = true;
+        } else if part.eq_ignore_ascii_case("shift") {
+            need_shift = true;
+        } else if !part.is_empty() {
+            target_key = Some(part);
+        }
+    }
+
+    let Some(target) = target_key else {
+        return false;
+    };
+    let mods = keystroke.modifiers;
+    if mods.platform
+        || mods.control != need_ctrl
+        || mods.alt != need_alt
+        || mods.shift != need_shift
+    {
+        return false;
+    }
+
+    let k = keystroke.key.as_str();
+    if k.eq_ignore_ascii_case(target) {
+        return true;
+    }
+    matches!(
+        (target.to_ascii_lowercase().as_str(), k),
+        ("del", "delete") | ("esc", "escape") | ("return", "enter")
+    )
+}
+
+fn match_shortcut_action(
+    top_actions: &[TopAction],
+    items: &[MenuEntry],
+    keystroke: &Keystroke,
+    is_root: bool,
+) -> Option<u32> {
+    for entry in items {
+        if let MenuEntry::Item {
+            id,
+            disabled: false,
+            shortcut: Some(sc),
+            ..
+        } = entry
+            && keystroke_matches_shortcut(keystroke, sc)
+        {
+            return Some(*id);
+        }
+    }
+    if is_root {
+        for action in top_actions {
+            if action.disabled {
+                continue;
+            }
+            let sc = match action.label.as_str() {
+                "Cut" => Some("Ctrl+X"),
+                "Copy" => Some("Ctrl+C"),
+                "Paste" => Some("Ctrl+V"),
+                "Rename" => Some("F2"),
+                "Delete" => Some("Delete"),
+                _ => None,
+            };
+            if let Some(sc) = sc
+                && keystroke_matches_shortcut(keystroke, sc)
+            {
+                return Some(action.id);
+            }
+        }
+    }
+    None
+}
+
+fn render_menu_label(label: &str, mnemonic: Option<char>) -> AnyElement {
+    if let Some(m) = mnemonic {
+        let target = lowercase_char(m);
+        if let Some((byte_idx, ch)) = label
+            .char_indices()
+            .find(|(_, c)| lowercase_char(*c) == target)
+        {
+            let range = byte_idx..(byte_idx + ch.len_utf8());
+            let style = HighlightStyle {
+                underline: Some(UnderlineStyle {
+                    thickness: px(1.0),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            return div()
+                .truncate()
+                .min_w_0()
+                .child(StyledText::new(SharedString::from(label.to_owned())).with_highlights([(range, style)]))
+                .into_any_element();
+        }
+    }
+    div()
+        .truncate()
+        .min_w_0()
+        .child(SharedString::from(label.to_owned()))
+        .into_any_element()
 }
 
 pub struct MenuPanelView {
@@ -2147,9 +2548,9 @@ impl MenuPanelView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let key = event.keystroke.key.clone();
+        let keystroke = event.keystroke.clone();
         self.coordinator.update(cx, |coord, cx| {
-            coord.handle_key_down(&key, cx);
+            coord.handle_key_down(&keystroke, cx);
         });
     }
 
@@ -2207,11 +2608,12 @@ impl Render for MenuPanelView {
         let level = self.level;
 
         // Windows 11 WinUI 3 Acrylic tint & subtle surface tokens from `cx.theme()` semantic colors.
-        let (adapt_accent, compact, accent_palette, target_version) = {
+        let (adapt_accent, compact, show_hotkey_underlines, accent_palette, target_version) = {
             let coord = self.coordinator.read(cx);
             (
                 coord.adapt_accent,
                 coord.compact,
+                coord.show_hotkey_underlines,
                 coord.accent_palette,
                 coord.panel_version(level),
             )
@@ -2383,6 +2785,7 @@ impl Render for MenuPanelView {
                             checked,
                             radio,
                             icon,
+                            mnemonic,
                         } => {
                             let is_highlighted = highlighted == Some(idx);
                             let icon_color = if disabled { disabled_fg } else { icon_fg };
@@ -2419,12 +2822,11 @@ impl Render for MenuPanelView {
                                 row
                             };
 
+                            let display_mnemonic = show_hotkey_underlines.then_some(mnemonic).flatten();
                             let mut left = h_flex().flex_1().min_w_0().items_center();
                             match leading_layout {
                                 LeadingLayout::None => {
-                                    left = left.child(
-                                        div().truncate().min_w_0().child(SharedString::from(label)),
-                                    );
+                                    left = left.child(render_menu_label(&label, display_mnemonic));
                                 }
                                 LeadingLayout::Single => {
                                     let icon_el = render_icon_slot(
@@ -2437,9 +2839,10 @@ impl Render for MenuPanelView {
                                         disabled,
                                         icon_color,
                                     );
-                                    left = left.gap(px(12.)).child(icon_el).child(
-                                        div().truncate().min_w_0().child(SharedString::from(label)),
-                                    );
+                                    left = left
+                                        .gap(px(12.))
+                                        .child(icon_el)
+                                        .child(render_menu_label(&label, display_mnemonic));
                                 }
                                 LeadingLayout::CheckAndIcon => {
                                     let icon_el = render_icon_slot(
@@ -2464,12 +2867,7 @@ impl Render for MenuPanelView {
                                                 ))
                                                 .child(icon_el),
                                         )
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .min_w_0()
-                                                .child(SharedString::from(label)),
-                                        );
+                                        .child(render_menu_label(&label, display_mnemonic));
                                 }
                             }
 
@@ -2492,6 +2890,7 @@ impl Render for MenuPanelView {
                             disabled,
                             children,
                             icon,
+                            mnemonic,
                         } => {
                             let is_highlighted =
                                 highlighted == Some(idx) || open_child_row == Some(idx);
@@ -2531,12 +2930,11 @@ impl Render for MenuPanelView {
                                 row
                             };
 
+                            let display_mnemonic = show_hotkey_underlines.then_some(mnemonic).flatten();
                             let mut sub_left = h_flex().flex_1().min_w_0().items_center();
                             match leading_layout {
                                 LeadingLayout::None => {
-                                    sub_left = sub_left.child(
-                                        div().truncate().min_w_0().child(SharedString::from(label)),
-                                    );
+                                    sub_left = sub_left.child(render_menu_label(&label, display_mnemonic));
                                 }
                                 LeadingLayout::Single => {
                                     let icon_el = render_icon_slot(
@@ -2549,9 +2947,10 @@ impl Render for MenuPanelView {
                                         !can_open,
                                         icon_color,
                                     );
-                                    sub_left = sub_left.gap(px(12.)).child(icon_el).child(
-                                        div().truncate().min_w_0().child(SharedString::from(label)),
-                                    );
+                                    sub_left = sub_left
+                                        .gap(px(12.))
+                                        .child(icon_el)
+                                        .child(render_menu_label(&label, display_mnemonic));
                                 }
                                 LeadingLayout::CheckAndIcon => {
                                     let icon_el = render_icon_slot(
@@ -2576,12 +2975,7 @@ impl Render for MenuPanelView {
                                                 ))
                                                 .child(icon_el),
                                         )
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .min_w_0()
-                                                .child(SharedString::from(label)),
-                                        );
+                                        .child(render_menu_label(&label, display_mnemonic));
                                 }
                             }
 
@@ -2723,6 +3117,7 @@ mod tests {
                 label: (*lbl).into(),
                 disabled: false,
                 icon: None,
+                mnemonic: None,
             })
             .collect();
         let items = vec![MenuEntry::Item {
@@ -2733,6 +3128,7 @@ mod tests {
             checked: false,
             radio: false,
             icon: None,
+            mnemonic: None,
         }];
         assert_eq!(estimate_width(&actions, &items, true), 328.0);
         assert_eq!(
@@ -2759,6 +3155,7 @@ mod tests {
                 checked: true,
                 radio: true,
                 icon: Some(MenuIcon::Named("square".into())),
+                mnemonic: None,
             },
             MenuEntry::Item {
                 id: 2,
@@ -2768,6 +3165,7 @@ mod tests {
                 checked: true,
                 radio: false,
                 icon: Some(MenuIcon::Named("monitor-dot".into())),
+                mnemonic: None,
             },
         ];
         assert_eq!(
@@ -2785,6 +3183,7 @@ mod tests {
             checked: true,
             radio: true,
             icon: None,
+            mnemonic: None,
         }];
         assert_eq!(
             panel_leading_layout(&explorer_sort_items),
@@ -2800,6 +3199,7 @@ mod tests {
                 checked: false,
                 radio: true,
                 icon: None,
+                mnemonic: None,
             },
             MenuEntry::Item {
                 id: 5,
@@ -2809,6 +3209,7 @@ mod tests {
                 checked: false,
                 radio: true,
                 icon: None,
+                mnemonic: None,
             },
             MenuEntry::Item {
                 id: 6,
@@ -2818,6 +3219,7 @@ mod tests {
                 checked: false,
                 radio: true,
                 icon: None,
+                mnemonic: None,
             },
         ];
         assert_eq!(
@@ -2834,6 +3236,7 @@ mod tests {
             checked: false,
             radio: false,
             icon: Some(MenuIcon::Named("file-archive".into())),
+            mnemonic: None,
         }];
         assert_eq!(
             estimate_height(&[], &single_submenu, 500.0, MenuMetrics::STANDARD),
@@ -2842,6 +3245,165 @@ mod tests {
         assert_eq!(
             estimate_height(&[], &single_submenu, 500.0, MenuMetrics::COMPACT),
             31.0
+        );
+    }
+
+    #[test]
+    fn hotkey_activates_unique_mnemonic_and_cycles_duplicates() {
+        let items = vec![
+            MenuEntry::Item {
+                id: 1,
+                label: "Installed apps".into(),
+                shortcut: None,
+                disabled: false,
+                checked: false,
+                radio: false,
+                icon: None,
+                mnemonic: None,
+            },
+            MenuEntry::Item {
+                id: 2,
+                label: "Terminal".into(),
+                shortcut: None,
+                disabled: false,
+                checked: false,
+                radio: false,
+                icon: None,
+                mnemonic: Some('i'),
+            },
+            MenuEntry::Item {
+                id: 3,
+                label: "Task Manager".into(),
+                shortcut: None,
+                disabled: false,
+                checked: false,
+                radio: false,
+                icon: None,
+                mnemonic: Some('t'),
+            },
+            MenuEntry::Submenu {
+                label: "Shut down or sign out".into(),
+                disabled: false,
+                children: vec![MenuEntry::Item {
+                    id: 4,
+                    label: "Restart".into(),
+                    shortcut: None,
+                    disabled: false,
+                    checked: false,
+                    radio: false,
+                    icon: None,
+                    mnemonic: Some('r'),
+                }],
+                icon: None,
+                mnemonic: Some('u'),
+            },
+            MenuEntry::Item {
+                id: 5,
+                label: "Disabled".into(),
+                shortcut: None,
+                disabled: true,
+                checked: false,
+                radio: false,
+                icon: None,
+                mnemonic: Some('d'),
+            },
+            MenuEntry::Item {
+                id: 6,
+                label: "Extra A".into(),
+                shortcut: None,
+                disabled: false,
+                checked: false,
+                radio: false,
+                icon: None,
+                mnemonic: Some('z'),
+            },
+            MenuEntry::Item {
+                id: 7,
+                label: "Extra B".into(),
+                shortcut: None,
+                disabled: false,
+                checked: false,
+                radio: false,
+                icon: None,
+                mnemonic: Some('z'),
+            },
+        ];
+
+        // Pressing 'i' opens Terminal even though "Installed apps" starts with 'I'.
+        assert_eq!(
+            find_hotkey_action(&[], &items, None, 'i', true),
+            Some(HotkeyAction::ActivateItem(2))
+        );
+        // Pressing 't' matches explicit mnemonic on Task Manager rather than Terminal.
+        assert_eq!(
+            find_hotkey_action(&[], &items, None, 't', true),
+            Some(HotkeyAction::ActivateItem(3))
+        );
+        // Pressing 'u' opens the submenu.
+        assert_eq!(
+            find_hotkey_action(&[], &items, None, 'u', true),
+            Some(HotkeyAction::OpenSubmenu(3))
+        );
+        // Disabled items are ignored.
+        assert_eq!(find_hotkey_action(&[], &items, None, 'd', true), None);
+        // Multiple matches cycle highlight without activating.
+        assert_eq!(
+            find_hotkey_action(&[], &items, None, 'z', true),
+            Some(HotkeyAction::HighlightItem(5))
+        );
+        assert_eq!(
+            find_hotkey_action(&[], &items, Some(5), 'z', true),
+            Some(HotkeyAction::HighlightItem(6))
+        );
+        assert_eq!(
+            find_hotkey_action(&[], &items, Some(6), 'z', true),
+            Some(HotkeyAction::HighlightItem(5))
+        );
+    }
+
+    #[test]
+    fn shortcut_matching_covers_items_and_top_actions() {
+        let top_actions = vec![
+            TopAction {
+                id: 100,
+                label: "Copy".into(),
+                disabled: false,
+                icon: None,
+                mnemonic: Some('c'),
+            },
+            TopAction {
+                id: 101,
+                label: "Delete".into(),
+                disabled: false,
+                icon: None,
+                mnemonic: Some('d'),
+            },
+        ];
+        let items = vec![MenuEntry::Item {
+            id: 200,
+            label: "Properties".into(),
+            shortcut: Some("Alt+Enter".into()),
+            disabled: false,
+            checked: false,
+            radio: false,
+            icon: None,
+            mnemonic: Some('r'),
+        }];
+
+        let ctrl_c = Keystroke::parse("ctrl-c").unwrap();
+        assert_eq!(
+            match_shortcut_action(&top_actions, &items, &ctrl_c, true),
+            Some(100)
+        );
+        let del = Keystroke::parse("delete").unwrap();
+        assert_eq!(
+            match_shortcut_action(&top_actions, &items, &del, true),
+            Some(101)
+        );
+        let alt_enter = Keystroke::parse("alt-enter").unwrap();
+        assert_eq!(
+            match_shortcut_action(&top_actions, &items, &alt_enter, true),
+            Some(200)
         );
     }
 }
