@@ -228,104 +228,31 @@ fn write_hkcu_dword(subkey: &str, value_name: &str, data: u32) -> Result<(), Str
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ThemePreference {
-    #[default]
-    System,
-    Light,
-    Dark,
-}
-
-impl ThemePreference {
-    pub fn from_reg_dword(value: u32) -> Self {
-        match value {
-            1 => Self::Light,
-            2 => Self::Dark,
-            _ => Self::System,
-        }
-    }
-
-    pub fn to_reg_dword(self) -> u32 {
-        match self {
-            Self::System => 0,
-            Self::Light => 1,
-            Self::Dark => 2,
-        }
-    }
-}
+pub use crate::config::{MenuDensity, ThemePreference};
 
 pub fn is_enabled() -> bool {
     read_hkcu_dword(REG_CONFIG_KEY, REG_ENABLED_VALUE).is_some_and(|v| v != 0)
 }
 
-pub fn theme_preference() -> ThemePreference {
-    read_hkcu_dword(REG_CONFIG_KEY, REG_THEME_MODE_VALUE)
-        .map(ThemePreference::from_reg_dword)
-        .unwrap_or_default()
-}
-
-pub fn set_theme_preference(pref: ThemePreference) -> Result<(), String> {
-    write_hkcu_dword(REG_CONFIG_KEY, REG_THEME_MODE_VALUE, pref.to_reg_dword())
-}
-
-pub fn adapt_accent_color() -> bool {
-    read_hkcu_dword(REG_CONFIG_KEY, REG_ADAPT_ACCENT_VALUE).is_some_and(|v| v != 0)
-}
-
-pub fn set_adapt_accent_color(enabled: bool) -> Result<(), String> {
-    write_hkcu_dword(REG_CONFIG_KEY, REG_ADAPT_ACCENT_VALUE, u32::from(enabled))
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MenuDensity {
-    #[default]
-    Standard,
-    Compact,
-}
-
-impl MenuDensity {
-    pub fn from_reg_dword(value: u32) -> Self {
-        match value {
-            1 => Self::Compact,
-            _ => Self::Standard,
-        }
-    }
-
-    pub fn to_reg_dword(self) -> u32 {
-        match self {
-            Self::Standard => 0,
-            Self::Compact => 1,
-        }
-    }
-
-    pub fn is_compact(self) -> bool {
-        matches!(self, Self::Compact)
+/// Reads any legacy `HKCU\Software\LynxMenu` preference DWORDs for first-run `config.json` migration.
+pub fn read_legacy_preferences() -> crate::config::LegacyRegistryPrefs {
+    crate::config::LegacyRegistryPrefs {
+        theme: read_hkcu_dword(REG_CONFIG_KEY, REG_THEME_MODE_VALUE)
+            .map(ThemePreference::from_reg_dword),
+        adapt_accent: read_hkcu_dword(REG_CONFIG_KEY, REG_ADAPT_ACCENT_VALUE).map(|v| v != 0),
+        menu_density: read_hkcu_dword(REG_CONFIG_KEY, REG_MENU_DENSITY_VALUE)
+            .map(MenuDensity::from_reg_dword),
+        taskbar_menus: read_hkcu_dword(REG_CONFIG_KEY, REG_TASKBAR_MENU_VALUE).map(|v| v != 0),
+        auto_startup: read_hkcu_dword(REG_CONFIG_KEY, REG_AUTO_STARTUP_VALUE).map(|v| v != 0),
+        start_in_tray: read_hkcu_dword(REG_CONFIG_KEY, REG_START_IN_TRAY_VALUE).map(|v| v != 0),
+        close_to_tray: read_hkcu_dword(REG_CONFIG_KEY, REG_CLOSE_TO_TRAY_VALUE).map(|v| v != 0),
+        debug_logging: read_hkcu_dword(REG_CONFIG_KEY, REG_DEBUG_LOG_VALUE).map(|v| v != 0),
     }
 }
 
-pub fn menu_density() -> MenuDensity {
-    read_hkcu_dword(REG_CONFIG_KEY, REG_MENU_DENSITY_VALUE)
-        .map(MenuDensity::from_reg_dword)
-        .unwrap_or_default()
-}
-
-pub fn set_menu_density(density: MenuDensity) -> Result<(), String> {
-    write_hkcu_dword(REG_CONFIG_KEY, REG_MENU_DENSITY_VALUE, density.to_reg_dword())
-}
-
-pub fn taskbar_menus() -> bool {
-    read_hkcu_bool_default_true(REG_TASKBAR_MENU_VALUE)
-}
-
-pub fn set_taskbar_menus(enabled: bool) -> Result<(), String> {
-    write_hkcu_dword(REG_CONFIG_KEY, REG_TASKBAR_MENU_VALUE, u32::from(enabled))
-}
-
-pub fn debug_logging() -> bool {
-    read_hkcu_dword(REG_CONFIG_KEY, REG_DEBUG_LOG_VALUE).is_some_and(|v| v != 0)
-}
-
-pub fn set_debug_logging(enabled: bool) -> Result<(), String> {
+/// Mirrors `debug_logging` to `HKCU\Software\LynxMenu\DebugLog` so `lynxmenu_hook.dll`
+/// inside `explorer.exe` can read it without touching `config.json`.
+pub fn sync_debug_logging(enabled: bool) -> Result<(), String> {
     write_hkcu_dword(REG_CONFIG_KEY, REG_DEBUG_LOG_VALUE, u32::from(enabled))
 }
 
@@ -370,18 +297,7 @@ pub fn open_debug_log() -> Result<(), String> {
     }
 }
 
-/// Resets user preferences (appearance, density, tray, taskbar, and debug logging) to defaults
-/// without uninstalling the Explorer shell hook.
-pub fn reset_preferences() -> Result<(), String> {
-    set_theme_preference(ThemePreference::System)?;
-    set_adapt_accent_color(false)?;
-    set_menu_density(MenuDensity::Standard)?;
-    set_taskbar_menus(true)?;
-    set_start_in_tray(true)?;
-    set_close_to_tray(true)?;
-    set_debug_logging(false)?;
-    Ok(())
-}
+
 
 /// Read-only check for whether any running `explorer.exe` process has `lynxmenu_hook.dll` loaded.
 pub fn is_explorer_hook_loaded() -> bool {
@@ -480,15 +396,11 @@ pub fn collect_diagnostics() -> DiagnosticsSnapshot {
     }
 }
 
-fn read_hkcu_bool_default_true(value_name: &str) -> bool {
-    read_hkcu_dword(REG_CONFIG_KEY, value_name).is_none_or(|v| v != 0)
-}
-
 fn format_startup_command(exe_path: &Path) -> String {
     format!("\"{}\"", exe_path.display())
 }
 
-fn sync_auto_startup(enabled: bool) -> Result<(), String> {
+pub fn sync_auto_startup(enabled: bool) -> Result<(), String> {
     if enabled {
         let exe = std::env::current_exe()
             .map_err(|e| format!("Failed to resolve current executable path: {e}"))?;
@@ -497,37 +409,6 @@ fn sync_auto_startup(enabled: bool) -> Result<(), String> {
     } else {
         delete_hkcu_value(REG_RUN_KEY, REG_RUN_VALUE_NAME)
     }
-}
-
-pub fn auto_startup() -> bool {
-    read_hkcu_bool_default_true(REG_AUTO_STARTUP_VALUE)
-}
-
-pub fn set_auto_startup(enabled: bool) -> Result<(), String> {
-    write_hkcu_dword(REG_CONFIG_KEY, REG_AUTO_STARTUP_VALUE, u32::from(enabled))?;
-    sync_auto_startup(enabled)
-}
-
-pub fn sync_auto_startup_if_enabled() {
-    if auto_startup() {
-        let _ = sync_auto_startup(true);
-    }
-}
-
-pub fn start_in_tray() -> bool {
-    read_hkcu_bool_default_true(REG_START_IN_TRAY_VALUE)
-}
-
-pub fn set_start_in_tray(enabled: bool) -> Result<(), String> {
-    write_hkcu_dword(REG_CONFIG_KEY, REG_START_IN_TRAY_VALUE, u32::from(enabled))
-}
-
-pub fn close_to_tray() -> bool {
-    read_hkcu_bool_default_true(REG_CLOSE_TO_TRAY_VALUE)
-}
-
-pub fn set_close_to_tray(enabled: bool) -> Result<(), String> {
-    write_hkcu_dword(REG_CONFIG_KEY, REG_CLOSE_TO_TRAY_VALUE, u32::from(enabled))
 }
 
 fn decode_abgr_rgb(raw: u32) -> (u8, u8, u8) {
@@ -692,32 +573,6 @@ fn write_hkcu_sz(subkey: &str, value_name: Option<&str>, data: &str) -> Result<(
 
 #[cfg(test)]
 mod tests {
-    use super::{MenuDensity, ThemePreference};
-
-    #[test]
-    fn theme_preference_roundtrips_registry_dwords() {
-        assert_eq!(ThemePreference::default(), ThemePreference::System);
-        for pref in [
-            ThemePreference::System,
-            ThemePreference::Light,
-            ThemePreference::Dark,
-        ] {
-            assert_eq!(ThemePreference::from_reg_dword(pref.to_reg_dword()), pref);
-        }
-        assert_eq!(ThemePreference::from_reg_dword(99), ThemePreference::System);
-    }
-
-    #[test]
-    fn menu_density_roundtrips_registry_dwords() {
-        assert_eq!(MenuDensity::default(), MenuDensity::Standard);
-        for density in [MenuDensity::Standard, MenuDensity::Compact] {
-            assert_eq!(MenuDensity::from_reg_dword(density.to_reg_dword()), density);
-        }
-        assert!(!MenuDensity::Standard.is_compact());
-        assert!(MenuDensity::Compact.is_compact());
-        assert_eq!(MenuDensity::from_reg_dword(99), MenuDensity::Standard);
-    }
-
     #[test]
     fn startup_command_quotes_executable_path() {
         use std::path::Path;

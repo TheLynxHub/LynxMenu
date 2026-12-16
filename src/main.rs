@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod config;
 mod explorer_attach;
 mod pipe_server;
 mod popup_menu;
@@ -175,6 +176,7 @@ fn decode_brand_icon(cx: &App) -> Option<Arc<RenderImage>> {
 }
 
 pub(crate) struct LynxMenuApp {
+    config: config::Config,
     pub(crate) active_page: ui::AppPage,
     pub(crate) installed: bool,
     pub(crate) enabled: bool,
@@ -206,19 +208,21 @@ pub(crate) struct LynxMenuApp {
 
 impl LynxMenuApp {
     fn new(
+        config: config::Config,
         rx: async_channel::Receiver<pipe_server::PipeEvent>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let installed = registry::is_hook_installed();
         let enabled = registry::is_enabled();
-        let taskbar_menus = registry::taskbar_menus();
-        let adapt_accent = registry::adapt_accent_color();
-        let menu_density = registry::menu_density();
-        let auto_startup = registry::auto_startup();
-        let start_in_tray = registry::start_in_tray();
-        let close_to_tray = registry::close_to_tray();
-        let debug_logging = registry::debug_logging();
+        let taskbar_menus = config.taskbar_menus;
+        let adapt_accent = config.adapt_accent;
+        let menu_density = config.menu_density;
+        let auto_startup = config.auto_startup;
+        let start_in_tray = config.start_in_tray;
+        let close_to_tray = config.close_to_tray;
+        let debug_logging = config.debug_logging;
+        let theme_pref = config.theme;
         let diagnostics = registry::collect_diagnostics();
         let brand_icon = decode_brand_icon(cx);
         let focus_handle = cx.focus_handle();
@@ -248,7 +252,6 @@ impl LynxMenuApp {
             true
         });
 
-        let theme_pref = registry::theme_preference();
         set_window_dark_titlebar(window, cx.theme().is_dark());
         set_window_app_icon(window);
         if !start_in_tray {
@@ -355,6 +358,7 @@ impl LynxMenuApp {
         });
 
         Self {
+            config,
             active_page: ui::AppPage::General,
             installed,
             enabled,
@@ -642,7 +646,8 @@ impl LynxMenuApp {
         if let Some(handle) = self.popup_window.as_ref() {
             popup_menu::sync_popup_theme(handle, cx);
         }
-        let _ = registry::set_theme_preference(pref);
+        self.config.theme = pref;
+        let _ = self.config.save();
         cx.notify();
     }
 
@@ -652,7 +657,8 @@ impl LynxMenuApp {
         cx: &mut Context<Self>,
     ) {
         self.menu_density = density;
-        let _ = registry::set_menu_density(density);
+        self.config.menu_density = density;
+        let _ = self.config.save();
         if let Some(handle) = self.popup_window.as_ref() {
             popup_menu::set_compact(handle, density.is_compact(), cx);
         }
@@ -674,14 +680,16 @@ impl LynxMenuApp {
 
     pub(crate) fn toggle_taskbar_menus(&mut self, next: bool, cx: &mut Context<Self>) {
         self.taskbar_menus = next;
-        let _ = registry::set_taskbar_menus(next);
+        self.config.taskbar_menus = next;
+        let _ = self.config.save();
         taskbar_menu::set_active(self.installed && self.enabled && next);
         cx.notify();
     }
 
     pub(crate) fn toggle_adapt_accent(&mut self, next: bool, cx: &mut Context<Self>) {
         self.adapt_accent = next;
-        let _ = registry::set_adapt_accent_color(next);
+        self.config.adapt_accent = next;
+        let _ = self.config.save();
         self.diagnostics.accent_palette = registry::windows_accent_palette();
         if let Some(handle) = self.popup_window.as_ref() {
             popup_menu::set_adapt_accent(handle, next, cx);
@@ -690,9 +698,11 @@ impl LynxMenuApp {
     }
 
     pub(crate) fn toggle_auto_startup(&mut self, next: bool, cx: &mut Context<Self>) {
-        match registry::set_auto_startup(next) {
+        match registry::sync_auto_startup(next) {
             Ok(()) => {
                 self.auto_startup = next;
+                self.config.auto_startup = next;
+                let _ = self.config.save();
                 self.hook_error = None;
             }
             Err(err) => {
@@ -704,20 +714,24 @@ impl LynxMenuApp {
 
     pub(crate) fn toggle_start_in_tray(&mut self, next: bool, cx: &mut Context<Self>) {
         self.start_in_tray = next;
-        let _ = registry::set_start_in_tray(next);
+        self.config.start_in_tray = next;
+        let _ = self.config.save();
         cx.notify();
     }
 
     pub(crate) fn toggle_close_to_tray(&mut self, next: bool, cx: &mut Context<Self>) {
         self.close_to_tray = next;
         self.close_to_tray_flag.store(next, Ordering::Release);
-        let _ = registry::set_close_to_tray(next);
+        self.config.close_to_tray = next;
+        let _ = self.config.save();
         cx.notify();
     }
 
     pub(crate) fn toggle_debug_logging(&mut self, next: bool, cx: &mut Context<Self>) {
         self.debug_logging = next;
-        let _ = registry::set_debug_logging(next);
+        self.config.debug_logging = next;
+        let _ = self.config.save();
+        let _ = registry::sync_debug_logging(next);
         self.diagnostics.debug_log_bytes = registry::debug_log_size();
         cx.notify();
     }
@@ -742,21 +756,23 @@ impl LynxMenuApp {
     }
 
     pub(crate) fn reset_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Err(err) = registry::reset_preferences() {
+        if let Err(err) = self.config.reset_preferences() {
             self.hook_error = Some(err);
             cx.notify();
             return;
         }
-        self.theme_pref = registry::ThemePreference::System;
+        let _ = registry::sync_debug_logging(self.config.debug_logging);
+        self.theme_pref = self.config.theme;
         apply_theme_preference(self.theme_pref, Some(window), cx);
         set_window_dark_titlebar(window, cx.theme().is_dark());
-        self.adapt_accent = false;
-        self.menu_density = registry::MenuDensity::Standard;
-        self.taskbar_menus = true;
-        self.start_in_tray = true;
-        self.close_to_tray = true;
-        self.close_to_tray_flag.store(true, Ordering::Release);
-        self.debug_logging = false;
+        self.adapt_accent = self.config.adapt_accent;
+        self.menu_density = self.config.menu_density;
+        self.taskbar_menus = self.config.taskbar_menus;
+        self.start_in_tray = self.config.start_in_tray;
+        self.close_to_tray = self.config.close_to_tray;
+        self.close_to_tray_flag
+            .store(self.config.close_to_tray, Ordering::Release);
+        self.debug_logging = self.config.debug_logging;
         taskbar_menu::set_active(self.installed && self.enabled);
         if let Some(handle) = self.popup_window.as_ref() {
             popup_menu::set_adapt_accent(handle, false, cx);
@@ -854,15 +870,20 @@ impl Render for LynxMenuApp {
 }
 
 fn main() {
-    registry::sync_auto_startup_if_enabled();
-    let start_in_tray = registry::start_in_tray();
+    let cfg = config::Config::load();
+    if cfg.auto_startup {
+        let _ = registry::sync_auto_startup(true);
+    }
+    let _ = registry::sync_debug_logging(cfg.debug_logging);
+    let start_in_tray = cfg.start_in_tray;
+    let initial_theme = cfg.theme;
     let pipe_rx = pipe_server::start();
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            apply_theme_preference(registry::theme_preference(), None, cx);
+            apply_theme_preference(initial_theme, None, cx);
 
             cx.bind_keys([
                 KeyBinding::new("ctrl-1", NavGeneral, Some("LynxMenuApp")),
@@ -884,7 +905,7 @@ fn main() {
             options.is_resizable = true;
 
             gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| LynxMenuApp::new(pipe_rx, window, cx))
+                cx.new(|cx| LynxMenuApp::new(cfg, pipe_rx, window, cx))
             })
             .detach_and_log_err(cx);
         });
