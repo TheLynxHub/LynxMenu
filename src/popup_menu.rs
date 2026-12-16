@@ -1846,16 +1846,20 @@ impl PopupCoordinator {
                     }
                     if rendered_version.load(Ordering::Acquire) >= target_version {
                         pending_uncloak.store(0, Ordering::Release);
-                        set_cloaked(hwnd, false);
                         if activate {
                             activate_hwnd(hwnd);
                         }
+                        keep_backdrop_active(hwnd);
+                        set_cloaked(hwnd, false);
                     } else {
                         pending_activate.store(activate, Ordering::Release);
                         pending_uncloak.store(generation, Ordering::Release);
                     }
-                } else if activate {
-                    activate_hwnd(hwnd);
+                } else {
+                    if activate {
+                        activate_hwnd(hwnd);
+                    }
+                    keep_backdrop_active(hwnd);
                 }
             })
             .detach();
@@ -2541,10 +2545,11 @@ impl Render for MenuPanelView {
                     .spawn(async move {
                         if win_gen.load(Ordering::Acquire) == pending_gen {
                             let hwnd = HWND(hwnd_raw as *mut _);
-                            set_cloaked(hwnd, false);
                             if activate {
                                 activate_hwnd(hwnd);
                             }
+                            keep_backdrop_active(hwnd);
+                            set_cloaked(hwnd, false);
                         }
                     })
                     .detach();
