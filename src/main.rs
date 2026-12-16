@@ -930,6 +930,7 @@ impl LynxMenuApp {
                     let res = registry::restart_explorer();
                     if res.is_ok() {
                         explorer_attach::poke();
+                        taskbar_menu::refresh();
                     }
                     (res, registry::collect_diagnostics())
                 })

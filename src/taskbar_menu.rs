@@ -13,7 +13,9 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::SetSuspendState;
-use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::Win32::System::Registry::{
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
+};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_ButtonControlTypeId,
@@ -26,11 +28,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, EnumWindows, GA_ROOT, GetAncestor, GetClassNameW,
-    GetMessageW, GetWindowRect, IsWindowVisible, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED,
-    MSLLHOOKSTRUCT, SW_SHOWNORMAL, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WindowFromPoint,
+    CallNextHookEx, DispatchMessageW, EnumWindows, FindWindowW, GA_ROOT, GetAncestor,
+    GetClassNameW, GetMessageW, GetWindowRect, IsWindowVisible, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    LLMHF_INJECTED, MSLLHOOKSTRUCT, SW_SHOWNORMAL, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+    WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WindowFromPoint,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -143,7 +145,16 @@ fn pending_lock() -> &'static Mutex<Option<PendingClick>> {
 
 pub fn set_active(active: bool) {
     HOOK_ACTIVE.store(active, Ordering::Release);
-    if active && let Some(tx) = UIA_WAKE_TX.get() {
+    if active {
+        refresh();
+    }
+}
+
+/// Wakes the UIA thread to re-scan taskbar button positions (e.g. after Explorer restarts).
+pub fn refresh() {
+    if HOOK_ACTIVE.load(Ordering::Acquire)
+        && let Some(tx) = UIA_WAKE_TX.get()
+    {
         let _ = tx.try_send(());
     }
 }
@@ -420,15 +431,62 @@ fn classify_taskbar_click(pt: POINT) -> Option<PendingClick> {
     None
 }
 
+fn is_taskbar_centered() -> bool {
+    let subkey = wide_null("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced");
+    let value = wide_null("TaskbarAl");
+    let mut data: u32 = 1;
+    let mut size = size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut data).cast()),
+            Some(&raw mut size),
+        )
+    };
+    status.0 != 0 || data != 0
+}
+
+fn fallback_winx_x(tb_rect: RECT) -> i32 {
+    if is_taskbar_centered() {
+        (tb_rect.left + tb_rect.right) / 2 - 140
+    } else {
+        tb_rect.left + 12
+    }
+}
+
 fn winx_anchor_from_snapshot() -> (i32, i32, u32) {
     if let Ok(guard) = snapshot_lock().try_lock()
         && let Some(tb) = guard.taskbars.first()
     {
-        let x = tb.start_rect.map_or(tb.rect.left + 12, |r| r.left);
-        return anchor_for_rect(tb, x);
+        if let Some(start) = tb.start_rect {
+            return anchor_for_rect(tb, start.left);
+        }
+        if let Some(tx) = UIA_WAKE_TX.get() {
+            let _ = tx.try_send(());
+        }
+        return anchor_for_rect(tb, fallback_winx_x(tb.rect));
     }
     if let Some(tx) = UIA_WAKE_TX.get() {
         let _ = tx.try_send(());
+    }
+    let class = wide_null("Shell_TrayWnd");
+    if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) }
+        && !hwnd.is_invalid()
+    {
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &raw mut rect) }.is_ok() {
+            let on_top = rect.top <= 4;
+            let x = fallback_winx_x(rect);
+            return if on_top {
+                (x, rect.bottom + 6, 0)
+            } else {
+                (x, rect.top - 6, TPM_ALIGN_BOTTOM)
+            };
+        }
     }
     (12, 1000, TPM_ALIGN_BOTTOM)
 }
@@ -457,12 +515,24 @@ fn uia_loop(rx: std::sync::mpsc::Receiver<()>) {
     let automation: Option<IUIAutomation> =
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.ok();
 
-    refresh_snapshot(automation.as_ref());
+    if !refresh_snapshot(automation.as_ref()) {
+        for _ in 0..3 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            if refresh_snapshot(automation.as_ref()) {
+                break;
+            }
+        }
+    }
 
     while rx.recv().is_ok() {
         while rx.try_recv().is_ok() {}
-        if HOOK_ACTIVE.load(Ordering::Acquire) {
-            refresh_snapshot(automation.as_ref());
+        if HOOK_ACTIVE.load(Ordering::Acquire) && !refresh_snapshot(automation.as_ref()) {
+            for _ in 0..3 {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                if !HOOK_ACTIVE.load(Ordering::Acquire) || refresh_snapshot(automation.as_ref()) {
+                    break;
+                }
+            }
         }
     }
 
@@ -472,9 +542,9 @@ fn uia_loop(rx: std::sync::mpsc::Receiver<()>) {
     }
 }
 
-fn refresh_snapshot(automation: Option<&IUIAutomation>) {
+fn refresh_snapshot(automation: Option<&IUIAutomation>) -> bool {
     let Some(uia) = automation else {
-        return;
+        return false;
     };
     let mut hwnds: Vec<(HWND, bool)> = Vec::new();
     unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -492,7 +562,7 @@ fn refresh_snapshot(automation: Option<&IUIAutomation>) {
     hwnds.sort_by_key(|&(_, is_primary)| !is_primary);
 
     let Ok(cond) = (unsafe { uia.CreateTrueCondition() }) else {
-        return;
+        return false;
     };
 
     let mut taskbars = Vec::with_capacity(hwnds.len());
@@ -573,11 +643,13 @@ fn refresh_snapshot(automation: Option<&IUIAutomation>) {
         taskbars.push(info);
     }
 
+    let has_start_rect = taskbars.first().is_some_and(|tb| tb.start_rect.is_some());
     let now = unsafe { GetTickCount64() };
     if let Ok(mut guard) = snapshot_lock().lock() {
         guard.updated_ms = now;
         guard.taskbars = taskbars;
     }
+    has_start_rect
 }
 
 fn plain_item(id: u32, raw_label: &str) -> MenuEntry {
