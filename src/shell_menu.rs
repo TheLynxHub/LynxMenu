@@ -1852,6 +1852,41 @@ struct TaggedEntry {
     verb: Option<String>,
 }
 
+fn warm_up_background_extensions(owner_hwnd: HWND, shell_windows: &mut Option<IShellWindows>) {
+    let desktop = std::env::var_os("USERPROFILE")
+        .map(|u| PathBuf::from(u).join("Desktop"))
+        .filter(|p| p.is_dir());
+    let (folder, is_desktop) = match desktop {
+        Some(path) => (path, true),
+        None => {
+            let Ok(exe) = std::env::current_exe() else {
+                return;
+            };
+            let Some(parent) = exe.parent() else {
+                return;
+            };
+            (parent.to_path_buf(), false)
+        }
+    };
+    let target = ExplorerTarget {
+        folder,
+        selected: Vec::new(),
+        is_desktop,
+        defview_hwnd: 0,
+        top_hwnd: 0,
+        source_hwnd: 0,
+        lparam: 0,
+        view: ViewSnapshot::default(),
+    };
+    if let Some((session, tagged)) = build_ext_session(0, &target, false, owner_hwnd, shell_windows)
+    {
+        let hoisted = partition_ext_entries(&target, tagged);
+        let _ = terminal_icon(hoisted.terminal_icon);
+        drop(session);
+    }
+    pump_sta_messages();
+}
+
 fn warm_up_file_extensions(owner_hwnd: HWND, shell_windows: &mut Option<IShellWindows>) {
     let Ok(exe) = std::env::current_exe() else {
         return;
@@ -1869,7 +1904,8 @@ fn warm_up_file_extensions(owner_hwnd: HWND, shell_windows: &mut Option<IShellWi
         lparam: 0,
         view: ViewSnapshot::default(),
     };
-    if let Some((session, tagged)) = build_ext_session(0, &target, false, owner_hwnd, shell_windows) {
+    if let Some((session, tagged)) = build_ext_session(0, &target, false, owner_hwnd, shell_windows)
+    {
         let hoisted = partition_ext_entries(&target, tagged);
         seed_common_app_verb(hoisted.primary_app_verbs.first());
         drop(session);
@@ -1881,10 +1917,14 @@ fn ext_sta_loop(rx: mpsc::Receiver<ExtJob>, update_tx: async_channel::Sender<She
     let _ = unsafe { OleInitialize(None) };
     let owner_hwnd = create_ext_owner_window();
     let mut shell_windows = create_shell_windows();
-    warm_up_file_extensions(owner_hwnd, &mut shell_windows);
+    warm_up_background_extensions(owner_hwnd, &mut shell_windows);
+    let mut pending = rx.try_recv().ok();
+    if pending.is_none() {
+        warm_up_file_extensions(owner_hwnd, &mut shell_windows);
+    }
     let mut active: Option<ExtSession> = None;
 
-    while let Ok(mut job) = rx.recv() {
+    while let Some(mut job) = pending.take().or_else(|| rx.recv().ok()) {
         pump_sta_messages();
         // Drain superseded queued Load jobs so we only build the latest right-click's extensions.
         while let Ok(next) = rx.try_recv() {
