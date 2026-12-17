@@ -264,6 +264,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) popup_window: Option<popup_menu::PopupWindow>,
     shell_backend: Arc<shell_menu::ShellBackend>,
     _appearance_sub: Subscription,
+    _activation_sub: Subscription,
     _language_sub: Subscription,
     _window_opacity_sub: Subscription,
     _menu_opacity_sub: Subscription,
@@ -448,6 +449,10 @@ impl LynxMenuApp {
             }
         });
 
+        let activation_sub = cx.observe_window_activation(window, |_, _, cx| {
+            cx.notify();
+        });
+
         let lang_items = language_select_items(language);
         let lang_index = i18n::LanguagePreference::ALL
             .iter()
@@ -542,6 +547,7 @@ impl LynxMenuApp {
             popup_window: None,
             shell_backend,
             _appearance_sub: appearance_sub,
+            _activation_sub: activation_sub,
             _language_sub: language_sub,
             _window_opacity_sub: window_opacity_sub,
             _menu_opacity_sub: menu_opacity_sub,

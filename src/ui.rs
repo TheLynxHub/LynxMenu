@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
+use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _, motion::transition};
 use gpui_kit::component::{
     ActiveTheme as _, Theme, TitleBar, WindowExt as _, button::ButtonVariant, h_flex,
     notification::Notification, scroll::ScrollableElement as _, slider::SliderState,
@@ -58,6 +58,17 @@ pub(crate) fn render_app(
     window: &mut Window,
     cx: &mut Context<LynxMenuApp>,
 ) -> impl IntoElement {
+    let inactive_t = transition(
+        "lynx-window-inactive",
+        if window.is_window_active() {
+            0.0_f32
+        } else {
+            1.0_f32
+        },
+        HeroMotion::color_smooth(180),
+        window,
+        cx,
+    );
     let theme = cx.theme();
     let hero = HeroTokens::for_theme(theme);
     let rtl = app.is_rtl();
@@ -81,17 +92,18 @@ pub(crate) fn render_app(
             cx.listener(|this, _: &NavSystem, _, cx| this.select_page(AppPage::Integration, cx)),
         )
         .on_action(cx.listener(|this, _: &QuitApp, _, cx| this.quit_app(cx)))
-        .child(render_title_bar(app, cx))
+        .child(render_title_bar(app, inactive_t, cx))
         .child(
             h_flex()
                 .items_stretch()
                 .flex_1()
                 .min_h_0()
+                .opacity(1.0 - 0.03 * inactive_t)
                 .when(rtl, |this| this.flex_row_reverse())
                 .child(render_sidebar(app, cx))
                 .child(render_main_pane(app, window, cx)),
         )
-        .child(render_status_bar(app, cx))
+        .child(render_status_bar(app, inactive_t, cx))
 }
 
 fn scaled_surface_opacity(window_opacity: u8, default_layer: f32) -> f32 {
@@ -114,21 +126,27 @@ fn card_surface_alpha(theme: &Theme, window_opacity: u8) -> f32 {
     scaled_surface_opacity(window_opacity, base)
 }
 
-fn render_title_bar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
+fn render_title_bar(
+    app: &LynxMenuApp,
+    inactive_t: f32,
+    cx: &Context<LynxMenuApp>,
+) -> impl IntoElement {
     let theme = cx.theme();
     let hero = HeroTokens::for_theme(theme);
     let bar_bg = window_surface_bg(theme, app.window_opacity, 0.68);
+    let title_alpha = 1.0 - 0.50 * inactive_t;
 
     // Keep TitleBar strictly non-interactive so Windows HTCAPTION dragging works across the bar.
     TitleBar::new()
         .bg(bar_bg)
-        .text_color(hero.foreground)
+        .text_color(hero.foreground.opacity(title_alpha))
         .border_b_1()
         .border_color(hero.separator.opacity(0.65))
         .child(
             h_flex()
                 .gap_2()
                 .items_center()
+                .opacity(title_alpha)
                 .when_some(app.brand_icon.clone(), |this, icon| {
                     this.child(
                         img(icon)
@@ -335,7 +353,11 @@ fn render_main_pane(
         )
 }
 
-fn render_status_bar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
+fn render_status_bar(
+    app: &LynxMenuApp,
+    inactive_t: f32,
+    cx: &Context<LynxMenuApp>,
+) -> impl IntoElement {
     let theme = cx.theme();
     let hero = HeroTokens::for_theme(theme);
     let s = app.language.strings();
@@ -396,6 +418,7 @@ fn render_status_bar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoE
         .border_t_1()
         .border_color(hero.separator.opacity(0.65))
         .text_color(hero.foreground)
+        .opacity(1.0 - 0.03 * inactive_t)
         .px_3()
         .py_1p5();
     if rtl {
