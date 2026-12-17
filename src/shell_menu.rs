@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 
 use lynxmenu_protocol::{
@@ -149,7 +149,10 @@ struct PrimaryVerbCache {
 
 static FALLBACK_MSG_ID: AtomicU32 = AtomicU32::new(0);
 static TERMINAL_ICON_CACHE: Mutex<TerminalIconCache> = Mutex::new(TerminalIconCache::Uninit);
+static TERMINAL_ICON_SAVED: AtomicBool = AtomicBool::new(false);
 static PRIMARY_APP_VERB_CACHE: Mutex<Option<PrimaryVerbCache>> = Mutex::new(None);
+static BG_SLOTS_CACHE: Mutex<Option<(bool, Vec<MenuEntry>, Option<Vec<MenuEntry>>)>> =
+    Mutex::new(None);
 
 fn file_ext_key(path: &Path) -> String {
     path.extension()
@@ -523,14 +526,46 @@ fn top_action(id: u32, label: &str, disabled: bool, icon_name: &str) -> TopActio
     }
 }
 
+fn terminal_icon_cache_path() -> PathBuf {
+    crate::config::config_path().with_file_name("terminal_icon.ico")
+}
+
+fn store_bg_slots_cache(is_desktop: bool, hoisted: &HoistedSlots) {
+    if let Ok(mut guard) = BG_SLOTS_CACHE.lock() {
+        *guard = Some((
+            is_desktop,
+            hoisted.app_extensions.clone(),
+            hoisted.new_children.clone(),
+        ));
+    }
+}
+
+fn cached_bg_slots(is_desktop: bool) -> Option<HoistedSlots> {
+    BG_SLOTS_CACHE.lock().ok().and_then(|guard| {
+        let (cached_desktop, app_extensions, new_children) = guard.as_ref()?;
+        (*cached_desktop == is_desktop).then(|| HoistedSlots {
+            app_extensions: app_extensions.clone(),
+            new_children: new_children.clone(),
+            ..Default::default()
+        })
+    })
+}
+
 fn terminal_icon(override_ico: Option<MenuIcon>) -> Option<MenuIcon> {
     if let Some(ico) = override_ico {
-        // Persist the real IContextMenu bitmap icon so subsequent right-clicks show it at t = 0 ms
-        // instead of flashing the wt.exe alias / Lucide fallback before apply_shell_update arrives.
-        if matches!(ico, MenuIcon::Ico(_))
-            && let Ok(mut guard) = TERMINAL_ICON_CACHE.lock()
-        {
-            *guard = TerminalIconCache::Cached(Some(ico.clone()));
+        // Persist the real IContextMenu bitmap icon in memory and on disk so subsequent
+        // right-clicks (even right after app launch) show it at t = 0 ms.
+        if let MenuIcon::Ico(ref bytes) = ico {
+            if let Ok(mut guard) = TERMINAL_ICON_CACHE.lock() {
+                *guard = TerminalIconCache::Cached(Some(ico.clone()));
+            }
+            if !TERMINAL_ICON_SAVED.swap(true, Ordering::AcqRel) {
+                let path = terminal_icon_cache_path();
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(path, bytes);
+            }
         }
         return Some(ico);
     }
@@ -539,14 +574,11 @@ fn terminal_icon(override_ico: Option<MenuIcon>) -> Option<MenuIcon> {
         .ok()
         .and_then(|mut guard| {
             if matches!(*guard, TerminalIconCache::Uninit) {
-                let probed = std::env::var("LOCALAPPDATA").ok().and_then(|local| {
-                    let wt = PathBuf::from(local)
-                        .join("Microsoft")
-                        .join("WindowsApps")
-                        .join("wt.exe");
-                    wt.exists().then(|| extract_path_icon(&wt)).flatten()
-                });
-                *guard = TerminalIconCache::Cached(probed);
+                let on_disk = std::fs::read(terminal_icon_cache_path())
+                    .ok()
+                    .filter(|b| !b.is_empty())
+                    .map(MenuIcon::Ico);
+                *guard = TerminalIconCache::Cached(on_disk);
             }
             match &*guard {
                 TerminalIconCache::Cached(icon) => icon.clone(),
@@ -766,7 +798,12 @@ struct HoistedSlots {
 
 /// Builds the instant Windows 11-matched menu in < 0.1 ms before `IContextMenu` finishes.
 pub fn build_instant_menu(target: &ExplorerTarget, can_paste: bool) -> InstantMenuData {
-    build_menu_with_hoisted(target, can_paste, None)
+    let cached = target
+        .selected
+        .is_empty()
+        .then(|| cached_bg_slots(target.is_desktop))
+        .flatten();
+    build_menu_with_hoisted(target, can_paste, cached.as_ref())
 }
 
 fn build_menu_with_hoisted(
@@ -1881,7 +1918,8 @@ fn warm_up_background_extensions(owner_hwnd: HWND, shell_windows: &mut Option<IS
     if let Some((session, tagged)) = build_ext_session(0, &target, false, owner_hwnd, shell_windows)
     {
         let hoisted = partition_ext_entries(&target, tagged);
-        let _ = terminal_icon(hoisted.terminal_icon);
+        let _ = terminal_icon(hoisted.terminal_icon.clone());
+        store_bg_slots_cache(is_desktop, &hoisted);
         drop(session);
     }
     pump_sta_messages();
@@ -2018,7 +2056,9 @@ fn handle_ext_job(
 
             let classic_items = build_classic_entries(&target, can_paste, &tagged);
             let hoisted = partition_ext_entries(&target, tagged);
-            if target.selected.len() == 1 && !target.selected[0].is_dir() {
+            if target.selected.is_empty() {
+                store_bg_slots_cache(target.is_desktop, &hoisted);
+            } else if target.selected.len() == 1 && !target.selected[0].is_dir() {
                 store_primary_app_verb(&target.selected[0], hoisted.primary_app_verbs.first());
                 store_open_with_support(&target.selected[0], hoisted.open_with.is_some());
             }
