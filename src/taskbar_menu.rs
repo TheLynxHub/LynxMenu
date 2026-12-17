@@ -615,17 +615,17 @@ fn refresh_snapshot(automation: Option<&IUIAutomation>) -> bool {
                     continue;
                 }
                 if let Ok(auto_id) = unsafe { el.CurrentAutomationId() } {
-                    let id_str = auto_id.to_string();
+                    let id_str = auto_id.display().to_string();
                     if info.start_rect.is_none() && id_str == "StartButton" {
                         info.start_rect = Some(rect);
                     } else if id_str == "SystemTrayIcon"
                         && let Ok(cls) = unsafe { el.CurrentClassName() }
                     {
-                        match cls.to_string().as_str() {
+                        match cls.display().to_string().as_str() {
                             "SystemTray.ShowDesktopButton" => info.show_desktop_rect = Some(rect),
                             "SystemTray.OmniButton" => {
                                 let name = unsafe { el.CurrentName() }
-                                    .map(|n| n.to_string().to_ascii_lowercase())
+                                    .map(|n| n.display().to_string().to_ascii_lowercase())
                                     .unwrap_or_default();
                                 if !name.contains("volume") && !name.contains("network") {
                                     info.clock_rect = Some(rect);
@@ -892,7 +892,7 @@ pub fn execute_winx_command(id: u32) {
         ),
         CMD_WINX_SIGN_OUT => shell_exec("open", "shutdown.exe", Some("/l")),
         CMD_WINX_SLEEP => {
-            let _ = unsafe { SetSuspendState(false, false, false) };
+            let _ = unsafe { SetSuspendState(0, 0, 0) };
         }
         CMD_WINX_SHUT_DOWN => {
             let args = if is_hiberboot_enabled() {
