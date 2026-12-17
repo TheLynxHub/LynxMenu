@@ -257,6 +257,32 @@ impl MenuMetrics {
         submenu_overlap: -2.0,
     };
 
+    const TERMINAL_MONO_STANDARD: Self = Self {
+        top_bar_height: 50.0,
+        row_height: 31.0,
+        sep_height: 9.0,
+        row_gap: 1.0,
+        menu_pad_y: 5.0,
+        row_margin_x: 5.0,
+        font_size: 12.5,
+        item_radius: 0.0,
+        tile_radius: 0.0,
+        submenu_overlap: -2.0,
+    };
+
+    const TERMINAL_MONO_COMPACT: Self = Self {
+        top_bar_height: 44.0,
+        row_height: 26.0,
+        sep_height: 7.0,
+        row_gap: 1.0,
+        menu_pad_y: 4.0,
+        row_margin_x: 4.0,
+        font_size: 11.5,
+        item_radius: 0.0,
+        tile_radius: 0.0,
+        submenu_overlap: -2.0,
+    };
+
     const fn for_style(compact: bool, menu_theme: crate::config::MenuTheme) -> Self {
         match (menu_theme, compact) {
             (crate::config::MenuTheme::Windows11, false) => Self::STANDARD,
@@ -273,6 +299,8 @@ impl MenuMetrics {
             (crate::config::MenuTheme::BentoGrid, true) => Self::BENTO_GRID_COMPACT,
             (crate::config::MenuTheme::Minimalist, false) => Self::MINIMALIST_STANDARD,
             (crate::config::MenuTheme::Minimalist, true) => Self::MINIMALIST_COMPACT,
+            (crate::config::MenuTheme::TerminalMono, false) => Self::TERMINAL_MONO_STANDARD,
+            (crate::config::MenuTheme::TerminalMono, true) => Self::TERMINAL_MONO_COMPACT,
         }
     }
 }
@@ -702,7 +730,8 @@ fn apply_dwm_theme(hwnd: HWND, is_dark: bool, menu_theme: crate::config::MenuThe
         | crate::config::MenuTheme::SpatialUi
         | crate::config::MenuTheme::Material3Expressive
         | crate::config::MenuTheme::BentoGrid
-        | crate::config::MenuTheme::Minimalist => DWMWA_COLOR_NONE,
+        | crate::config::MenuTheme::Minimalist
+        | crate::config::MenuTheme::TerminalMono => DWMWA_COLOR_NONE,
     };
 
     if is_transparent {
@@ -1119,6 +1148,95 @@ impl MinimalistPalette {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct TerminalMonoPalette {
+    is_dark: bool,
+    surface: Hsla,
+    border: Hsla,
+    fg: Hsla,
+    disabled_fg: Hsla,
+    secondary_fg: Hsla,
+    icon_fg: Hsla,
+    check_fg: Hsla,
+    hover_bg: Hsla,
+    hover_rim: Hsla,
+    danger_fg: Hsla,
+    danger_hover_bg: Hsla,
+    danger_hover_rim: Hsla,
+    divider_bg: Hsla,
+}
+
+impl TerminalMonoPalette {
+    fn resolve(
+        is_dark: bool,
+        adapt_accent: bool,
+        accent_palette: Option<crate::registry::WindowsAccentPalette>,
+        menu_opacity: u8,
+    ) -> Self {
+        // Default phosphor emerald-mint terminal accent, or dynamic Windows accent hue.
+        let hue = if adapt_accent
+            && let Some(palette) = accent_palette
+        {
+            let (r, g, b) = if is_dark { palette.light } else { palette.dark };
+            let c = Hsla::from(Rgba {
+                r: f32::from(r) / 255.0,
+                g: f32::from(g) / 255.0,
+                b: f32::from(b) / 255.0,
+                a: 1.0,
+            });
+            if c.s > 0.08 { c.h } else { 0.425 }
+        } else {
+            0.425
+        };
+        let surf_a = (0.90 + 0.10 * (f32::from(menu_opacity.min(100)) / 100.0)).clamp(0.90, 1.0);
+
+        if is_dark {
+            Self {
+                is_dark: true,
+                surface: hsla(0.58, 0.22, 0.06, surf_a),
+                border: hsla(hue, 0.72, 0.56, 0.58),
+                fg: hsla(0.55, 0.16, 0.94, 1.0),
+                disabled_fg: hsla(0.58, 0.12, 0.52, 0.45),
+                secondary_fg: hsla(0.53, 0.78, 0.70, 1.0),
+                icon_fg: hsla(hue, 0.62, 0.72, 1.0),
+                check_fg: hsla(hue, 0.88, 0.64, 1.0),
+                hover_bg: hsla(hue, 0.68, 0.50, 0.18),
+                hover_rim: hsla(hue, 0.82, 0.60, 0.68),
+                danger_fg: hsla(0.985, 0.90, 0.68, 1.0),
+                danger_hover_bg: hsla(0.985, 0.75, 0.50, 0.20),
+                danger_hover_rim: hsla(0.985, 0.88, 0.64, 0.70),
+                divider_bg: hsla(hue, 0.40, 0.46, 0.30),
+            }
+        } else {
+            Self {
+                is_dark: false,
+                surface: hsla(0.13, 0.22, 0.96, surf_a),
+                border: hsla(hue, 0.55, 0.34, 0.68),
+                fg: hsla(0.58, 0.24, 0.12, 1.0),
+                disabled_fg: hsla(0.58, 0.12, 0.38, 0.42),
+                secondary_fg: hsla(0.56, 0.68, 0.36, 1.0),
+                icon_fg: hsla(hue, 0.58, 0.34, 1.0),
+                check_fg: hsla(hue, 0.72, 0.36, 1.0),
+                hover_bg: hsla(hue, 0.65, 0.42, 0.13),
+                hover_rim: hsla(hue, 0.65, 0.38, 0.58),
+                danger_fg: hsla(0.985, 0.74, 0.42, 1.0),
+                danger_hover_bg: hsla(0.985, 0.72, 0.48, 0.13),
+                danger_hover_rim: hsla(0.985, 0.74, 0.44, 0.58),
+                divider_bg: hsla(hue, 0.32, 0.40, 0.24),
+            }
+        }
+    }
+
+    fn shadow(&self) -> Vec<BoxShadow> {
+        // Crisp zero-blur TUI block drop shadow.
+        if self.is_dark {
+            vec![BoxShadow::new(px(4.), px(4.), hsla(0., 0., 0., 0.58)).blur_radius(px(0.))]
+        } else {
+            vec![BoxShadow::new(px(4.), px(4.), hsla(0.58, 0.24, 0.12, 0.22)).blur_radius(px(0.))]
+        }
+    }
+}
+
 fn compute_surface_bg(
     is_dark: bool,
     menu_theme: crate::config::MenuTheme,
@@ -1200,6 +1318,7 @@ fn estimate_width(
         crate::config::MenuTheme::Material3Expressive => (28.0, 7.3),
         crate::config::MenuTheme::BentoGrid => (24.0, 6.7),
         crate::config::MenuTheme::Minimalist => (10.0, 6.6),
+        crate::config::MenuTheme::TerminalMono => (16.0, 7.9),
     };
     let leading_chrome = theme_extra_x
         + match panel_leading_layout(entries) {
@@ -1250,6 +1369,7 @@ fn estimate_width(
             MAX_MENU_WIDTH + 24.0
         }
         crate::config::MenuTheme::Material3Expressive => MAX_MENU_WIDTH + 40.0,
+        crate::config::MenuTheme::TerminalMono => MAX_MENU_WIDTH + 48.0,
         _ => MAX_MENU_WIDTH,
     };
     w.clamp(MIN_SUBMENU_WIDTH, max_w).ceil()
@@ -3489,8 +3609,8 @@ fn render_menu_separator(
             // Bento Grid splits sections into distinct cards; keep an empty spacer for fallback slots.
             div().h(px(metrics.sep_height)).into_any_element()
         }
-        crate::config::MenuTheme::Minimalist => {
-            // Crisp full-width 1px architectural hairline.
+        crate::config::MenuTheme::Minimalist | crate::config::MenuTheme::TerminalMono => {
+            // Crisp full-width 1px hairline joining the outer border cleanly.
             div()
                 .w_full()
                 .h(px(1.))
@@ -3593,6 +3713,22 @@ fn render_hotkey_keycap(
             ),
             fg.opacity(if disabled { 0.30 } else { 0.62 }),
             px(3.),
+        ),
+        crate::config::MenuTheme::TerminalMono => (
+            hsla(
+                0.425,
+                0.55,
+                if is_dark { 0.45 } else { 0.40 },
+                if disabled { 0.04 } else { 0.14 },
+            ),
+            hsla(
+                0.425,
+                0.65,
+                if is_dark { 0.56 } else { 0.36 },
+                if disabled { 0.18 } else { 0.55 },
+            ),
+            fg.opacity(if disabled { 0.32 } else { 0.88 }),
+            px(0.),
         ),
         crate::config::MenuTheme::Windows11 => (
             fg.opacity(if disabled {
@@ -3839,6 +3975,20 @@ impl MenuPanelView {
                 px(3.),
                 px(10.),
             ),
+            crate::config::MenuTheme::TerminalMono => (
+                if theme.is_dark() {
+                    hsla(0.425, 0.40, 0.46, 0.30)
+                } else {
+                    hsla(0.425, 0.32, 0.40, 0.24)
+                },
+                if theme.is_dark() {
+                    hsla(0.425, 0.55, 0.52, 0.20)
+                } else {
+                    hsla(0.425, 0.45, 0.38, 0.16)
+                },
+                px(0.),
+                px(10.),
+            ),
             crate::config::MenuTheme::Windows11 => (
                 theme
                     .foreground
@@ -4026,13 +4176,21 @@ impl Render for MenuPanelView {
         let is_m3_expressive = menu_theme == crate::config::MenuTheme::Material3Expressive;
         let is_bento = menu_theme == crate::config::MenuTheme::BentoGrid;
         let is_minimalist = menu_theme == crate::config::MenuTheme::Minimalist;
+        let is_terminal = menu_theme == crate::config::MenuTheme::TerminalMono;
         let is_transparent_canvas = menu_theme.uses_transparent_canvas();
         let is_modern = menu_theme != crate::config::MenuTheme::Windows11;
-        let use_medium_font = is_modern && !is_m3_expressive && !is_minimalist;
+        let use_medium_font = is_modern && !is_m3_expressive && !is_minimalist && !is_terminal;
         let m3 = M3ExpressivePalette::resolve(is_dark, adapt_accent, accent_palette, menu_opacity);
         let bento = BentoGridPalette::resolve(is_dark, adapt_accent, accent_palette, menu_opacity);
         let calm = MinimalistPalette::resolve(is_dark, adapt_accent, accent_palette, menu_opacity);
+        let term =
+            TerminalMonoPalette::resolve(is_dark, adapt_accent, accent_palette, menu_opacity);
         let hero = crate::heroui::HeroTokens::for_theme(theme);
+        let active_font = if is_terminal {
+            theme.mono_font_family.clone()
+        } else {
+            font_family
+        };
         let metrics = MenuMetrics::for_style(compact, menu_theme);
         let row_morph = is_m3_expressive.then_some((9.0_f32, metrics.item_radius));
         let tile_morph = is_m3_expressive.then_some((9.0_f32, metrics.tile_radius));
@@ -4225,6 +4383,19 @@ impl Render for MenuPanelView {
                 calm.danger_hover_bg,
                 None,
                 calm.divider_bg,
+            ),
+            crate::config::MenuTheme::TerminalMono => (
+                term.fg,
+                term.disabled_fg,
+                term.secondary_fg,
+                term.icon_fg,
+                term.check_fg,
+                term.hover_bg,
+                Some(term.hover_rim),
+                term.danger_fg,
+                term.danger_hover_bg,
+                Some(term.danger_hover_rim),
+                term.divider_bg,
             ),
             crate::config::MenuTheme::Windows11 => {
                 let fg = theme.foreground;
@@ -4474,7 +4645,7 @@ impl Render for MenuPanelView {
                         };
 
                         bar = bar.child(btn);
-                        if !is_modern && idx + 1 < count {
+                        if (!is_modern || is_terminal) && idx + 1 < count {
                             bar = bar.child(
                                 div()
                                     .w(px(1.))
@@ -4520,7 +4691,7 @@ impl Render for MenuPanelView {
                 let leading_layout = panel_leading_layout(&items);
                 let separate_check_gutter = leading_layout == LeadingLayout::CheckAndIcon;
                 let row_px = if leading_layout == LeadingLayout::None {
-                    if is_bento || is_minimalist {
+                    if is_bento || is_minimalist || is_terminal {
                         px(10.)
                     } else if is_transparent_canvas {
                         px(14.)
@@ -4529,7 +4700,7 @@ impl Render for MenuPanelView {
                     }
                 } else if is_bento {
                     px(8.)
-                } else if is_minimalist {
+                } else if is_minimalist || is_terminal {
                     px(9.)
                 } else if is_transparent_canvas {
                     px(12.)
@@ -4701,10 +4872,15 @@ impl Render for MenuPanelView {
                                     .gap(px(6.))
                                     .when(rtl, |this| this.flex_row_reverse());
                                 if let Some(shortcut) = shortcut {
+                                    let shortcut_text = if is_terminal {
+                                        format!("[{shortcut}]")
+                                    } else {
+                                        shortcut
+                                    };
                                     right = right.child(
                                         div()
                                             .flex_shrink_0()
-                                            .text_size(if is_bento {
+                                            .text_size(if is_bento || is_terminal {
                                                 px(11.)
                                             } else if is_modern {
                                                 px(11.5)
@@ -4723,7 +4899,7 @@ impl Render for MenuPanelView {
                                                     .border_color(bento.card_border)
                                             })
                                             .text_color(if disabled { disabled_fg } else { secondary_fg })
-                                            .child(shortcut),
+                                            .child(shortcut_text),
                                     );
                                 }
                                 if let Some(m) = keycap_mnemonic {
@@ -4877,15 +5053,28 @@ impl Render for MenuPanelView {
                                     m, !can_open, fg, is_dark, menu_theme, &hero,
                                 ));
                             }
-                            sub_right = sub_right.child(
-                                Icon::new(if rtl {
-                                    IconName::ChevronLeft
-                                } else {
-                                    IconName::ChevronRight
-                                })
-                                .size(if is_modern { px(13.) } else { px(12.) })
-                                .text_color(if !can_open { disabled_fg } else { secondary_fg }),
-                            );
+                            sub_right = if is_terminal {
+                                sub_right.child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .text_color(if !can_open {
+                                            disabled_fg
+                                        } else {
+                                            term.check_fg
+                                        })
+                                        .child(if rtl { "«" } else { "»" }),
+                                )
+                            } else {
+                                sub_right.child(
+                                    Icon::new(if rtl {
+                                        IconName::ChevronLeft
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .size(if is_modern { px(13.) } else { px(12.) })
+                                    .text_color(if !can_open { disabled_fg } else { secondary_fg }),
+                                )
+                            };
                             let row = row.child(sub_left).child(sub_right);
                             let row = if can_open {
                                 crate::ui_tweaks::animated_hover_surface(
@@ -4947,12 +5136,12 @@ impl Render for MenuPanelView {
             }
         };
 
-        // Paint Acrylic tint over DWMSBT_TRANSIENTWINDOW, or leave transparent for real optical Liquid Glass.
+        // Paint Acrylic tint over DWMSBT_TRANSIENTWINDOW, or leave transparent for custom-canvas themes.
         let root = div()
             .id(("lynxmenu-popup-root", level))
             .relative()
             .size_full()
-            .font_family(font_family)
+            .font_family(active_font)
             .bg(surface_bg);
 
         if target_version != 0 {
@@ -5034,6 +5223,8 @@ impl Render for MenuPanelView {
                     crate::ui_tweaks::BENTO_TRAY_RADIUS_PX
                 } else if is_minimalist {
                     crate::ui_tweaks::MINIMALIST_PANEL_RADIUS_PX
+                } else if is_terminal {
+                    0.0
                 } else {
                     crate::ui_tweaks::M3_EXPRESSIVE_PANEL_RADIUS_PX
                 });
@@ -5058,6 +5249,12 @@ impl Render for MenuPanelView {
                         .border_1()
                         .border_color(calm.border)
                         .shadow(calm.shadow())
+                })
+                .when(is_terminal, |this| {
+                    this.bg(term.surface)
+                        .border_1()
+                        .border_color(term.border)
+                        .shadow(term.shadow())
                 })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
@@ -5199,6 +5396,17 @@ mod tests {
         let light = MinimalistPalette::resolve(false, false, None, 65);
         assert!(dark.surface.l < 0.10 && dark.fg.l > 0.90 && dark.icon_fg.l < dark.fg.l);
         assert!(light.surface.l > 0.95 && light.fg.l < 0.12 && light.icon_fg.l > light.fg.l);
+    }
+
+    #[test]
+    fn terminal_mono_uses_sharp_zero_radius_and_high_contrast_tui_palette() {
+        let dark = TerminalMonoPalette::resolve(true, false, None, 65);
+        let light = TerminalMonoPalette::resolve(false, false, None, 65);
+        assert!(dark.surface.l < 0.10 && dark.fg.l > 0.90);
+        assert!(light.surface.l > 0.90 && light.fg.l < 0.20);
+        let m = MenuMetrics::for_style(false, crate::config::MenuTheme::TerminalMono);
+        assert_eq!(m.item_radius, 0.0);
+        assert_eq!(m.tile_radius, 0.0);
     }
 
     #[test]

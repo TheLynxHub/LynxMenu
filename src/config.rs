@@ -38,10 +38,11 @@ pub enum MenuTheme {
     Material3Expressive,
     BentoGrid,
     Minimalist,
+    TerminalMono,
 }
 
 impl MenuTheme {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Windows11,
         Self::Lynx,
         Self::LiquidGlass,
@@ -49,6 +50,7 @@ impl MenuTheme {
         Self::Material3Expressive,
         Self::BentoGrid,
         Self::Minimalist,
+        Self::TerminalMono,
     ];
 
     pub const fn display_label(self, s: &'static crate::i18n::Strings) -> &'static str {
@@ -60,6 +62,7 @@ impl MenuTheme {
             Self::Material3Expressive => s.menu_theme_material3_expressive,
             Self::BentoGrid => s.menu_theme_bento_grid,
             Self::Minimalist => s.menu_theme_minimalist,
+            Self::TerminalMono => s.menu_theme_terminal_mono,
         }
     }
 
@@ -78,6 +81,7 @@ impl MenuTheme {
                 | Self::Material3Expressive
                 | Self::BentoGrid
                 | Self::Minimalist
+                | Self::TerminalMono
         )
     }
 
@@ -90,6 +94,7 @@ impl MenuTheme {
             Self::Material3Expressive => Some((18.0, 12.0, 28.0)),
             Self::BentoGrid => Some((16.0, 10.0, 24.0)),
             Self::Minimalist => Some((12.0, 8.0, 18.0)),
+            Self::TerminalMono => Some((12.0, 8.0, 16.0)),
             Self::Windows11 | Self::Lynx => None,
         }
     }
