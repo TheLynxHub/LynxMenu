@@ -671,10 +671,11 @@ fn row_logical_y(
     entries: &[MenuEntry],
     row_idx: usize,
     metrics: MenuMetrics,
+    bar_at_bottom: bool,
 ) -> f32 {
-    let mut y = metrics.menu_pad_y + top_bar_total_height(top_actions, metrics);
-    if !top_actions.is_empty() {
-        y += metrics.row_gap;
+    let mut y = metrics.menu_pad_y;
+    if !bar_at_bottom && !top_actions.is_empty() {
+        y += top_bar_total_height(top_actions, metrics) + metrics.row_gap;
     }
     for (i, entry) in entries.iter().enumerate() {
         if i == row_idx {
@@ -1497,6 +1498,7 @@ impl PopupCoordinator {
                             &levels[0].items,
                             new_parent_row,
                             metrics,
+                            flip.flip_y,
                         ) + scroll_y)
                             .max(0.0);
                         let row_top_px = parent_rect.1 + (row_y * parent_scale).round() as i32;
@@ -1795,6 +1797,7 @@ impl PopupCoordinator {
                 mode, icon_cache, ..
             } = self;
             let SessionMode::Ready {
+                flip,
                 levels,
                 active_level,
                 ..
@@ -1822,9 +1825,15 @@ impl PopupCoordinator {
             let parent_rect = parent.rect;
             let parent_scale = parent.scale;
             let parent_work = parent.work;
-            let visible_row_y =
-                (row_logical_y(&parent.top_actions, &parent.items, row_idx, metrics) + scroll_y)
-                    .max(0.0);
+            let bar_at_bottom = parent_level == 0 && flip.flip_y;
+            let visible_row_y = (row_logical_y(
+                &parent.top_actions,
+                &parent.items,
+                row_idx,
+                metrics,
+                bar_at_bottom,
+            ) + scroll_y)
+                .max(0.0);
             let row_top_px = parent_rect.1 + (visible_row_y * parent_scale).round() as i32;
 
             let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
@@ -2960,6 +2969,7 @@ impl Render for MenuPanelView {
             Ready {
                 top_actions: Vec<TopAction>,
                 top_images: Vec<Option<Arc<RenderImage>>>,
+                top_bar_at_bottom: bool,
                 items: Vec<MenuEntry>,
                 images: Vec<Option<Arc<RenderImage>>>,
                 highlighted: Option<usize>,
@@ -2972,12 +2982,13 @@ impl Render for MenuPanelView {
             SessionMode::Hidden => PanelSnapshot::Hidden,
             SessionMode::Loading { .. } if level == 0 => PanelSnapshot::Loading,
             SessionMode::Loading { .. } => PanelSnapshot::Hidden,
-            SessionMode::Ready { levels, .. } => match levels.get(level) {
+            SessionMode::Ready { flip, levels, .. } => match levels.get(level) {
                 Some(panel) => PanelSnapshot::Ready {
                     needs_scroll: content_height(&panel.top_actions, &panel.items, metrics)
                         > max_menu_height(panel.work, panel.scale),
                     top_actions: panel.top_actions.clone(),
                     top_images: panel.top_images.clone(),
+                    top_bar_at_bottom: level == 0 && flip.flip_y,
                     items: panel.items.clone(),
                     images: panel.images.clone(),
                     highlighted: panel.highlighted,
@@ -2996,6 +3007,7 @@ impl Render for MenuPanelView {
             PanelSnapshot::Ready {
                 top_actions,
                 top_images,
+                top_bar_at_bottom,
                 items,
                 images,
                 highlighted,
@@ -3018,8 +3030,9 @@ impl Render for MenuPanelView {
                     .py(px(metrics.menu_pad_y))
                     .gap(px(metrics.row_gap));
 
-                // Windows 11 24H2+ top command bar (icon above label + vertical dividers).
-                if !top_actions.is_empty() {
+                // Windows 11 24H2+ quick command bar (icon above label + vertical dividers).
+                // Placed at the top when opening below the cursor, or at the bottom when opening above.
+                let quick_bar = if !top_actions.is_empty() {
                     let count = top_actions.len();
                     let mut bar = h_flex()
                         .w_full()
@@ -3105,24 +3118,36 @@ impl Render for MenuPanelView {
                         }
                     }
 
-                    list = list.child(if stagger {
-                        let el = wrap_staggered(
-                            bar.into_any_element(),
-                            stagger_ix,
-                            total_stagger_rows,
-                            anim_id,
-                            anim_dir,
-                            stagger_duration,
-                        );
-                        stagger_ix += 1;
-                        el
-                    } else {
-                        bar.into_any_element()
-                    });
-                    if !items.is_empty() {
-                        list = list.child(div().w_full().h(px(1.)).my(px(3.)).bg(divider_bg));
+                    Some(bar.into_any_element())
+                } else {
+                    None
+                };
+
+                let has_items = !items.is_empty();
+                let mut quick_bar = if !top_bar_at_bottom {
+                    if let Some(bar) = quick_bar {
+                        list = list.child(if stagger {
+                            let el = wrap_staggered(
+                                bar,
+                                stagger_ix,
+                                total_stagger_rows,
+                                anim_id,
+                                anim_dir,
+                                stagger_duration,
+                            );
+                            stagger_ix += 1;
+                            el
+                        } else {
+                            bar
+                        });
+                        if has_items {
+                            list = list.child(div().w_full().h(px(1.)).my(px(3.)).bg(divider_bg));
+                        }
                     }
-                }
+                    None
+                } else {
+                    quick_bar
+                };
 
                 let leading_layout = panel_leading_layout(&items);
                 let separate_check_gutter = leading_layout == LeadingLayout::CheckAndIcon;
@@ -3430,6 +3455,23 @@ impl Render for MenuPanelView {
                         }
                     }
                 }
+                if let Some(bar) = quick_bar.take() {
+                    if has_items {
+                        list = list.child(div().w_full().h(px(1.)).my(px(3.)).bg(divider_bg));
+                    }
+                    list = list.child(if stagger {
+                        wrap_staggered(
+                            bar,
+                            stagger_ix,
+                            total_stagger_rows,
+                            anim_id,
+                            anim_dir,
+                            stagger_duration,
+                        )
+                    } else {
+                        bar
+                    });
+                }
                 list.into_any_element()
             }
         };
@@ -3527,6 +3569,33 @@ impl Render for MenuPanelView {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn row_logical_y_accounts_for_bottom_quick_bar() {
+        let metrics = MenuMetrics::for_density(false);
+        let top_actions = vec![TopAction {
+            id: 1,
+            label: "Cut".into(),
+            icon: None,
+            mnemonic: None,
+            disabled: false,
+        }];
+        let items = vec![MenuEntry::Item {
+            id: 2,
+            label: "Open".into(),
+            shortcut: None,
+            disabled: false,
+            checked: false,
+            radio: false,
+            icon: None,
+            mnemonic: None,
+        }];
+
+        let y_top = row_logical_y(&top_actions, &items, 0, metrics, false);
+        let y_bottom = row_logical_y(&top_actions, &items, 0, metrics, true);
+        assert_eq!(y_bottom, metrics.menu_pad_y);
+        assert!(y_top > y_bottom);
+    }
 
     #[test]
     fn place_rect_locks_flip_direction_on_hydration() {
@@ -3627,11 +3696,11 @@ mod tests {
         }];
         assert_eq!(estimate_width(&actions, &items, true, false), 328.0);
         assert_eq!(
-            row_logical_y(&actions, &items, 0, MenuMetrics::STANDARD),
+            row_logical_y(&actions, &items, 0, MenuMetrics::STANDARD, false),
             MENU_PAD_Y + TOP_BAR_HEIGHT + SEP_HEIGHT + ROW_GAP
         );
         assert_eq!(
-            row_logical_y(&actions, &items, 0, MenuMetrics::COMPACT),
+            row_logical_y(&actions, &items, 0, MenuMetrics::COMPACT, false),
             MenuMetrics::COMPACT.menu_pad_y
                 + MenuMetrics::COMPACT.top_bar_height
                 + SEP_HEIGHT
