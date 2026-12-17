@@ -1,17 +1,41 @@
-use std::rc::Rc;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-use gpui_kit::base::{LogicalStyledExt as _, motion::transition};
+use gpui_kit::base::{ElementExt as _, LogicalStyledExt as _, motion::transition};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Size, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
-    Window, div, prelude::FluentBuilder as _, px, relative,
+    AnyElement, App, Bounds, ClickEvent, ElementId, Global, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement, Pixels, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Window, WindowId, div, prelude::FluentBuilder as _, px, relative,
 };
 
 use super::card::{HeroSeparator, HeroSurface};
 use super::tokens::{HeroMotion, HeroTokens};
+
+#[derive(Default)]
+struct HeroListBoxBounds {
+    container: Bounds<Pixels>,
+    selected_id: Option<ElementId>,
+    selected_item: Option<Bounds<Pixels>>,
+}
+
+#[derive(Default)]
+struct HeroListBoxLayoutRegistry(HashMap<(WindowId, ElementId), Rc<RefCell<HeroListBoxBounds>>>);
+
+impl Global for HeroListBoxLayoutRegistry {}
+
+fn shared_list_box_bounds(
+    window: &Window,
+    cx: &mut App,
+    group_id: ElementId,
+) -> Rc<RefCell<HeroListBoxBounds>> {
+    cx.default_global::<HeroListBoxLayoutRegistry>()
+        .0
+        .entry((window.window_handle().window_id(), group_id))
+        .or_default()
+        .clone()
+}
 
 /// Variant matching HeroUI v3 `list-box-item.css`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -28,6 +52,7 @@ pub struct HeroListBox {
     id: ElementId,
     style: StyleRefinement,
     in_surface: bool,
+    sliding_indicator: bool,
     children: Vec<AnyElement>,
 }
 
@@ -38,6 +63,7 @@ impl HeroListBox {
             id: id.into(),
             style: StyleRefinement::default(),
             in_surface: false,
+            sliding_indicator: false,
             children: Vec::new(),
         }
     }
@@ -45,6 +71,13 @@ impl HeroListBox {
     /// Wraps the list box in a HeroUI `Surface` (`rounded-3xl bg-surface shadow-surface p-2`).
     pub fn surface(mut self, in_surface: bool) -> Self {
         self.in_surface = in_surface;
+        self
+    }
+
+    /// Enables a Framer Motion `layoutId`-style sliding active pill behind the selected item.
+    /// Items inside must opt in with [`HeroListBoxItem::layout_group`] matching this list box's id.
+    pub fn sliding_indicator(mut self, sliding: bool) -> Self {
+        self.sliding_indicator = sliding;
         self
     }
 }
@@ -62,13 +95,102 @@ impl ParentElement for HeroListBox {
 }
 
 impl gpui_kit::RenderOnce for HeroListBox {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let list = v_flex()
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = HeroTokens::for_theme(cx.theme());
+
+        let bounds_rc = if self.sliding_indicator {
+            Some(shared_list_box_bounds(window, cx, self.id.clone()))
+        } else {
+            None
+        };
+
+        let measured_target = bounds_rc.as_ref().and_then(|rc| {
+            let bounds = rc.borrow();
+            let container = bounds.container;
+            bounds.selected_item.and_then(|item| {
+                if container.size.width > px(0.) && item.size.width > px(0.) {
+                    Some((
+                        item.origin.x - container.origin.x,
+                        item.origin.y - container.origin.y,
+                        item.size.width,
+                        item.size.height,
+                    ))
+                } else {
+                    None
+                }
+            })
+        });
+
+        if self.sliding_indicator && measured_target.is_none() {
+            let initialized =
+                window.use_keyed_state((self.id.clone(), "hero-lb-init"), cx, |_, _| false);
+            if !*initialized.read(cx) {
+                initialized.update(cx, |v, _| *v = true);
+                window.request_animation_frame();
+            }
+        }
+
+        let animated_indicator = measured_target.map(|(target_x, target_y, target_w, target_h)| {
+            let ind_x = transition(
+                (self.id.clone(), "hero-lb-ind-x"),
+                target_x,
+                HeroMotion::fluid(150),
+                window,
+                cx,
+            );
+            let ind_y = transition(
+                (self.id.clone(), "hero-lb-ind-y"),
+                target_y,
+                HeroMotion::fluid(150),
+                window,
+                cx,
+            );
+            let ind_w = transition(
+                (self.id.clone(), "hero-lb-ind-w"),
+                target_w,
+                HeroMotion::fluid(150),
+                window,
+                cx,
+            );
+            let ind_h = transition(
+                (self.id.clone(), "hero-lb-ind-h"),
+                target_h,
+                HeroMotion::fluid(150),
+                window,
+                cx,
+            );
+            (ind_x, ind_y, ind_w, ind_h)
+        });
+
+        let list = div()
             .id(self.id)
+            .relative()
             .w_full()
-            .gap_1()
-            .p(if self.in_surface { px(8.) } else { px(4.) })
-            .children(self.children)
+            .when_some(bounds_rc, |this, bounds_for_list| {
+                this.on_prepaint(move |bounds, _, _| {
+                    bounds_for_list.borrow_mut().container = bounds;
+                })
+            })
+            .when_some(animated_indicator, |this, (ind_x, ind_y, ind_w, ind_h)| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left(ind_x)
+                        .top(ind_y)
+                        .w(ind_w)
+                        .h(ind_h)
+                        .rounded(tokens.radius.xxl)
+                        .bg(tokens.default)
+                        .shadow(tokens.surface_shadow()),
+                )
+            })
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap_1()
+                    .p(if self.in_surface { px(8.) } else { px(4.) })
+                    .children(self.children),
+            )
             .refine_style(&self.style);
 
         if self.in_surface {
@@ -165,6 +287,7 @@ pub struct HeroListBoxItem {
     selected: bool,
     show_check_indicator: bool,
     disabled: bool,
+    layout_group: Option<ElementId>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 }
 
@@ -182,6 +305,7 @@ impl HeroListBoxItem {
             selected: false,
             show_check_indicator: false,
             disabled: false,
+            layout_group: None,
             on_click: None,
         }
     }
@@ -226,6 +350,11 @@ impl HeroListBoxItem {
         self
     }
 
+    pub fn layout_group(mut self, group: impl Into<ElementId>) -> Self {
+        self.layout_group = Some(group.into());
+        self
+    }
+
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -253,30 +382,48 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
             .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
-        let focus_visible =
-            focus_handle.is_focused(window) && window.last_input_was_keyboard() && focus_ring_enabled;
+        let focus_visible = focus_handle.is_focused(window)
+            && window.last_input_was_keyboard()
+            && focus_ring_enabled;
+
+        let bounds_rc = self
+            .layout_group
+            .map(|group_id| shared_list_box_bounds(window, cx, group_id));
+        let has_sliding_indicator = bounds_rc.as_ref().is_some_and(|rc| {
+            let b = rc.borrow();
+            b.container.size.width > px(0.) && b.selected_item.is_some()
+        });
 
         let label_color = if is_danger {
             tokens.danger
-        } else if self.selected {
-            tokens.foreground
         } else {
             tokens.foreground
         };
-        let icon_color = if is_danger {
+        let target_icon_color = if is_danger {
             tokens.danger
         } else if self.selected {
             tokens.accent_soft_foreground
         } else {
             tokens.muted
         };
+        let icon_color = transition(
+            (self.id.clone(), "hero-lbi-icon"),
+            target_icon_color,
+            HeroMotion::color_smooth(150),
+            window,
+            cx,
+        );
 
-        let hover_bg = if is_danger {
+        let hover_bg = if has_sliding_indicator && self.selected {
+            gpui_kit::transparent_black()
+        } else if is_danger {
             tokens.danger_soft
+        } else if has_sliding_indicator {
+            tokens.default.opacity(0.45)
         } else {
             tokens.default
         };
-        let idle_bg = if self.selected {
+        let idle_bg = if self.selected && !has_sliding_indicator {
             tokens.default
         } else {
             gpui_kit::transparent_black()
@@ -309,6 +456,9 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
             cx,
         );
         let press_inset = px(1.5 * press_t);
+
+        let item_id = self.id.clone();
+        let is_selected = self.selected;
 
         let row = h_flex()
             .id(self.id.clone())
@@ -365,13 +515,16 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
                 this.cursor_not_allowed().opacity(tokens.disabled_opacity)
             })
             .bg(animated_bg)
-            .when(self.selected, |this| this.shadow(tokens.surface_shadow()))
+            .when(self.selected && !has_sliding_indicator, |this| {
+                this.shadow(tokens.surface_shadow())
+            })
             .when(focus_visible, |this| {
                 this.shadow(tokens.focus_ring_shadows())
             })
-            .when_some((!self.disabled).then_some(self.on_click).flatten(), |this, cb| {
-                this.on_click(move |ev, window, cx| cb(ev, window, cx))
-            })
+            .when_some(
+                (!self.disabled).then_some(self.on_click).flatten(),
+                |this, cb| this.on_click(move |ev, window, cx| cb(ev, window, cx)),
+            )
             .child(
                 h_flex()
                     .flex_row_dir(cx)
@@ -435,6 +588,25 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
             })
             .refine_style(&self.style);
 
-        row
+        if let Some(bounds_for_item) = bounds_rc {
+            div()
+                .w_full()
+                .on_prepaint(move |bounds, window, _| {
+                    if is_selected {
+                        let mut state = bounds_for_item.borrow_mut();
+                        let changed = state.selected_id.as_ref() != Some(&item_id)
+                            || state.selected_item != Some(bounds);
+                        if changed {
+                            state.selected_id = Some(item_id.clone());
+                            state.selected_item = Some(bounds);
+                            window.on_next_frame(|window, _| window.refresh());
+                        }
+                    }
+                })
+                .child(row)
+                .into_any_element()
+        } else {
+            row.into_any_element()
+        }
     }
 }

@@ -165,11 +165,13 @@ fn render_sidebar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElem
         .p_2()
         .child(
             HeroListBox::new("lynxmenu-sidebar-list")
+                .sliding_indicator(true)
                 .child(
                     HeroListBoxSection::new()
                         .title(s.sidebar_settings)
                         .child(
                             HeroListBoxItem::new("nav-general", s.page_general_title)
+                                .layout_group("lynxmenu-sidebar-list")
                                 .icon(IconName::SlidersHorizontal)
                                 .selected(page == AppPage::General)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -178,6 +180,7 @@ fn render_sidebar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElem
                         )
                         .child(
                             HeroListBoxItem::new("nav-appearance", s.page_appearance_title)
+                                .layout_group("lynxmenu-sidebar-list")
                                 .icon(IconName::Palette)
                                 .selected(page == AppPage::Appearance)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -186,6 +189,7 @@ fn render_sidebar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElem
                         )
                         .child(
                             HeroListBoxItem::new("nav-shortcuts", s.page_shortcuts_title)
+                                .layout_group("lynxmenu-sidebar-list")
                                 .icon(IconName::Keyboard)
                                 .selected(page == AppPage::Shortcuts)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -199,6 +203,7 @@ fn render_sidebar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElem
                         .title(s.sidebar_system)
                         .child(
                             HeroListBoxItem::new("nav-integration", s.page_integration_title)
+                                .layout_group("lynxmenu-sidebar-list")
                                 .icon(IconName::Activity)
                                 .selected(page == AppPage::Integration)
                                 .on_click(cx.listener(|this, _, _, cx| {
