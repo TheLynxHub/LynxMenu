@@ -269,34 +269,41 @@ fn render_main_pane(
         .child(
             h_flex()
                 .flex_shrink_0()
-                .justify_between()
-                .items_center()
-                .gap_4()
-                .px_6()
-                .py_4()
+                .w_full()
+                .justify_center()
                 .border_b_1()
                 .border_color(hero.separator.opacity(0.75))
-                .when(rtl, |this| this.flex_row_reverse())
                 .child(
-                    v_flex()
-                        .gap_0p5()
-                        .min_w_0()
-                        .when(rtl, |this| this.items_end().text_right())
+                    h_flex()
+                        .w_full()
+                        .max_w(rems(46.))
+                        .justify_between()
+                        .items_center()
+                        .gap_4()
+                        .px_6()
+                        .py_4()
+                        .when(rtl, |this| this.flex_row_reverse())
                         .child(
-                            div()
-                                .text_lg()
-                                .font_semibold()
-                                .text_color(hero.foreground)
-                                .child(page.title(s)),
+                            v_flex()
+                                .gap_0p5()
+                                .min_w_0()
+                                .when(rtl, |this| this.items_end().text_right())
+                                .child(
+                                    div()
+                                        .text_lg()
+                                        .font_semibold()
+                                        .text_color(hero.foreground)
+                                        .child(page.title(s)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(hero.muted)
+                                        .child(page.subtitle(s)),
+                                ),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(hero.muted)
-                                .child(page.subtitle(s)),
-                        ),
-                )
-                .when_some(header_action, |this, btn| this.child(btn)),
+                        .when_some(header_action, |this, btn| this.child(btn)),
+                ),
         )
         .child(
             v_flex()
@@ -304,7 +311,7 @@ fn render_main_pane(
                 .min_h_0()
                 .overflow_y_scrollbar()
                 .id(("page-scroll", page as usize))
-                .child({
+                .child(h_flex().w_full().justify_center().child({
                     let page_container = v_flex()
                         .w_full()
                         .max_w(rems(46.))
@@ -324,7 +331,7 @@ fn render_main_pane(
                     } else {
                         page_container.into_any_element()
                     }
-                }),
+                })),
         )
 }
 
