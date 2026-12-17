@@ -1,0 +1,79 @@
+//! Reusable HeroUI v3 design tokens and GPUI components.
+//!
+//! Styled directly from `@heroui/styles` v3 (`variables.css` and component BEM stylesheets).
+
+pub mod alert;
+pub mod button;
+pub mod card;
+pub mod checkbox;
+pub mod chip;
+pub mod kbd;
+pub mod list_box;
+pub mod select;
+pub mod slider;
+pub mod switch;
+pub mod tabs;
+pub mod tokens;
+
+pub use alert::HeroAlert;
+#[allow(unused_imports)]
+pub use button::{HeroButton, HeroButtonGroup, HeroSize};
+#[allow(unused_imports)]
+pub use card::{HeroCard, HeroDescriptionList, HeroSeparator};
+#[allow(unused_imports)]
+pub use checkbox::HeroCheckbox;
+pub use chip::{HeroChip, HeroChipColor, HeroChipVariant};
+pub use kbd::HeroKbd;
+pub use list_box::{HeroListBox, HeroListBoxItem, HeroListBoxSection};
+pub use select::HeroSelect;
+pub use slider::HeroSlider;
+pub use switch::HeroSwitch;
+pub use tabs::{HeroTabItem, HeroTabs};
+pub use tokens::{HeroTokens, apply_to_gpui_theme};
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::{Theme, ThemeMode};
+
+    use super::*;
+
+    #[test]
+    fn apply_to_gpui_theme_preserves_popup_group_box_and_sets_heroui_tokens() {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let mut theme = Theme::default();
+            theme.mode = mode;
+            let orig_group_box = theme.group_box;
+
+            apply_to_gpui_theme(&mut theme);
+            let hero = HeroTokens::for_theme(&theme);
+
+            assert_eq!(theme.group_box, orig_group_box);
+            assert_eq!(theme.primary, hero.accent);
+            assert_eq!(theme.border, hero.border);
+            assert_eq!(theme.ring, hero.focus);
+            if hero.is_dark {
+                assert_eq!(theme.popover, hero.overlay);
+            }
+        }
+    }
+
+    #[test]
+    fn chip_soft_and_primary_variants_resolve_distinct_tokens() {
+        let soft = HeroChip::new("Active")
+            .color(HeroChipColor::Success)
+            .variant(HeroChipVariant::Soft);
+        let solid = HeroChip::new("Active")
+            .color(HeroChipColor::Success)
+            .variant(HeroChipVariant::Primary);
+
+        let tokens = HeroTokens::dark();
+        let (soft_bg, soft_fg) = soft.resolve_colors(&tokens);
+        let (solid_bg, solid_fg) = solid.resolve_colors(&tokens);
+
+        assert_ne!(soft_bg, solid_bg);
+        assert_eq!(soft_bg, tokens.success_soft);
+        assert_eq!(soft_fg, tokens.success_soft_foreground);
+        assert_eq!(solid_bg, tokens.success);
+        assert_eq!(solid_fg, tokens.success_foreground);
+    }
+}

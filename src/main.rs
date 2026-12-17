@@ -2,6 +2,7 @@
 
 mod config;
 mod explorer_attach;
+mod heroui;
 mod i18n;
 mod pipe_server;
 mod popup_menu;

@@ -1,30 +1,21 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Theme, TitleBar,
-    WindowExt as _,
-    alert::Alert,
-    button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _},
-    description_list::{DescriptionItem, DescriptionList},
-    h_flex,
-    kbd::Kbd,
-    notification::Notification,
-    scroll::ScrollableElement as _,
-    select::Select,
-    sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem},
-    slider::{Slider, SliderState},
-    status_bar::StatusBar,
-    switch::Switch,
-    tooltip::Tooltip,
-    v_flex,
+    ActiveTheme as _, Theme, TitleBar, WindowExt as _, button::ButtonVariant, h_flex,
+    notification::Notification, scroll::ScrollableElement as _, slider::SliderState,
+    status_bar::StatusBar, tooltip::Tooltip, v_flex,
 };
 use gpui_kit::{
-    AnyElement, Context, Entity, Half as _, Hsla, InteractiveElement as _, IntoElement, Keystroke,
-    ObjectFit, ParentElement as _, Rgba, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px, relative,
-    rems,
+    AnyElement, Context, Entity, Hsla, InteractiveElement as _, IntoElement, ObjectFit,
+    ParentElement as _, Rgba, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px, rems,
 };
 
+use crate::heroui::{
+    HeroAlert, HeroButton, HeroCard, HeroChip, HeroChipColor, HeroChipVariant,
+    HeroDescriptionList, HeroKbd, HeroListBox, HeroListBoxItem, HeroListBoxSection, HeroSelect,
+    HeroSlider, HeroSwitch, HeroTabItem, HeroTabs, HeroTokens,
+};
 use crate::{
     LynxMenuApp, NavAppearance, NavGeneral, NavShortcuts, NavSystem, QuitApp, i18n::Strings,
     registry,
@@ -65,12 +56,13 @@ pub(crate) fn render_app(
     cx: &mut Context<LynxMenuApp>,
 ) -> impl IntoElement {
     let theme = cx.theme();
+    let hero = HeroTokens::for_theme(theme);
     let rtl = app.is_rtl();
 
     v_flex()
         .size_full()
         .font_family(theme.font_family.clone())
-        .text_color(theme.foreground)
+        .text_color(hero.foreground)
         .track_focus(&app.focus_handle)
         .key_context("LynxMenuApp")
         .on_action(
@@ -105,22 +97,31 @@ fn scaled_surface_opacity(window_opacity: u8, default_layer: f32) -> f32 {
 }
 
 fn window_surface_bg(theme: &Theme, window_opacity: u8, default_layer: f32) -> Hsla {
+    let hero = HeroTokens::for_theme(theme);
     let alpha = scaled_surface_opacity(window_opacity, default_layer);
-    if theme.is_dark() {
-        theme.group_box.opacity(alpha)
+    hero.background.opacity(alpha)
+}
+
+fn card_surface_alpha(theme: &Theme, window_opacity: u8) -> f32 {
+    let base = if theme.is_dark() {
+        crate::ui_tweaks::SETTINGS_CARD_OPACITY_DARK
     } else {
-        theme.popover.opacity(alpha)
-    }
+        crate::ui_tweaks::SETTINGS_CARD_OPACITY_LIGHT
+    };
+    scaled_surface_opacity(window_opacity, base)
 }
 
 fn render_title_bar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
     let theme = cx.theme();
-    let bar_bg = window_surface_bg(theme, app.window_opacity, 0.65);
+    let hero = HeroTokens::for_theme(theme);
+    let bar_bg = window_surface_bg(theme, app.window_opacity, 0.68);
 
     // Keep TitleBar strictly non-interactive so Windows HTCAPTION dragging works across the bar.
     TitleBar::new()
         .bg(bar_bg)
-        .text_color(theme.foreground)
+        .text_color(hero.foreground)
+        .border_b_1()
+        .border_color(hero.separator.opacity(0.65))
         .child(
             h_flex()
                 .gap_2()
@@ -136,10 +137,10 @@ fn render_title_bar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoEl
                 })
                 .child(div().text_xs().font_semibold().child("LynxMenu"))
                 .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.foreground.opacity(0.72))
-                        .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                    HeroChip::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                        .color(HeroChipColor::Default)
+                        .variant(HeroChipVariant::Soft)
+                        .sm(),
                 ),
         )
 }
@@ -147,42 +148,62 @@ fn render_title_bar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoEl
 fn render_sidebar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
     let page = app.active_page;
     let s = app.language.strings();
-
-    let settings_menu = SidebarMenu::new()
-        .child(
-            SidebarMenuItem::new(s.page_general_title)
-                .icon(Icon::new(IconName::SlidersHorizontal))
-                .active(page == AppPage::General)
-                .on_click(cx.listener(|this, _, _, cx| this.select_page(AppPage::General, cx))),
-        )
-        .child(
-            SidebarMenuItem::new(s.page_appearance_title)
-                .icon(Icon::new(IconName::Palette))
-                .active(page == AppPage::Appearance)
-                .on_click(cx.listener(|this, _, _, cx| this.select_page(AppPage::Appearance, cx))),
-        )
-        .child(
-            SidebarMenuItem::new(s.page_shortcuts_title)
-                .icon(Icon::new(IconName::Keyboard))
-                .active(page == AppPage::Shortcuts)
-                .on_click(cx.listener(|this, _, _, cx| this.select_page(AppPage::Shortcuts, cx))),
-        );
-
-    let system_menu = SidebarMenu::new().child(
-        SidebarMenuItem::new(s.page_integration_title)
-            .icon(Icon::new(IconName::Activity))
-            .active(page == AppPage::Integration)
-            .on_click(cx.listener(|this, _, _, cx| this.select_page(AppPage::Integration, cx))),
-    );
-
     let theme = cx.theme();
-    let sidebar_bg = window_surface_bg(theme, app.window_opacity, 0.77);
-    Sidebar::new("lynxmenu-sidebar")
-        .w(rems(13.5))
+    let hero = HeroTokens::for_theme(theme);
+    let sidebar_bg = window_surface_bg(theme, app.window_opacity, 0.78);
+
+    div()
+        .w(rems(14.0))
+        .flex_shrink_0()
+        .h_full()
         .bg(sidebar_bg)
-        .collapsible(false)
-        .child(SidebarGroup::new(s.sidebar_settings).child(settings_menu))
-        .child(SidebarGroup::new(s.sidebar_system).child(system_menu))
+        .border_e(px(1.), cx)
+        .border_color(hero.separator.opacity(0.75))
+        .p_2()
+        .child(
+            HeroListBox::new("lynxmenu-sidebar-list")
+                .child(
+                    HeroListBoxSection::new()
+                        .title(s.sidebar_settings)
+                        .child(
+                            HeroListBoxItem::new("nav-general", s.page_general_title)
+                                .icon(IconName::SlidersHorizontal)
+                                .selected(page == AppPage::General)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.select_page(AppPage::General, cx);
+                                })),
+                        )
+                        .child(
+                            HeroListBoxItem::new("nav-appearance", s.page_appearance_title)
+                                .icon(IconName::Palette)
+                                .selected(page == AppPage::Appearance)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.select_page(AppPage::Appearance, cx);
+                                })),
+                        )
+                        .child(
+                            HeroListBoxItem::new("nav-shortcuts", s.page_shortcuts_title)
+                                .icon(IconName::Keyboard)
+                                .selected(page == AppPage::Shortcuts)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.select_page(AppPage::Shortcuts, cx);
+                                })),
+                        ),
+                )
+                .child(
+                    HeroListBoxSection::new()
+                        .separator_before(true)
+                        .title(s.sidebar_system)
+                        .child(
+                            HeroListBoxItem::new("nav-integration", s.page_integration_title)
+                                .icon(IconName::Activity)
+                                .selected(page == AppPage::Integration)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.select_page(AppPage::Integration, cx);
+                                })),
+                        ),
+                ),
+        )
 }
 
 fn render_main_pane(
@@ -195,8 +216,8 @@ fn render_main_pane(
     let rtl = app.is_rtl();
 
     let header_action = (page == AppPage::Integration).then(|| {
-        Button::new("refresh-diagnostics")
-            .small()
+        HeroButton::new("refresh-diagnostics")
+            .sm()
             .outline()
             .icon(IconName::RefreshCw)
             .label(s.refresh)
@@ -218,6 +239,7 @@ fn render_main_pane(
     };
 
     let theme = cx.theme();
+    let hero = HeroTokens::for_theme(theme);
     let pane_bg = window_surface_bg(theme, app.window_opacity, 0.84);
     v_flex()
         .flex_1()
@@ -233,18 +255,24 @@ fn render_main_pane(
                 .px_6()
                 .py_4()
                 .border_b_1()
-                .border_color(theme.border)
+                .border_color(hero.separator.opacity(0.75))
                 .when(rtl, |this| this.flex_row_reverse())
                 .child(
                     v_flex()
                         .gap_0p5()
                         .min_w_0()
                         .when(rtl, |this| this.items_end().text_right())
-                        .child(div().text_lg().font_semibold().child(page.title(s)))
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_semibold()
+                                .text_color(hero.foreground)
+                                .child(page.title(s)),
+                        )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(theme.foreground.opacity(0.82))
+                                .text_color(hero.muted)
                                 .child(page.subtitle(s)),
                         ),
                 )
@@ -270,37 +298,49 @@ fn render_main_pane(
 
 fn render_status_bar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
     let theme = cx.theme();
+    let hero = HeroTokens::for_theme(theme);
     let s = app.language.strings();
     let rtl = app.is_rtl();
-    let (status_text, dot_color) = if !app.installed {
-        (s.status_not_installed, theme.muted_foreground)
+    let (status_text, chip_color, dot_color) = if !app.installed {
+        (s.status_not_installed, HeroChipColor::Default, hero.muted)
     } else if !app.enabled {
-        (s.status_paused, theme.warning)
+        (s.status_paused, HeroChipColor::Warning, hero.warning)
     } else if app.diagnostics.explorer_hook_loaded {
-        (s.status_active_hooked, theme.success)
+        (s.status_active_hooked, HeroChipColor::Success, hero.success)
     } else {
-        (s.status_active_waiting, theme.info)
+        (s.status_active_waiting, HeroChipColor::Accent, hero.accent)
     };
 
-    let status_el = h_flex()
-        .gap_2()
-        .items_center()
-        .when(rtl, |this| this.flex_row_reverse())
-        .child(div().size_2().rounded_full().bg(dot_color))
-        .child(status_text);
+    let status_el = HeroChip::new(status_text)
+        .color(chip_color)
+        .variant(HeroChipVariant::Soft)
+        .dot(dot_color)
+        .sm();
 
     let bypass_el = h_flex()
         .gap_1p5()
         .items_center()
         .when(rtl, |this| this.flex_row_reverse())
-        .child(s.status_bypass_prefix)
-        .child(key_cap("Ctrl", theme))
-        .child(s.status_bypass_suffix);
+        .child(
+            div()
+                .text_xs()
+                .text_color(hero.muted)
+                .child(s.status_bypass_prefix),
+        )
+        .child(HeroKbd::label("Ctrl"))
+        .child(
+            div()
+                .text_xs()
+                .text_color(hero.muted)
+                .child(s.status_bypass_suffix),
+        );
 
-    let status_bg = window_surface_bg(theme, app.window_opacity, 0.65);
+    let status_bg = window_surface_bg(theme, app.window_opacity, 0.68);
     let bar = StatusBar::new()
         .bg(status_bg)
-        .text_color(theme.foreground.opacity(0.84))
+        .border_t_1()
+        .border_color(hero.separator.opacity(0.65))
+        .text_color(hero.foreground)
         .px_3()
         .py_1p5();
     if rtl {
@@ -315,6 +355,7 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
     let s = app.language.strings();
     let rtl = app.is_rtl();
     let active = app.installed && app.enabled;
+    let card_alpha = card_surface_alpha(theme, app.window_opacity);
 
     v_flex()
         .w_full()
@@ -325,15 +366,15 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
                     .gap_3()
                     .when(rtl, |this| this.items_end())
                     .child(
-                        Alert::warning("hook-not-installed", s.hook_not_installed_body)
+                        HeroAlert::warning("hook-not-installed", s.hook_not_installed_body)
                             .title(s.hook_not_installed_title)
-                            .small(),
+                            .surface_opacity(card_alpha),
                     )
                     .child(
                         h_flex().gap_2().child(
-                            Button::new("general-install-hook")
+                            HeroButton::new("general-install-hook")
                                 .primary()
-                                .small()
+                                .sm()
                                 .icon(IconName::PlugZap)
                                 .label(s.install_hook)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -345,9 +386,9 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
         })
         .when_some(app.hook_error.clone(), |this, err| {
             this.child(
-                Alert::error("general-hook-error", err)
+                HeroAlert::danger("general-hook-error", err)
                     .title(s.action_failed_title)
-                    .small()
+                    .surface_opacity(card_alpha)
                     .on_close(cx.listener(|this, _, _, cx| {
                         this.hook_error = None;
                         cx.notify();
@@ -364,7 +405,7 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
                     } else {
                         s.replace_win11_menu_desc_uninstalled
                     },
-                    Switch::new("enable-lynxmenu")
+                    HeroSwitch::new("enable-lynxmenu")
                         .checked(app.enabled)
                         .disabled(!app.installed)
                         .on_change(cx.listener(|this, next, _, cx| {
@@ -377,7 +418,7 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
                 setting_row(
                     s.replace_taskbar_menu_title,
                     s.replace_taskbar_menu_desc,
-                    Switch::new("taskbar-menus")
+                    HeroSwitch::new("taskbar-menus")
                         .checked(app.taskbar_menus)
                         .disabled(!active)
                         .on_change(cx.listener(|this, next, _, cx| {
@@ -398,7 +439,7 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
                 setting_row(
                     s.auto_startup_title,
                     s.auto_startup_desc,
-                    Switch::new("auto-startup")
+                    HeroSwitch::new("auto-startup")
                         .checked(app.auto_startup)
                         .on_change(cx.listener(|this, next, _, cx| {
                             this.toggle_auto_startup(*next, cx);
@@ -410,7 +451,7 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
                 setting_row(
                     s.start_in_tray_title,
                     s.start_in_tray_desc,
-                    Switch::new("start-in-tray")
+                    HeroSwitch::new("start-in-tray")
                         .checked(app.start_in_tray)
                         .on_change(cx.listener(|this, next, _, cx| {
                             this.toggle_start_in_tray(*next, cx);
@@ -422,7 +463,7 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
                 setting_row(
                     s.close_to_tray_title,
                     s.close_to_tray_desc,
-                    Switch::new("close-to-tray")
+                    HeroSwitch::new("close-to-tray")
                         .checked(app.close_to_tray)
                         .on_change(cx.listener(|this, next, _, cx| {
                             this.toggle_close_to_tray(*next, cx);
@@ -441,7 +482,7 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
                 setting_row(
                     s.language_title,
                     s.language_desc,
-                    Select::new(&app.language_select).small().w(rems(13.5)),
+                    HeroSelect::new(&app.language_select).w(rems(13.5)),
                     theme,
                     rtl,
                 )
@@ -452,7 +493,7 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
                     setting_row(
                         s.rtl_layout_title,
                         s.rtl_layout_desc,
-                        Switch::new("rtl-layout")
+                        HeroSwitch::new("rtl-layout")
                             .checked(app.rtl_layout)
                             .on_change(cx.listener(|this, next, _, cx| {
                                 this.toggle_rtl_layout(*next, cx);
@@ -469,6 +510,7 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
 
 fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
     let theme = cx.theme();
+    let hero = HeroTokens::for_theme(theme);
     let s = app.language.strings();
     let rtl = app.is_rtl();
     let accent_swatch = app.diagnostics.accent_palette.map(|p| {
@@ -491,29 +533,25 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                 setting_row(
                     s.color_theme_title,
                     s.color_theme_desc,
-                    ButtonGroup::new("theme-mode")
-                        .small()
-                        .outline()
+                    HeroTabs::new("theme-mode")
+                        .compact(true)
                         .child(
-                            Button::new("theme-system")
-                                .label(s.theme_system)
+                            HeroTabItem::new("theme-system", s.theme_system)
                                 .selected(app.theme_pref == registry::ThemePreference::System),
                         )
                         .child(
-                            Button::new("theme-light")
-                                .label(s.theme_light)
+                            HeroTabItem::new("theme-light", s.theme_light)
                                 .selected(app.theme_pref == registry::ThemePreference::Light),
                         )
                         .child(
-                            Button::new("theme-dark")
-                                .label(s.theme_dark)
+                            HeroTabItem::new("theme-dark", s.theme_dark)
                                 .selected(app.theme_pref == registry::ThemePreference::Dark),
                         )
-                        .on_click(cx.listener(|this, indices: &Vec<usize>, window, cx| {
-                            let pref = match indices.first().copied() {
-                                Some(0) => registry::ThemePreference::System,
-                                Some(1) => registry::ThemePreference::Light,
-                                Some(2) => registry::ThemePreference::Dark,
+                        .on_select(cx.listener(|this, idx, window, cx| {
+                            let pref = match idx {
+                                0 => registry::ThemePreference::System,
+                                1 => registry::ThemePreference::Light,
+                                2 => registry::ThemePreference::Dark,
                                 _ => return,
                             };
                             this.set_theme_preference(pref, window, cx);
@@ -536,12 +574,12 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                                     .rounded_full()
                                     .bg(swatch)
                                     .border_1()
-                                    .border_color(theme.border)
+                                    .border_color(hero.border)
                                     .when(!app.adapt_accent, |s| s.opacity(0.45)),
                             )
                         })
                         .child(
-                            Switch::new("adapt-accent")
+                            HeroSwitch::new("adapt-accent")
                                 .checked(app.adapt_accent)
                                 .on_change(cx.listener(|this, next, _, cx| {
                                     this.toggle_adapt_accent(*next, cx);
@@ -583,23 +621,20 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                 setting_row(
                     s.menu_density_title,
                     s.menu_density_desc,
-                    ButtonGroup::new("menu-density")
-                        .small()
-                        .outline()
+                    HeroTabs::new("menu-density")
+                        .compact(true)
                         .child(
-                            Button::new("density-standard")
-                                .label(s.density_standard)
+                            HeroTabItem::new("density-standard", s.density_standard)
                                 .selected(app.menu_density == registry::MenuDensity::Standard),
                         )
                         .child(
-                            Button::new("density-compact")
-                                .label(s.density_compact)
+                            HeroTabItem::new("density-compact", s.density_compact)
                                 .selected(app.menu_density == registry::MenuDensity::Compact),
                         )
-                        .on_click(cx.listener(|this, indices: &Vec<usize>, _, cx| {
-                            let density = match indices.first().copied() {
-                                Some(0) => registry::MenuDensity::Standard,
-                                Some(1) => registry::MenuDensity::Compact,
+                        .on_select(cx.listener(|this, idx, _, cx| {
+                            let density = match idx {
+                                0 => registry::MenuDensity::Standard,
+                                1 => registry::MenuDensity::Compact,
                                 _ => return,
                             };
                             this.set_menu_density(density, cx);
@@ -611,43 +646,34 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                 setting_row(
                     s.hotkey_hints_title,
                     s.hotkey_hints_desc,
-                    ButtonGroup::new("hotkey-hint-style")
-                        .small()
-                        .outline()
+                    HeroTabs::new("hotkey-hint-style")
+                        .compact(true)
                         .child(
-                            Button::new("hotkey-off").label(s.hotkey_off).selected(
+                            HeroTabItem::new("hotkey-off", s.hotkey_off).selected(
                                 app.hotkey_hint_style == crate::config::HotkeyHintStyle::Off,
                             ),
                         )
                         .child(
-                            Button::new("hotkey-underline")
-                                .label(s.hotkey_underline)
-                                .selected(
-                                    app.hotkey_hint_style
-                                        == crate::config::HotkeyHintStyle::Underline,
-                                ),
+                            HeroTabItem::new("hotkey-underline", s.hotkey_underline).selected(
+                                app.hotkey_hint_style == crate::config::HotkeyHintStyle::Underline,
+                            ),
                         )
                         .child(
-                            Button::new("hotkey-accent")
-                                .label(s.hotkey_accent)
-                                .selected(
-                                    app.hotkey_hint_style == crate::config::HotkeyHintStyle::Accent,
-                                ),
+                            HeroTabItem::new("hotkey-accent", s.hotkey_accent).selected(
+                                app.hotkey_hint_style == crate::config::HotkeyHintStyle::Accent,
+                            ),
                         )
                         .child(
-                            Button::new("hotkey-keycaps")
-                                .label(s.hotkey_keycaps)
-                                .selected(
-                                    app.hotkey_hint_style
-                                        == crate::config::HotkeyHintStyle::Keycaps,
-                                ),
+                            HeroTabItem::new("hotkey-keycaps", s.hotkey_keycaps).selected(
+                                app.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps,
+                            ),
                         )
-                        .on_click(cx.listener(|this, indices: &Vec<usize>, _, cx| {
-                            let style = match indices.first().copied() {
-                                Some(0) => crate::config::HotkeyHintStyle::Off,
-                                Some(1) => crate::config::HotkeyHintStyle::Underline,
-                                Some(2) => crate::config::HotkeyHintStyle::Accent,
-                                Some(3) => crate::config::HotkeyHintStyle::Keycaps,
+                        .on_select(cx.listener(|this, idx, _, cx| {
+                            let style = match idx {
+                                0 => crate::config::HotkeyHintStyle::Off,
+                                1 => crate::config::HotkeyHintStyle::Underline,
+                                2 => crate::config::HotkeyHintStyle::Accent,
+                                3 => crate::config::HotkeyHintStyle::Keycaps,
                                 _ => return,
                             };
                             this.set_hotkey_hint_style(style, cx);
@@ -672,45 +698,56 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                             v_flex()
                                 .gap_0p5()
                                 .when(rtl, |this| this.items_end().text_right())
-                                .child(div().text_sm().font_medium().child(s.open_animation_title))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .text_color(hero.foreground)
+                                        .child(s.open_animation_title),
+                                )
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(theme.muted_foreground)
+                                        .text_color(hero.muted)
                                         .child(anim_desc),
                                 ),
                         )
                         .child(
-                            ButtonGroup::new("menu-animation")
-                                .small()
-                                .outline()
-                                .child(Button::new("anim-none").label(s.anim_none).selected(
-                                    app.menu_animation == crate::config::MenuAnimation::None,
-                                ))
-                                .child(Button::new("anim-windows").label(s.anim_windows).selected(
-                                    app.menu_animation == crate::config::MenuAnimation::Windows,
-                                ))
-                                .child(Button::new("anim-fade").label(s.anim_fade).selected(
-                                    app.menu_animation == crate::config::MenuAnimation::Fade,
-                                ))
-                                .child(Button::new("anim-slide").label(s.anim_slide).selected(
-                                    app.menu_animation == crate::config::MenuAnimation::Slide,
-                                ))
+                            HeroTabs::new("menu-animation")
+                                .compact(true)
                                 .child(
-                                    Button::new("anim-staggered")
-                                        .label(s.anim_staggered)
-                                        .selected(
-                                            app.menu_animation
-                                                == crate::config::MenuAnimation::Staggered,
-                                        ),
+                                    HeroTabItem::new("anim-none", s.anim_none).selected(
+                                        app.menu_animation == crate::config::MenuAnimation::None,
+                                    ),
                                 )
-                                .on_click(cx.listener(|this, indices: &Vec<usize>, _, cx| {
-                                    let animation = match indices.first().copied() {
-                                        Some(0) => crate::config::MenuAnimation::None,
-                                        Some(1) => crate::config::MenuAnimation::Windows,
-                                        Some(2) => crate::config::MenuAnimation::Fade,
-                                        Some(3) => crate::config::MenuAnimation::Slide,
-                                        Some(4) => crate::config::MenuAnimation::Staggered,
+                                .child(
+                                    HeroTabItem::new("anim-windows", s.anim_windows).selected(
+                                        app.menu_animation == crate::config::MenuAnimation::Windows,
+                                    ),
+                                )
+                                .child(
+                                    HeroTabItem::new("anim-fade", s.anim_fade).selected(
+                                        app.menu_animation == crate::config::MenuAnimation::Fade,
+                                    ),
+                                )
+                                .child(
+                                    HeroTabItem::new("anim-slide", s.anim_slide).selected(
+                                        app.menu_animation == crate::config::MenuAnimation::Slide,
+                                    ),
+                                )
+                                .child(
+                                    HeroTabItem::new("anim-staggered", s.anim_staggered).selected(
+                                        app.menu_animation
+                                            == crate::config::MenuAnimation::Staggered,
+                                    ),
+                                )
+                                .on_select(cx.listener(|this, idx, _, cx| {
+                                    let animation = match idx {
+                                        0 => crate::config::MenuAnimation::None,
+                                        1 => crate::config::MenuAnimation::Windows,
+                                        2 => crate::config::MenuAnimation::Fade,
+                                        3 => crate::config::MenuAnimation::Slide,
+                                        4 => crate::config::MenuAnimation::Staggered,
                                         _ => return,
                                     };
                                     this.set_menu_animation(animation, cx);
@@ -721,31 +758,28 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                 setting_row(
                     s.animation_speed_title,
                     s.animation_speed_desc,
-                    ButtonGroup::new("animation-speed")
-                        .small()
-                        .outline()
+                    HeroTabs::new("animation-speed")
+                        .compact(true)
                         .child(
-                            Button::new("speed-snappy").label(s.speed_snappy).selected(
+                            HeroTabItem::new("speed-snappy", s.speed_snappy).selected(
                                 app.animation_speed == crate::config::AnimationSpeed::Snappy,
                             ),
                         )
                         .child(
-                            Button::new("speed-smooth").label(s.speed_smooth).selected(
+                            HeroTabItem::new("speed-smooth", s.speed_smooth).selected(
                                 app.animation_speed == crate::config::AnimationSpeed::Smooth,
                             ),
                         )
                         .child(
-                            Button::new("speed-relaxed")
-                                .label(s.speed_relaxed)
-                                .selected(
-                                    app.animation_speed == crate::config::AnimationSpeed::Relaxed,
-                                ),
+                            HeroTabItem::new("speed-relaxed", s.speed_relaxed).selected(
+                                app.animation_speed == crate::config::AnimationSpeed::Relaxed,
+                            ),
                         )
-                        .on_click(cx.listener(|this, indices: &Vec<usize>, _, cx| {
-                            let speed = match indices.first().copied() {
-                                Some(0) => crate::config::AnimationSpeed::Snappy,
-                                Some(1) => crate::config::AnimationSpeed::Smooth,
-                                Some(2) => crate::config::AnimationSpeed::Relaxed,
+                        .on_select(cx.listener(|this, idx, _, cx| {
+                            let speed = match idx {
+                                0 => crate::config::AnimationSpeed::Snappy,
+                                1 => crate::config::AnimationSpeed::Smooth,
+                                2 => crate::config::AnimationSpeed::Relaxed,
                                 _ => return,
                             };
                             this.set_animation_speed(speed, cx);
@@ -791,7 +825,7 @@ fn render_shortcuts_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl I
                 setting_row(
                     s.power_user_menu_title,
                     s.power_user_menu_desc,
-                    kbd_hint("cmd-x", theme),
+                    HeroKbd::from_stroke("cmd-x"),
                     theme,
                     rtl,
                 )
@@ -815,7 +849,7 @@ fn render_shortcuts_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl I
                 setting_row(
                     s.page_general_title,
                     s.shortcut_general_desc,
-                    kbd_hint("ctrl-1", theme),
+                    HeroKbd::from_stroke("ctrl-1"),
                     theme,
                     rtl,
                 )
@@ -823,7 +857,7 @@ fn render_shortcuts_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl I
                 setting_row(
                     s.page_appearance_title,
                     s.shortcut_appearance_desc,
-                    kbd_hint("ctrl-2", theme),
+                    HeroKbd::from_stroke("ctrl-2"),
                     theme,
                     rtl,
                 )
@@ -831,7 +865,7 @@ fn render_shortcuts_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl I
                 setting_row(
                     s.page_shortcuts_title,
                     s.shortcut_shortcuts_desc,
-                    kbd_hint("ctrl-3", theme),
+                    HeroKbd::from_stroke("ctrl-3"),
                     theme,
                     rtl,
                 )
@@ -839,7 +873,7 @@ fn render_shortcuts_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl I
                 setting_row(
                     s.page_integration_title,
                     s.shortcut_integration_desc,
-                    kbd_hint("ctrl-4", theme),
+                    HeroKbd::from_stroke("ctrl-4"),
                     theme,
                     rtl,
                 )
@@ -847,7 +881,7 @@ fn render_shortcuts_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl I
                 setting_row(
                     s.shortcut_quit_title,
                     s.shortcut_quit_desc,
-                    kbd_hint("ctrl-q", theme),
+                    HeroKbd::from_stroke("ctrl-q"),
                     theme,
                     rtl,
                 )
@@ -865,10 +899,12 @@ fn render_integration_page(
     cx: &mut Context<LynxMenuApp>,
 ) -> impl IntoElement {
     let theme = cx.theme();
+    let hero = HeroTokens::for_theme(theme);
     let lang = app.language;
     let s = lang.strings();
     let rtl = app.is_rtl();
     let diag = &app.diagnostics;
+    let card_alpha = card_surface_alpha(theme, app.window_opacity);
 
     let dll_path_str = diag.hook_dll_path.display().to_string();
     let dll_status = if diag.hook_dll_exists {
@@ -907,26 +943,26 @@ fn render_integration_page(
         .gap_6()
         .when(app.installed && !diag.registered_path_matches, |this| {
             this.child(
-                Alert::warning("dll-path-mismatch", s.dll_mismatch_body)
+                HeroAlert::warning("dll-path-mismatch", s.dll_mismatch_body)
                     .title(s.dll_mismatch_title)
-                    .small(),
+                    .surface_opacity(card_alpha),
             )
         })
         .when(
             app.installed && app.enabled && !diag.explorer_hook_loaded,
             |this| {
                 this.child(
-                    Alert::info("explorer-not-loaded", s.waiting_explorer_body)
+                    HeroAlert::accent("explorer-not-loaded", s.waiting_explorer_body)
                         .title(s.waiting_explorer_title)
-                        .small(),
+                        .surface_opacity(card_alpha),
                 )
             },
         )
         .when_some(app.hook_error.clone(), |this, err| {
             this.child(
-                Alert::error("system-hook-error", err)
+                HeroAlert::danger("system-hook-error", err)
                     .title(s.action_failed_title)
-                    .small()
+                    .surface_opacity(card_alpha)
                     .on_close(cx.listener(|this, _, _, cx| {
                         this.hook_error = None;
                         cx.notify();
@@ -944,11 +980,17 @@ fn render_integration_page(
                         v_flex()
                             .gap_0p5()
                             .when(rtl, |this| this.items_end().text_right())
-                            .child(div().text_sm().font_medium().child(s.per_user_reg_title))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_medium()
+                                    .text_color(hero.foreground)
+                                    .child(s.per_user_reg_title),
+                            )
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(theme.muted_foreground)
+                                    .text_color(hero.muted)
                                     .child(s.per_user_reg_desc),
                             ),
                     )
@@ -959,9 +1001,9 @@ fn render_integration_page(
                             .when(rtl, |this| this.flex_row_reverse())
                             .when(!app.installed || !diag.registered_path_matches, |this| {
                                 this.child(
-                                    Button::new("install-hook")
+                                    HeroButton::new("install-hook")
                                         .primary()
-                                        .small()
+                                        .sm()
                                         .icon(IconName::PlugZap)
                                         .label(if app.installed {
                                             s.reinstall_hook
@@ -975,9 +1017,9 @@ fn render_integration_page(
                             })
                             .when(app.installed, |this| {
                                 this.child(
-                                    Button::new("reattach-explorer")
+                                    HeroButton::new("reattach-explorer")
                                         .outline()
-                                        .small()
+                                        .sm()
                                         .icon(IconName::Plug)
                                         .label(s.reattach_explorer)
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -986,9 +1028,9 @@ fn render_integration_page(
                                 )
                             })
                             .child(
-                                Button::new("restart-explorer")
+                                HeroButton::new("restart-explorer")
                                     .outline()
-                                    .small()
+                                    .sm()
                                     .icon(IconName::RefreshCw)
                                     .loading(app.restarting_explorer)
                                     .label(if app.restarting_explorer {
@@ -1018,9 +1060,9 @@ fn render_integration_page(
                             )
                             .when(app.installed, |this| {
                                 this.child(
-                                    Button::new("uninstall-hook")
+                                    HeroButton::new("uninstall-hook")
                                         .danger()
-                                        .small()
+                                        .sm()
                                         .icon(IconName::Trash)
                                         .label(s.uninstall_hook_ellipsis)
                                         .on_click(move |_, window, cx| {
@@ -1053,26 +1095,20 @@ fn render_integration_page(
         ))
         .child(section_block(
             s.section_diagnostics,
-            DescriptionList::horizontal()
-                .columns(1)
-                .label_width(rems(10.5))
-                .small()
-                .child(
-                    DescriptionItem::new(s.diag_hook_dll)
-                        .value(mono_value("diag-dll", dll_status, theme)),
+            HeroDescriptionList::new()
+                .surface_opacity(card_alpha)
+                .label_width(rems(10.5).to_pixels(px(16.)))
+                .item(s.diag_hook_dll, mono_value("diag-dll", dll_status, theme))
+                .item(
+                    s.diag_com_handler,
+                    mono_value("diag-handler", handler_status, theme),
                 )
-                .child(DescriptionItem::new(s.diag_com_handler).value(mono_value(
-                    "diag-handler",
-                    handler_status,
-                    theme,
-                )))
-                .child(DescriptionItem::new(s.diag_win11_override).value(win11_status))
-                .child(DescriptionItem::new(s.diag_explorer_module).value(explorer_status))
-                .child(DescriptionItem::new(s.diag_named_pipe).value(mono_value(
-                    "diag-pipe",
-                    diag.pipe_name.to_string(),
-                    theme,
-                ))),
+                .item(s.diag_win11_override, win11_status)
+                .item(s.diag_explorer_module, explorer_status)
+                .item(
+                    s.diag_named_pipe,
+                    mono_value("diag-pipe", diag.pipe_name.to_string(), theme),
+                ),
             theme,
             rtl,
         ))
@@ -1082,7 +1118,7 @@ fn render_integration_page(
                 setting_row(
                     s.trace_logging_title,
                     s.trace_logging_desc,
-                    Switch::new("debug-logging")
+                    HeroSwitch::new("debug-logging")
                         .checked(app.debug_logging)
                         .on_change(cx.listener(|this, next, _, cx| {
                             this.toggle_debug_logging(*next, cx);
@@ -1098,9 +1134,9 @@ fn render_integration_page(
                         .gap_2()
                         .when(rtl, |this| this.flex_row_reverse())
                         .child(
-                            Button::new("open-debug-log")
+                            HeroButton::new("open-debug-log")
                                 .outline()
-                                .small()
+                                .sm()
                                 .icon(IconName::ExternalLink)
                                 .label(s.open_log)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1108,9 +1144,9 @@ fn render_integration_page(
                                 })),
                         )
                         .child(
-                            Button::new("clear-debug-log")
+                            HeroButton::new("clear-debug-log")
                                 .ghost()
-                                .small()
+                                .sm()
                                 .label(s.clear_log)
                                 .disabled(diag.debug_log_bytes.unwrap_or(0) == 0)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1124,9 +1160,9 @@ fn render_integration_page(
                 setting_row(
                     s.reset_prefs_title,
                     s.reset_prefs_desc,
-                    Button::new("reset-preferences")
+                    HeroButton::new("reset-preferences")
                         .outline()
-                        .small()
+                        .sm()
                         .icon(IconName::RotateCcw)
                         .label(s.reset_ellipsis)
                         .on_click(move |_, window, cx| {
@@ -1165,6 +1201,7 @@ fn section_block(
     theme: &Theme,
     rtl: bool,
 ) -> impl IntoElement {
+    let hero = HeroTokens::for_theme(theme);
     v_flex()
         .w_full()
         .gap_2()
@@ -1172,7 +1209,7 @@ fn section_block(
             div()
                 .text_xs()
                 .font_medium()
-                .text_color(theme.foreground.opacity(0.82))
+                .text_color(hero.muted)
                 .when(rtl, |this| this.text_right())
                 .child(title),
         )
@@ -1185,16 +1222,18 @@ fn opacity_slider_control(
     theme: &Theme,
     rtl: bool,
 ) -> impl IntoElement {
+    let hero = HeroTokens::for_theme(theme);
     h_flex()
         .gap_3()
         .items_center()
         .when(rtl, |this| this.flex_row_reverse())
-        .child(Slider::new(state).w(rems(9.5)))
+        .child(HeroSlider::new(state).w(rems(9.5)))
         .child(
             div()
                 .w(rems(2.5))
                 .text_xs()
-                .text_color(theme.muted_foreground)
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .text_color(hero.muted)
                 .when(!rtl, |this| this.text_right())
                 .child(format!("{value}%")),
         )
@@ -1207,34 +1246,9 @@ fn settings_card(
     rtl: bool,
     window_opacity: u8,
 ) -> impl IntoElement {
-    let border = theme.border.opacity(crate::ui_tweaks::SETTINGS_BORDER_OPACITY);
-    let card_bg = if theme.is_dark() {
-        theme.secondary.opacity(scaled_surface_opacity(
-            window_opacity,
-            crate::ui_tweaks::SETTINGS_CARD_OPACITY_DARK,
-        ))
-    } else {
-        theme.popover.opacity(scaled_surface_opacity(
-            window_opacity,
-            crate::ui_tweaks::SETTINGS_CARD_OPACITY_LIGHT,
-        ))
-    };
-    let card = v_flex()
-        .w_full()
-        .rounded(px(crate::ui_tweaks::SETTINGS_CARD_RADIUS_PX))
-        .bg(card_bg)
-        .text_color(theme.foreground)
-        .border_1()
-        .border_color(border)
-        .children(rows.into_iter().enumerate().map(move |(ix, row)| {
-            div()
-                .w_full()
-                .px_4()
-                .py_3p5()
-                .when(ix > 0, |this| this.border_t_1().border_color(border))
-                .child(row)
-        }));
-
+    let card = HeroCard::new()
+        .surface_opacity(card_surface_alpha(theme, window_opacity))
+        .rows(rows);
     section_block(title, card, theme, rtl)
 }
 
@@ -1255,6 +1269,7 @@ fn setting_row_owned(
     theme: &Theme,
     rtl: bool,
 ) -> impl IntoElement {
+    let hero = HeroTokens::for_theme(theme);
     h_flex()
         .w_full()
         .justify_between()
@@ -1267,11 +1282,17 @@ fn setting_row_owned(
                 .min_w_0()
                 .gap_0p5()
                 .when(rtl, |this| this.items_end().text_right())
-                .child(div().text_sm().font_medium().child(title))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(hero.foreground)
+                        .child(title),
+                )
                 .child(
                     div()
                         .text_xs()
-                        .text_color(theme.foreground.opacity(0.82))
+                        .text_color(hero.muted)
                         .child(description),
                 ),
         )
@@ -1284,44 +1305,22 @@ fn combo_hint(
     theme: &Theme,
     rtl: bool,
 ) -> impl IntoElement {
+    let hero = HeroTokens::for_theme(theme);
     h_flex()
-        .gap_1()
+        .gap_1p5()
         .items_center()
         .when(rtl, |this| this.flex_row_reverse())
-        .child(key_cap(modifier, theme))
+        .child(HeroKbd::label(modifier))
         .child(
             div()
                 .text_xs()
-                .text_color(theme.muted_foreground)
+                .text_color(hero.muted)
                 .child(format!("+ {action}")),
         )
 }
 
-fn key_cap(label: &'static str, theme: &Theme) -> impl IntoElement {
-    div()
-        .text_color(theme.foreground.opacity(0.85))
-        .bg(theme.secondary.opacity(0.55))
-        .border_1()
-        .border_color(theme.border)
-        .py_0p5()
-        .px_1p5()
-        .min_w_5()
-        .text_center()
-        .rounded(theme.radius.half())
-        .line_height(relative(1.))
-        .text_xs()
-        .flex_shrink_0()
-        .child(label)
-}
-
-fn kbd_hint(stroke: &'static str, theme: &Theme) -> impl IntoElement {
-    match Keystroke::parse(stroke) {
-        Ok(ks) => Kbd::new(ks).outline().into_any_element(),
-        Err(_) => key_cap(stroke, theme).into_any_element(),
-    }
-}
-
 fn mono_value(id: &'static str, value: String, theme: &Theme) -> AnyElement {
+    let hero = HeroTokens::for_theme(theme);
     let text = SharedString::from(value);
     let tooltip_text = text.clone();
     div()
@@ -1330,7 +1329,7 @@ fn mono_value(id: &'static str, value: String, theme: &Theme) -> AnyElement {
         .truncate()
         .text_xs()
         .font_family(theme.mono_font_family.clone())
-        .text_color(theme.foreground)
+        .text_color(hero.foreground)
         .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
         .child(text)
         .into_any_element()

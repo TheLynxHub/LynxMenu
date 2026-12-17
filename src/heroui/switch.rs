@@ -1,0 +1,300 @@
+use std::rc::Rc;
+
+use gpui_kit::base::{LayoutDirection, LogicalStyledExt as _, Switch as BaseSwitch, SwitchThumb, SwitchTrack, spring};
+use gpui_kit::component::{ActiveTheme as _, Side, StyledExt as _, tooltip::Tooltip, v_flex};
+use gpui_kit::{
+    App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
+    prelude::FluentBuilder as _, px, relative,
+};
+
+use super::button::HeroSize;
+use super::tokens::HeroTokens;
+
+/// Reusable HeroUI v3 `Switch` with HeroUI's signature wide rectangular-pill thumb (`1.375:1`),
+/// spring travel animation, and semantic tokens.
+#[derive(IntoElement)]
+pub struct HeroSwitch {
+    id: ElementId,
+    style: StyleRefinement,
+    size: HeroSize,
+    checked: bool,
+    disabled: bool,
+    label: Option<SharedString>,
+    description: Option<SharedString>,
+    accessibility_label: Option<SharedString>,
+    label_side: Side,
+    tooltip: Option<SharedString>,
+    tab_stop: bool,
+    tab_index: isize,
+    on_change: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
+}
+
+#[allow(dead_code)]
+impl HeroSwitch {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            style: StyleRefinement::default(),
+            size: HeroSize::Md,
+            checked: false,
+            disabled: false,
+            label: None,
+            description: None,
+            accessibility_label: None,
+            label_side: Side::Right,
+            tooltip: None,
+            tab_stop: true,
+            tab_index: 0,
+            on_change: None,
+        }
+    }
+
+    pub fn with_size(mut self, size: HeroSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn sm(self) -> Self {
+        self.with_size(HeroSize::Sm)
+    }
+
+    pub fn md(self) -> Self {
+        self.with_size(HeroSize::Md)
+    }
+
+    pub fn lg(self) -> Self {
+        self.with_size(HeroSize::Lg)
+    }
+
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
+    pub fn label_side(mut self, side: Side) -> Self {
+        self.label_side = side;
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    pub fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.tab_stop = tab_stop;
+        self
+    }
+
+    pub fn tab_index(mut self, tab_index: isize) -> Self {
+        self.tab_index = tab_index;
+        self
+    }
+
+    pub fn on_change(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl Styled for HeroSwitch {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl gpui_kit::RenderOnce for HeroSwitch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (tokens, focus_ring_enabled, spring_move) = {
+            let theme = cx.theme();
+            (
+                HeroTokens::for_theme(theme),
+                theme.focus_ring,
+                theme.motion_tokens().spring_move,
+            )
+        };
+        let checked = self.checked;
+        let disabled = self.disabled;
+
+        let focus_handle = window
+            .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let focus_visible =
+            focus_handle.is_focused(window) && window.last_input_was_keyboard() && focus_ring_enabled;
+
+        // Exact HeroUI v3 `switch.css` dimensions (`rem` = 16px):
+        // sm: 32x16 track (rounded-lg 8px), thumb 16.5x12 (rounded-md 6px)
+        // md: 40x20 track (rounded-xl 12px), thumb 22x16 (rounded-lg 8px)
+        // lg: 48x24 track (rounded-xl 12px), thumb 27.5x20 (rounded-xl 12px)
+        let (track_w, track_h, track_radius, thumb_w, thumb_h, thumb_radius) = match self.size {
+            HeroSize::Sm => (
+                px(32.),
+                px(16.),
+                tokens.radius.lg,
+                px(16.5),
+                px(12.),
+                tokens.radius.md,
+            ),
+            HeroSize::Md => (
+                px(40.),
+                px(20.),
+                tokens.radius.xl,
+                px(22.),
+                px(16.),
+                tokens.radius.lg,
+            ),
+            HeroSize::Lg => (
+                px(48.),
+                px(24.),
+                tokens.radius.xl,
+                px(27.5),
+                px(20.),
+                tokens.radius.xl,
+            ),
+        };
+        let inset = px(2.);
+        let travel = track_w - thumb_w - inset * 2.0;
+
+        let thumb_x = spring(
+            (self.id.clone(), "hero-switch-thumb"),
+            if checked { travel } else { px(0.) },
+            spring_move.with_travel(!disabled),
+            window,
+            cx,
+        );
+
+        let track_bg = if checked {
+            tokens.accent
+        } else {
+            tokens.default
+        };
+        let track_hover_bg = if checked {
+            tokens.accent_hover
+        } else {
+            tokens.default.opacity(0.80)
+        };
+        let thumb_bg = if disabled && !checked {
+            tokens.default_foreground.opacity(0.20)
+        } else if checked {
+            tokens.accent_foreground
+        } else {
+            tokens.white
+        };
+
+        let rtl = LayoutDirection::global(cx).is_rtl();
+        let accessibility_label = self.accessibility_label.or_else(|| self.label.clone());
+        let desc_indent = track_w + px(12.);
+
+        let control = BaseSwitch::new(self.id.clone())
+            .checked(checked)
+            .disabled(disabled)
+            .tab_stop(self.tab_stop)
+            .tab_index(self.tab_index)
+            .track_focus(&focus_handle)
+            .when_some(accessibility_label, |this, label| {
+                this.accessibility_label(label)
+            })
+            .when_some(self.on_change, |this, handler| {
+                this.on_change(move |next, _, window, cx| handler(&next, window, cx))
+            })
+            .h_flex()
+            .gap_3()
+            .items_center()
+            .when(!disabled, |this| this.cursor_pointer())
+            .when(disabled, |this| {
+                this.cursor_not_allowed().opacity(tokens.disabled_opacity)
+            })
+            .when(self.label_side.is_left() != rtl, |this| {
+                this.flex_row_reverse()
+            })
+            .when_some(self.tooltip, |this, tip| {
+                this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
+            .child(
+                SwitchTrack::new((self.id.clone(), "track"))
+                    .checked(checked)
+                    .disabled(disabled)
+                    .w(track_w)
+                    .h(track_h)
+                    .flex_shrink_0()
+                    .rounded(track_radius)
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .px(inset)
+                    .bg(track_bg)
+                    .when(!disabled, |this| {
+                        this.hover(move |style| style.bg(track_hover_bg))
+                    })
+                    .when(focus_visible, |this| {
+                        this.shadow(tokens.focus_ring_shadows())
+                    })
+                    .child(
+                        SwitchThumb::new(checked)
+                            .w(thumb_w)
+                            .h(thumb_h)
+                            .rounded(thumb_radius)
+                            .inset_s(thumb_x, cx)
+                            .bg(thumb_bg)
+                            .when(!disabled, |this| {
+                                if checked {
+                                    this.shadow(HeroTokens::switch_checked_thumb_shadow())
+                                } else {
+                                    this.shadow(tokens.field_shadow())
+                                }
+                            })
+                            .when(disabled && checked, |this| this.opacity(0.40)),
+                    ),
+            )
+            .when_some(self.label, |this, label| {
+                this.child(
+                    div()
+                        .min_w_0()
+                        .text_sm()
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .line_height(relative(1.25))
+                        .text_color(tokens.foreground)
+                        .child(label),
+                )
+            });
+
+        v_flex()
+            .items_start()
+            .gap_1()
+            .refine_style(&self.style)
+            .child(control)
+            .when_some(self.description, |this, desc| {
+                this.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .ps(desc_indent, cx)
+                        .text_xs()
+                        .text_color(tokens.muted)
+                        .when(disabled, |this| this.opacity(tokens.disabled_opacity))
+                        .child(desc),
+                )
+            })
+    }
+}

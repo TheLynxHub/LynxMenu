@@ -16,15 +16,14 @@ use windows::Win32::Graphics::Dwm::{
 // Corner radius & rounding
 // ---------------------------------------------------------------------------
 
-/// Global corner radius (px) for `Button`, `Select`, `SidebarMenuItem`, etc.
-/// (`key_cap` uses half of this value.)
-pub const CORNER_RADIUS_PX: f32 = 10.0;
+/// Global corner radius (px) matching HeroUI `--radius` (`0.5rem` = 8px).
+pub const CORNER_RADIUS_PX: f32 = 8.0;
 
-/// Corner radius (px) for the grouped settings card containers in the Settings window.
-pub const SETTINGS_CARD_RADIUS_PX: f32 = 16.0;
+/// Corner radius (px) for the grouped HeroUI settings cards (`min(32px, radius-3xl)`).
+pub const SETTINGS_CARD_RADIUS_PX: f32 = 24.0;
 
-/// Global large corner radius (px) for dialogs, notifications, and large overlays.
-pub const CORNER_RADIUS_LG_PX: f32 = 12.0;
+/// Global large corner radius (px) for HeroUI dialogs, notifications, and large overlays.
+pub const CORNER_RADIUS_LG_PX: f32 = 24.0;
 
 /// Corner radius (px) for context menu items, submenu items, top-bar buttons, and keycaps.
 pub const POPUP_ITEM_RADIUS_PX: f32 = 8.0;
@@ -92,10 +91,10 @@ pub const POPUP_DIVIDER_OPACITY_DARK: f32 = 0.09;
 pub const POPUP_DIVIDER_OPACITY_LIGHT: f32 = 0.08;
 
 /// Settings card surface opacity in dark mode (scaled by user Window Opacity).
-pub const SETTINGS_CARD_OPACITY_DARK: f32 = 0.45;
+pub const SETTINGS_CARD_OPACITY_DARK: f32 = 0.72;
 
 /// Settings card surface opacity in light mode (scaled by user Window Opacity).
-pub const SETTINGS_CARD_OPACITY_LIGHT: f32 = 0.75;
+pub const SETTINGS_CARD_OPACITY_LIGHT: f32 = 0.88;
 
 /// Settings card border opacity.
 pub const SETTINGS_BORDER_OPACITY: f32 = 0.65;
@@ -104,12 +103,13 @@ pub const SETTINGS_BORDER_OPACITY: f32 = 0.65;
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Applies global theme tokens (`radius`, `radius_lg`, `font_size`, `focus_ring`).
+/// Applies global HeroUI theme tokens (`radius`, `radius_lg`, `font_size`, `focus_ring`, and palette).
 pub fn apply_theme(theme: &mut Theme) {
     theme.radius = px(CORNER_RADIUS_PX);
     theme.radius_lg = px(CORNER_RADIUS_LG_PX);
     theme.font_size = px(BASE_FONT_SIZE_PX);
     theme.focus_ring = FOCUS_RING_ENABLED;
+    crate::heroui::apply_to_gpui_theme(theme);
 }
 
 /// Critically damped spring tuned to settle in approximately `ms` milliseconds.

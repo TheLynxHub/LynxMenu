@@ -1,0 +1,380 @@
+use std::rc::Rc;
+
+use gpui_kit::base::LogicalStyledExt as _;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, Size, StyledExt as _, h_flex, v_flex,
+};
+use gpui_kit::{
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
+    Window, div, prelude::FluentBuilder as _, px, relative,
+};
+
+use super::card::{HeroSeparator, HeroSurface};
+use super::tokens::HeroTokens;
+
+/// Variant matching HeroUI v3 `list-box-item.css`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum HeroListBoxItemVariant {
+    #[default]
+    Default,
+    Danger,
+}
+
+/// Reusable HeroUI v3 `ListBox` container matching `list-box.css`.
+#[derive(IntoElement)]
+pub struct HeroListBox {
+    id: ElementId,
+    style: StyleRefinement,
+    in_surface: bool,
+    children: Vec<AnyElement>,
+}
+
+#[allow(dead_code)]
+impl HeroListBox {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            style: StyleRefinement::default(),
+            in_surface: false,
+            children: Vec::new(),
+        }
+    }
+
+    /// Wraps the list box in a HeroUI `Surface` (`rounded-3xl bg-surface shadow-surface p-2`).
+    pub fn surface(mut self, in_surface: bool) -> Self {
+        self.in_surface = in_surface;
+        self
+    }
+}
+
+impl Styled for HeroListBox {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl ParentElement for HeroListBox {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl gpui_kit::RenderOnce for HeroListBox {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let list = v_flex()
+            .id(self.id)
+            .w_full()
+            .gap_1()
+            .p(if self.in_surface { px(8.) } else { px(4.) })
+            .children(self.children)
+            .refine_style(&self.style);
+
+        if self.in_surface {
+            HeroSurface::new()
+                .rounded_xxxl()
+                .shadow(true)
+                .child(list)
+                .into_any_element()
+        } else {
+            list.into_any_element()
+        }
+    }
+}
+
+/// Grouped section inside a [`HeroListBox`], matching `list-box-section.css`.
+#[derive(IntoElement)]
+pub struct HeroListBoxSection {
+    title: Option<SharedString>,
+    separator_before: bool,
+    children: Vec<AnyElement>,
+}
+
+#[allow(dead_code)]
+impl HeroListBoxSection {
+    pub fn new() -> Self {
+        Self {
+            title: None,
+            separator_before: false,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    pub fn separator_before(mut self, show: bool) -> Self {
+        self.separator_before = show;
+        self
+    }
+}
+
+impl ParentElement for HeroListBoxSection {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl gpui_kit::RenderOnce for HeroListBoxSection {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = HeroTokens::for_theme(cx.theme());
+
+        v_flex()
+            .w_full()
+            .gap_1()
+            .when(self.separator_before, |this| {
+                this.child(
+                    div()
+                        .w_full()
+                        .px(px(6.))
+                        .py_1()
+                        .child(HeroSeparator::horizontal()),
+                )
+            })
+            .when_some(self.title, |this, title| {
+                this.child(
+                    div()
+                        .w_full()
+                        .px(px(10.))
+                        .pt_1p5()
+                        .pb_0p5()
+                        .text_xs()
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .text_color(tokens.muted)
+                        .text_start(cx)
+                        .child(title),
+                )
+            })
+            .children(self.children)
+    }
+}
+
+/// Individual row inside [`HeroListBox`], matching `list-box-item.css`.
+#[derive(IntoElement)]
+pub struct HeroListBoxItem {
+    id: ElementId,
+    style: StyleRefinement,
+    variant: HeroListBoxItemVariant,
+    icon: Option<Icon>,
+    label: SharedString,
+    description: Option<SharedString>,
+    trailing: Option<AnyElement>,
+    selected: bool,
+    show_check_indicator: bool,
+    disabled: bool,
+    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+}
+
+#[allow(dead_code)]
+impl HeroListBoxItem {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            style: StyleRefinement::default(),
+            variant: HeroListBoxItemVariant::Default,
+            icon: None,
+            label: label.into(),
+            description: None,
+            trailing: None,
+            selected: false,
+            show_check_indicator: false,
+            disabled: false,
+            on_click: None,
+        }
+    }
+
+    pub fn variant(mut self, variant: HeroListBoxItemVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    pub fn danger(self) -> Self {
+        self.variant(HeroListBoxItemVariant::Danger)
+    }
+
+    pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    pub fn trailing(mut self, el: impl IntoElement) -> Self {
+        self.trailing = Some(el.into_any_element());
+        self
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// Shows HeroUI's trailing checkmark indicator when `selected` is true.
+    pub fn show_check_indicator(mut self, show: bool) -> Self {
+        self.show_check_indicator = show;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl Styled for HeroListBoxItem {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl gpui_kit::RenderOnce for HeroListBoxItem {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (tokens, focus_ring_enabled) = {
+            let theme = cx.theme();
+            (HeroTokens::for_theme(theme), theme.focus_ring)
+        };
+        let is_danger = self.variant == HeroListBoxItemVariant::Danger;
+
+        let focus_handle = window
+            .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let focus_visible =
+            focus_handle.is_focused(window) && window.last_input_was_keyboard() && focus_ring_enabled;
+
+        let label_color = if is_danger {
+            tokens.danger
+        } else if self.selected {
+            tokens.foreground
+        } else {
+            tokens.foreground
+        };
+        let icon_color = if is_danger {
+            tokens.danger
+        } else if self.selected {
+            tokens.accent_soft_foreground
+        } else {
+            tokens.muted
+        };
+
+        let hover_bg = if is_danger {
+            tokens.danger_soft
+        } else {
+            tokens.default
+        };
+        let active_bg = if self.selected {
+            tokens.default
+        } else {
+            gpui_kit::transparent_black()
+        };
+
+        let row = h_flex()
+            .id(self.id.clone())
+            .flex_row_dir(cx)
+            .w_full()
+            .min_h(px(36.))
+            .rounded(tokens.radius.xxl) // rounded-2xl (16px)
+            .px(px(10.))
+            .py(px(6.))
+            .gap_3()
+            .items_center()
+            .justify_between()
+            .when(!self.disabled, |this| {
+                this.track_focus(&focus_handle.tab_stop(true))
+                    .cursor_pointer()
+            })
+            .when(self.disabled, |this| {
+                this.cursor_not_allowed().opacity(tokens.disabled_opacity)
+            })
+            .bg(active_bg)
+            .when(self.selected, |this| this.shadow(tokens.surface_shadow()))
+            .when(!self.disabled, |this| {
+                this.hover(move |style| style.bg(hover_bg))
+                    .active(move |style| style.bg(hover_bg))
+            })
+            .when(focus_visible, |this| {
+                this.shadow(tokens.focus_ring_shadows())
+            })
+            .when_some((!self.disabled).then_some(self.on_click).flatten(), |this, cb| {
+                this.on_click(move |ev, window, cx| cb(ev, window, cx))
+            })
+            .child(
+                h_flex()
+                    .flex_row_dir(cx)
+                    .flex_1()
+                    .min_w_0()
+                    .gap_3()
+                    .items_center()
+                    .when_some(self.icon, |this, icon| {
+                        this.child(
+                            icon.with_size(Size::Small)
+                                .text_color(icon_color)
+                                .flex_shrink_0(),
+                        )
+                    })
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(if self.selected {
+                                        gpui_kit::FontWeight::SEMIBOLD
+                                    } else {
+                                        gpui_kit::FontWeight::MEDIUM
+                                    })
+                                    .line_height(relative(1.25))
+                                    .text_color(label_color)
+                                    .text_start(cx)
+                                    .child(self.label),
+                            )
+                            .when_some(self.description, |this, desc| {
+                                this.child(
+                                    div()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(tokens.muted)
+                                        .text_start(cx)
+                                        .child(desc),
+                                )
+                            }),
+                    ),
+            )
+            .when_some(self.trailing, |this, trailing| {
+                this.child(div().flex_shrink_0().child(trailing))
+            })
+            .when(self.show_check_indicator && self.selected, |this| {
+                this.child(
+                    Icon::new(IconName::Check)
+                        .with_size(Size::Small)
+                        .text_color(if is_danger {
+                            tokens.danger
+                        } else {
+                            tokens.accent_soft_foreground
+                        })
+                        .flex_shrink_0(),
+                )
+            })
+            .refine_style(&self.style);
+
+        row
+    }
+}
