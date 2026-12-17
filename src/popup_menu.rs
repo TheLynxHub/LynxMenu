@@ -205,6 +205,32 @@ impl MenuMetrics {
         submenu_overlap: -6.0,
     };
 
+    const BENTO_GRID_STANDARD: Self = Self {
+        top_bar_height: 54.0,
+        row_height: 32.0,
+        sep_height: 10.0,
+        row_gap: 2.0,
+        menu_pad_y: 11.0,
+        row_margin_x: 7.0,
+        font_size: 13.5,
+        item_radius: 8.0,
+        tile_radius: crate::ui_tweaks::BENTO_CARD_RADIUS_PX,
+        submenu_overlap: -7.0,
+    };
+
+    const BENTO_GRID_COMPACT: Self = Self {
+        top_bar_height: 46.0,
+        row_height: 27.0,
+        sep_height: 8.0,
+        row_gap: 1.0,
+        menu_pad_y: 8.0,
+        row_margin_x: 5.0,
+        font_size: 12.5,
+        item_radius: 7.0,
+        tile_radius: 9.0,
+        submenu_overlap: -6.0,
+    };
+
     const fn for_style(compact: bool, menu_theme: crate::config::MenuTheme) -> Self {
         match (menu_theme, compact) {
             (crate::config::MenuTheme::Windows11, false) => Self::STANDARD,
@@ -217,6 +243,8 @@ impl MenuMetrics {
             (crate::config::MenuTheme::SpatialUi, true) => Self::SPATIAL_UI_COMPACT,
             (crate::config::MenuTheme::Material3Expressive, false) => Self::M3_EXPRESSIVE_STANDARD,
             (crate::config::MenuTheme::Material3Expressive, true) => Self::M3_EXPRESSIVE_COMPACT,
+            (crate::config::MenuTheme::BentoGrid, false) => Self::BENTO_GRID_STANDARD,
+            (crate::config::MenuTheme::BentoGrid, true) => Self::BENTO_GRID_COMPACT,
         }
     }
 }
@@ -644,7 +672,8 @@ fn apply_dwm_theme(hwnd: HWND, is_dark: bool, menu_theme: crate::config::MenuThe
         }
         crate::config::MenuTheme::LiquidGlass
         | crate::config::MenuTheme::SpatialUi
-        | crate::config::MenuTheme::Material3Expressive => DWMWA_COLOR_NONE,
+        | crate::config::MenuTheme::Material3Expressive
+        | crate::config::MenuTheme::BentoGrid => DWMWA_COLOR_NONE,
     };
 
     if is_transparent {
@@ -846,6 +875,122 @@ impl M3ExpressivePalette {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct BentoGridPalette {
+    is_dark: bool,
+    tray: Hsla,
+    tray_border: Hsla,
+    card: Hsla,
+    card_border: Hsla,
+    chip_bg: Hsla,
+    fg: Hsla,
+    disabled_fg: Hsla,
+    secondary_fg: Hsla,
+    icon_fg: Hsla,
+    check_fg: Hsla,
+    hover_bg: Hsla,
+    hover_rim: Hsla,
+    danger_fg: Hsla,
+    danger_hover_bg: Hsla,
+    danger_hover_rim: Hsla,
+}
+
+impl BentoGridPalette {
+    fn resolve(
+        is_dark: bool,
+        adapt_accent: bool,
+        accent_palette: Option<crate::registry::WindowsAccentPalette>,
+        menu_opacity: u8,
+    ) -> Self {
+        let (hue, tinted) = if adapt_accent
+            && let Some(palette) = accent_palette
+        {
+            let (r, g, b) = if is_dark { palette.light } else { palette.dark };
+            let accent_hsla = Hsla::from(Rgba {
+                r: f32::from(r) / 255.0,
+                g: f32::from(g) / 255.0,
+                b: f32::from(b) / 255.0,
+                a: 1.0,
+            });
+            if accent_hsla.s > 0.08 {
+                (accent_hsla.h, true)
+            } else {
+                (0.61, false)
+            }
+        } else {
+            (0.61, false)
+        };
+        let surf_a = (0.86 + 0.14 * (f32::from(menu_opacity.min(100)) / 100.0)).clamp(0.86, 1.0);
+        let sat = if tinted { 0.18 } else { 0.10 };
+
+        if is_dark {
+            Self {
+                is_dark: true,
+                tray: hsla(hue, sat, 0.065, surf_a),
+                tray_border: hsla(hue, sat + 0.04, 0.24, 0.85),
+                card: hsla(hue, sat, 0.125, 1.0),
+                card_border: hsla(hue, sat + 0.02, 0.22, 0.72),
+                chip_bg: hsla(hue, sat, 0.085, 1.0),
+                fg: hsla(0.0, 0.0, 0.96, 1.0),
+                disabled_fg: hsla(0.0, 0.0, 1.0, 0.34),
+                secondary_fg: hsla(hue, 0.10, 0.68, 1.0),
+                icon_fg: hsla(hue, 0.14, 0.84, 1.0),
+                check_fg: if tinted {
+                    hsla(hue, 0.88, 0.70, 1.0)
+                } else {
+                    hsla(0.59, 0.92, 0.66, 1.0)
+                },
+                hover_bg: hsla(hue, sat + 0.04, 0.21, 1.0),
+                hover_rim: hsla(hue, sat + 0.08, 0.34, 0.55),
+                danger_fg: hsla(0.985, 0.90, 0.70, 1.0),
+                danger_hover_bg: hsla(0.985, 0.55, 0.22, 1.0),
+                danger_hover_rim: hsla(0.985, 0.82, 0.56, 0.45),
+            }
+        } else {
+            Self {
+                is_dark: false,
+                tray: hsla(hue, sat + 0.02, 0.915, surf_a),
+                tray_border: hsla(hue, sat + 0.02, 0.78, 0.90),
+                card: hsla(0.0, 0.0, 1.0, 1.0),
+                card_border: hsla(hue, sat + 0.02, 0.84, 0.90),
+                chip_bg: hsla(hue, sat + 0.02, 0.945, 1.0),
+                fg: hsla(hue, 0.18, 0.11, 1.0),
+                disabled_fg: hsla(hue, 0.10, 0.16, 0.34),
+                secondary_fg: hsla(hue, 0.10, 0.44, 1.0),
+                icon_fg: hsla(hue, 0.14, 0.28, 1.0),
+                check_fg: if tinted {
+                    hsla(hue, 0.76, 0.44, 1.0)
+                } else {
+                    hsla(0.60, 0.82, 0.48, 1.0)
+                },
+                hover_bg: hsla(hue, sat + 0.06, 0.94, 1.0),
+                hover_rim: hsla(hue, sat + 0.08, 0.82, 0.75),
+                danger_fg: hsla(0.985, 0.74, 0.44, 1.0),
+                danger_hover_bg: hsla(0.985, 0.86, 0.94, 1.0),
+                danger_hover_rim: hsla(0.985, 0.72, 0.78, 0.65),
+            }
+        }
+    }
+
+    fn tray_shadow(&self) -> Vec<BoxShadow> {
+        if self.is_dark {
+            vec![
+                BoxShadow::new(px(0.), px(8.), hsla(0., 0., 0., 0.46)).blur_radius(px(14.)),
+                BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., 0.30)).blur_radius(px(4.)),
+            ]
+        } else {
+            vec![
+                BoxShadow::new(px(0.), px(8.), hsla(0.60, 0.18, 0.16, 0.14)).blur_radius(px(14.)),
+                BoxShadow::new(px(0.), px(2.), hsla(0.60, 0.16, 0.16, 0.08)).blur_radius(px(4.)),
+            ]
+        }
+    }
+
+    fn card_shadow(&self) -> Vec<BoxShadow> {
+        vec![BoxShadow::new(px(0.), px(1.), hsla(0.60, 0.16, 0.16, 0.05)).blur_radius(px(2.))]
+    }
+}
+
 fn compute_surface_bg(
     is_dark: bool,
     menu_theme: crate::config::MenuTheme,
@@ -925,6 +1070,7 @@ fn estimate_width(
         crate::config::MenuTheme::LiquidGlass => (20.0, 6.6),
         crate::config::MenuTheme::SpatialUi => (24.0, 6.7),
         crate::config::MenuTheme::Material3Expressive => (28.0, 7.3),
+        crate::config::MenuTheme::BentoGrid => (24.0, 6.7),
     };
     let leading_chrome = theme_extra_x
         + match panel_leading_layout(entries) {
@@ -971,7 +1117,9 @@ fn estimate_width(
 
     let max_w = match menu_theme {
         crate::config::MenuTheme::LiquidGlass => MAX_MENU_WIDTH + 16.0,
-        crate::config::MenuTheme::SpatialUi => MAX_MENU_WIDTH + 24.0,
+        crate::config::MenuTheme::SpatialUi | crate::config::MenuTheme::BentoGrid => {
+            MAX_MENU_WIDTH + 24.0
+        }
         crate::config::MenuTheme::Material3Expressive => MAX_MENU_WIDTH + 40.0,
         _ => MAX_MENU_WIDTH,
     };
@@ -3208,6 +3356,10 @@ fn render_menu_separator(
                 .bg(divider_bg)
                 .into_any_element()
         }
+        crate::config::MenuTheme::BentoGrid => {
+            // Bento Grid splits sections into distinct cards; keep an empty spacer for fallback slots.
+            div().h(px(metrics.sep_height)).into_any_element()
+        }
     }
 }
 
@@ -3271,6 +3423,22 @@ fn render_hotkey_keycap(
             ),
             fg.opacity(if disabled { 0.35 } else { 0.82 }),
             px(9999.),
+        ),
+        crate::config::MenuTheme::BentoGrid => (
+            hsla(
+                0.61,
+                0.10,
+                if is_dark { 0.085 } else { 0.945 },
+                if disabled { 0.45 } else { 1.0 },
+            ),
+            hsla(
+                0.61,
+                0.12,
+                if is_dark { 0.24 } else { 0.82 },
+                if disabled { 0.35 } else { 0.90 },
+            ),
+            fg.opacity(if disabled { 0.35 } else { 0.78 }),
+            px(6.),
         ),
         crate::config::MenuTheme::Windows11 => (
             fg.opacity(if disabled {
@@ -3489,6 +3657,20 @@ impl MenuPanelView {
                 px(9999.),
                 px(16.),
             ),
+            crate::config::MenuTheme::BentoGrid => (
+                if theme.is_dark() {
+                    hsla(0.61, 0.12, 0.22, 0.72)
+                } else {
+                    hsla(0.60, 0.12, 0.84, 0.90)
+                },
+                if theme.is_dark() {
+                    hsla(0.61, 0.10, 0.18, 1.0)
+                } else {
+                    hsla(0.60, 0.12, 0.88, 1.0)
+                },
+                px(8.),
+                px(14.),
+            ),
             crate::config::MenuTheme::Windows11 => (
                 theme
                     .foreground
@@ -3674,9 +3856,11 @@ impl Render for MenuPanelView {
         });
         let glass_style = crate::liquid_glass::GlassStyle::from_menu_theme(menu_theme);
         let is_m3_expressive = menu_theme == crate::config::MenuTheme::Material3Expressive;
+        let is_bento = menu_theme == crate::config::MenuTheme::BentoGrid;
         let is_transparent_canvas = menu_theme.uses_transparent_canvas();
         let is_modern = menu_theme != crate::config::MenuTheme::Windows11;
         let m3 = M3ExpressivePalette::resolve(is_dark, adapt_accent, accent_palette, menu_opacity);
+        let bento = BentoGridPalette::resolve(is_dark, adapt_accent, accent_palette, menu_opacity);
         let hero = crate::heroui::HeroTokens::for_theme(theme);
         let metrics = MenuMetrics::for_style(compact, menu_theme);
         let row_morph = is_m3_expressive.then_some((9.0_f32, metrics.item_radius));
@@ -3845,6 +4029,19 @@ impl Render for MenuPanelView {
                 Some(m3.danger_hover_rim),
                 m3.divider_bg,
             ),
+            crate::config::MenuTheme::BentoGrid => (
+                bento.fg,
+                bento.disabled_fg,
+                bento.secondary_fg,
+                bento.icon_fg,
+                bento.check_fg,
+                bento.hover_bg,
+                Some(bento.hover_rim),
+                bento.danger_fg,
+                bento.danger_hover_bg,
+                Some(bento.danger_hover_rim),
+                bento.card_border,
+            ),
             crate::config::MenuTheme::Windows11 => {
                 let fg = theme.foreground;
                 let hover = fg.opacity(if is_dark {
@@ -3949,16 +4146,33 @@ impl Render for MenuPanelView {
                         .count();
                 let mut stagger_ix = 0usize;
 
-                let mut list = v_flex()
-                    .w_full()
-                    .py(px(metrics.menu_pad_y))
-                    .gap(px(metrics.row_gap));
+                let bento_tray_pad_y = if compact { 4.0 } else { 6.0 };
+                let bento_card_gap = if compact { 4.0 } else { 6.0 };
+                let bento_card_pad_y = if compact { 2.0 } else { 3.0 };
+                let mut list = if is_bento {
+                    v_flex()
+                        .w_full()
+                        .py(px(bento_tray_pad_y))
+                        .gap(px(bento_card_gap))
+                } else {
+                    v_flex()
+                        .w_full()
+                        .py(px(metrics.menu_pad_y))
+                        .gap(px(metrics.row_gap))
+                };
 
                 // Windows 11 24H2+ quick command bar (icon above label + vertical dividers).
                 // Placed at the top when opening below the cursor, or at the bottom when opening above.
                 let quick_bar = if !top_actions.is_empty() {
                     let count = top_actions.len();
-                    let mut bar = if is_m3_expressive {
+                    let mut bar = if is_bento {
+                        h_flex()
+                            .mx(px(metrics.row_margin_x))
+                            .h(px(if compact { 51.0 } else { 60.0 }))
+                            .gap(px(5.))
+                            .items_center()
+                            .when(rtl, |this| this.flex_row_reverse())
+                    } else if is_m3_expressive {
                         h_flex()
                             .mx(px(metrics.row_margin_x))
                             .my(px(3.))
@@ -4059,6 +4273,22 @@ impl Render for MenuPanelView {
                             btn.into_any_element()
                         };
 
+                        let btn = if is_bento {
+                            h_flex()
+                                .flex_1()
+                                .h_full()
+                                .rounded(px(metrics.tile_radius))
+                                .bg(bento.card)
+                                .border_1()
+                                .border_color(bento.card_border)
+                                .overflow_hidden()
+                                .when(!bento.is_dark, |this| this.shadow(bento.card_shadow()))
+                                .child(btn)
+                                .into_any_element()
+                        } else {
+                            btn
+                        };
+
                         bar = bar.child(btn);
                         if !is_modern && idx + 1 < count {
                             bar = bar.child(
@@ -4094,7 +4324,7 @@ impl Render for MenuPanelView {
                         } else {
                             bar
                         });
-                        if has_items {
+                        if has_items && !is_bento {
                             list = list.child(render_menu_separator(metrics, divider_bg, menu_theme));
                         }
                     }
@@ -4106,11 +4336,15 @@ impl Render for MenuPanelView {
                 let leading_layout = panel_leading_layout(&items);
                 let separate_check_gutter = leading_layout == LeadingLayout::CheckAndIcon;
                 let row_px = if leading_layout == LeadingLayout::None {
-                    if is_transparent_canvas {
+                    if is_bento {
+                        px(10.)
+                    } else if is_transparent_canvas {
                         px(14.)
                     } else {
                         px(12.)
                     }
+                } else if is_bento {
+                    px(8.)
                 } else if is_transparent_canvas {
                     px(12.)
                 } else if is_modern {
@@ -4118,12 +4352,41 @@ impl Render for MenuPanelView {
                 } else {
                     px(8.)
                 };
+                let row_mx = if is_bento {
+                    px(0.)
+                } else {
+                    px(metrics.row_margin_x)
+                };
+                let mut bento_group: Vec<AnyElement> = Vec::new();
+                let flush_bento_card =
+                    |list: gpui_kit::Div, group: &mut Vec<AnyElement>| -> gpui_kit::Div {
+                        if group.is_empty() {
+                            return list;
+                        }
+                        let card = v_flex()
+                            .mx(px(metrics.row_margin_x))
+                            .px(px(4.))
+                            .py(px(bento_card_pad_y))
+                            .gap(px(metrics.row_gap))
+                            .rounded(px(crate::ui_tweaks::BENTO_CARD_RADIUS_PX))
+                            .bg(bento.card)
+                            .border_1()
+                            .border_color(bento.card_border)
+                            .when(!bento.is_dark, |this| this.shadow(bento.card_shadow()))
+                            .children(group.drain(..));
+                        list.child(card)
+                    };
 
                 for (idx, entry) in items.into_iter().enumerate() {
                     let cached_image = images.get(idx).and_then(|img| img.as_ref());
                     match entry {
                         MenuEntry::Separator => {
-                            list = list.child(render_menu_separator(metrics, divider_bg, menu_theme));
+                            if is_bento {
+                                list = flush_bento_card(list, &mut bento_group);
+                            } else {
+                                list = list
+                                    .child(render_menu_separator(metrics, divider_bg, menu_theme));
+                            }
                         }
                         MenuEntry::Item {
                             id,
@@ -4158,7 +4421,7 @@ impl Render for MenuPanelView {
                             let row_hover_rim = if is_danger { danger_hover_rim } else { hover_rim };
                             let row = h_flex()
                                 .id(("menu-item", (idx as u64) << 32 | u64::from(id)))
-                                .mx(px(metrics.row_margin_x))
+                                .mx(row_mx)
                                 .h(px(metrics.row_height))
                                 .px(row_px)
                                 .gap(px(12.))
@@ -4255,8 +4518,22 @@ impl Render for MenuPanelView {
                                     right = right.child(
                                         div()
                                             .flex_shrink_0()
-                                            .text_size(if is_modern { px(11.5) } else { px(12.) })
+                                            .text_size(if is_bento {
+                                                px(11.)
+                                            } else if is_modern {
+                                                px(11.5)
+                                            } else {
+                                                px(12.)
+                                            })
                                             .when(is_modern, |this| this.font_medium())
+                                            .when(is_bento, |this| {
+                                                this.px(px(6.))
+                                                    .py(px(1.5))
+                                                    .rounded(px(6.))
+                                                    .bg(bento.chip_bg)
+                                                    .border_1()
+                                                    .border_color(bento.card_border)
+                                            })
                                             .text_color(if disabled { disabled_fg } else { secondary_fg })
                                             .child(shortcut),
                                     );
@@ -4284,7 +4561,7 @@ impl Render for MenuPanelView {
                             } else {
                                 row.into_any_element()
                             };
-                            list = list.child(if stagger {
+                            let item_el = if stagger {
                                 let el = wrap_staggered(
                                     row,
                                     stagger_ix,
@@ -4297,7 +4574,12 @@ impl Render for MenuPanelView {
                                 el
                             } else {
                                 row
-                            });
+                            };
+                            if is_bento {
+                                bento_group.push(item_el);
+                            } else {
+                                list = list.child(item_el);
+                            }
                         }
                         MenuEntry::Submenu {
                             label,
@@ -4313,7 +4595,7 @@ impl Render for MenuPanelView {
 
                             let row = h_flex()
                                 .id(("menu-sub", idx))
-                                .mx(px(metrics.row_margin_x))
+                                .mx(row_mx)
                                 .h(px(metrics.row_height))
                                 .px(row_px)
                                 .gap(px(12.))
@@ -4431,7 +4713,7 @@ impl Render for MenuPanelView {
                             } else {
                                 row.into_any_element()
                             };
-                            list = list.child(if stagger {
+                            let sub_el = if stagger {
                                 let el = wrap_staggered(
                                     row,
                                     stagger_ix,
@@ -4444,12 +4726,20 @@ impl Render for MenuPanelView {
                                 el
                             } else {
                                 row
-                            });
+                            };
+                            if is_bento {
+                                bento_group.push(sub_el);
+                            } else {
+                                list = list.child(sub_el);
+                            }
                         }
                     }
                 }
+                if is_bento {
+                    list = flush_bento_card(list, &mut bento_group);
+                }
                 if let Some(bar) = quick_bar.take() {
-                    if has_items {
+                    if has_items && !is_bento {
                         list = list.child(render_menu_separator(metrics, divider_bg, menu_theme));
                     }
                     list = list.child(if stagger {
@@ -4552,7 +4842,11 @@ impl Render for MenuPanelView {
         if let Some((pad_x, pad_top, pad_bottom)) = menu_theme.shadow_padding() {
             let corner_radius = glass_style
                 .map(crate::liquid_glass::GlassStyle::corner_radius)
-                .unwrap_or(crate::ui_tweaks::M3_EXPRESSIVE_PANEL_RADIUS_PX);
+                .unwrap_or(if is_bento {
+                    crate::ui_tweaks::BENTO_TRAY_RADIUS_PX
+                } else {
+                    crate::ui_tweaks::M3_EXPRESSIVE_PANEL_RADIUS_PX
+                });
             let inner = div()
                 .id(("lynxmenu-floating-inner", level))
                 .size_full()
@@ -4562,6 +4856,12 @@ impl Render for MenuPanelView {
                         .border_1()
                         .border_color(m3.outline)
                         .shadow(m3.shadow())
+                })
+                .when(is_bento, |this| {
+                    this.bg(bento.tray)
+                        .border_1()
+                        .border_color(bento.tray_border)
+                        .shadow(bento.tray_shadow())
                 })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
@@ -4681,6 +4981,20 @@ mod tests {
         };
         let adapted = M3ExpressivePalette::resolve(true, true, Some(green_accent), 80);
         assert!((adapted.hue - 0.725).abs() > 0.15);
+    }
+
+    #[test]
+    fn bento_grid_palette_distinguishes_tray_and_cards_with_exact_card_gap_math() {
+        let dark = BentoGridPalette::resolve(true, false, None, 65);
+        let light = BentoGridPalette::resolve(false, false, None, 65);
+        assert!(dark.card.l > dark.tray.l);
+        assert!(light.card.l > light.tray.l);
+
+        // Card-to-card chrome (4px + 6px gap + 4px) must match sep_height + 2 * row_gap.
+        let std = MenuMetrics::for_style(false, crate::config::MenuTheme::BentoGrid);
+        assert_eq!(std.sep_height + 2.0 * std.row_gap, 14.0);
+        let cmp = MenuMetrics::for_style(true, crate::config::MenuTheme::BentoGrid);
+        assert_eq!(cmp.sep_height + 2.0 * cmp.row_gap, 10.0);
     }
 
     #[test]

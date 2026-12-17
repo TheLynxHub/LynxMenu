@@ -37,6 +37,12 @@ pub const LYNX_POPUP_ITEM_RADIUS_COMPACT_PX: f32 = 9.0;
 /// Corner radius (px) for Material 3 Expressive popup menu container (concentric with 8px inset + pill rows).
 pub const M3_EXPRESSIVE_PANEL_RADIUS_PX: f32 = 24.0;
 
+/// Corner radius (px) for the Bento Grid outer tray (concentric with 7px inset + 11px inner cards).
+pub const BENTO_TRAY_RADIUS_PX: f32 = 18.0;
+
+/// Corner radius (px) for each Bento Grid section card & quick-action tile module.
+pub const BENTO_CARD_RADIUS_PX: f32 = 11.0;
+
 /// Underdamped Material 3 Expressive fast spatial spring (`zeta ~ 0.50`) for pill shape morphing.
 pub fn m3_expressive_spring() -> SpringConfig {
     SpringConfig::new(480.0, 22.0, 1.0)

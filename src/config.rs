@@ -36,15 +36,17 @@ pub enum MenuTheme {
     LiquidGlass,
     SpatialUi,
     Material3Expressive,
+    BentoGrid,
 }
 
 impl MenuTheme {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Windows11,
         Self::Lynx,
         Self::LiquidGlass,
         Self::SpatialUi,
         Self::Material3Expressive,
+        Self::BentoGrid,
     ];
 
     pub const fn display_label(self, s: &'static crate::i18n::Strings) -> &'static str {
@@ -54,6 +56,7 @@ impl MenuTheme {
             Self::LiquidGlass => s.menu_theme_liquid_glass,
             Self::SpatialUi => s.menu_theme_spatial_ui,
             Self::Material3Expressive => s.menu_theme_material3_expressive,
+            Self::BentoGrid => s.menu_theme_bento_grid,
         }
     }
 
@@ -67,7 +70,10 @@ impl MenuTheme {
     pub const fn uses_transparent_canvas(self) -> bool {
         matches!(
             self,
-            Self::LiquidGlass | Self::SpatialUi | Self::Material3Expressive
+            Self::LiquidGlass
+                | Self::SpatialUi
+                | Self::Material3Expressive
+                | Self::BentoGrid
         )
     }
 
@@ -78,6 +84,7 @@ impl MenuTheme {
             Self::LiquidGlass => Some((20.0, 14.0, 28.0)),
             Self::SpatialUi => Some((22.0, 16.0, 34.0)),
             Self::Material3Expressive => Some((18.0, 12.0, 28.0)),
+            Self::BentoGrid => Some((16.0, 10.0, 24.0)),
             Self::Windows11 | Self::Lynx => None,
         }
     }
