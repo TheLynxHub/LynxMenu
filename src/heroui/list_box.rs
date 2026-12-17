@@ -406,7 +406,7 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
         } else {
             tokens.muted
         };
-        let icon_color = transition(
+        let icon_color = HeroMotion::transition_color(
             (self.id.clone(), "hero-lbi-icon"),
             target_icon_color,
             HeroMotion::color_smooth(150),
@@ -442,7 +442,7 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
         } else {
             idle_bg
         };
-        let animated_bg = transition(
+        let animated_bg = HeroMotion::transition_color(
             (self.id.clone(), "hero-lbi-bg"),
             target_bg,
             HeroMotion::color_smooth(150),

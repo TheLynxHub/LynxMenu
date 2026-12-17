@@ -348,7 +348,7 @@ impl gpui_kit::RenderOnce for HeroButton {
         } else {
             base_bg
         };
-        let animated_bg = transition(
+        let animated_bg = HeroMotion::transition_color(
             (self.id.clone(), "hero-btn-bg"),
             target_bg,
             HeroMotion::hover_bg(),

@@ -190,14 +190,14 @@ impl gpui_kit::RenderOnce for HeroCheckbox {
         } else {
             tokens.accent
         };
-        let fill_bg = transition(
+        let fill_bg = HeroMotion::transition_color(
             (self.id.clone(), "hero-checkbox-bg"),
             base_fill,
             HeroMotion::color_smooth(180),
             window,
             cx,
         );
-        let border_color = transition(
+        let border_color = HeroMotion::transition_color(
             (self.id.clone(), "hero-checkbox-border"),
             if self.invalid && !filled {
                 tokens.danger

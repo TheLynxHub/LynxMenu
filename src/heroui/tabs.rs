@@ -263,7 +263,7 @@ impl gpui_kit::RenderOnce for HeroTabs {
             } else {
                 tokens.muted
             };
-            let animated_fg = transition(
+            let animated_fg = HeroMotion::transition_color(
                 format!("hero-tab-{:?}-{ix}-fg", self.id),
                 target_fg,
                 HeroMotion::color_smooth(150),

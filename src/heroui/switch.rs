@@ -211,7 +211,7 @@ impl gpui_kit::RenderOnce for HeroSwitch {
         } else {
             tokens.default
         };
-        let track_bg = transition(
+        let track_bg = HeroMotion::transition_color(
             (self.id.clone(), "hero-switch-track-bg"),
             target_track_bg,
             HeroMotion::color_smooth(250),
@@ -226,7 +226,7 @@ impl gpui_kit::RenderOnce for HeroSwitch {
         } else {
             tokens.white
         };
-        let thumb_bg = transition(
+        let thumb_bg = HeroMotion::transition_color(
             (self.id.clone(), "hero-switch-thumb-bg"),
             target_thumb_bg,
             HeroMotion::hover_bg(),

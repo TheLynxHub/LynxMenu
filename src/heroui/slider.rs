@@ -1,6 +1,6 @@
 use gpui_kit::base::{
-    LayoutDirection, LogicalStyledExt as _, Slider as BaseSlider, SliderIndicator, SliderThumb,
-    SliderTrack, motion::transition, slider::SliderState,
+    LogicalStyledExt as _, Slider as BaseSlider, SliderIndicator, SliderThumb, SliderTrack,
+    motion::transition, slider::SliderState,
 };
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex};
 use gpui_kit::{
@@ -94,7 +94,6 @@ impl gpui_kit::RenderOnce for HeroSlider {
 
         // HeroUI `slider.css`: track h-5 (20px), rounded-xl (12px), thumb sleeve 28×20,
         // inner pill 24×16 rounded-lg (8px), scaling smoothly to 0.90 while dragging.
-        let rtl = LayoutDirection::global(cx).is_rtl();
         let thumb_scale = transition(
             format!("hero-slider-thumb-scale-{:?}", entity_id),
             if is_dragging { 0.90_f32 } else { 1.0_f32 },
@@ -107,7 +106,7 @@ impl gpui_kit::RenderOnce for HeroSlider {
         let half_sleeve = px(14.);
         let inner_w = px(24. * thumb_scale);
         let inner_h = px(16. * thumb_scale);
-        let sleeve_bg = transition(
+        let sleeve_bg = HeroMotion::transition_color(
             format!("hero-slider-sleeve-bg-{:?}", entity_id),
             if (is_hovered || is_dragging) && !self.disabled {
                 tokens.accent_hover
@@ -151,7 +150,7 @@ impl gpui_kit::RenderOnce for HeroSlider {
                     .overflow_hidden()
                     .flex_shrink_0()
                     .when(pct > 0.001, |this| {
-                        // Leading cap with rounded start corners (`sleeve_w` avoids GPUI clamping radius to half-width).
+                        // Pill-shaped leading cap so trailing corners never poke past the thumb at low percentages.
                         this.child(
                             div()
                                 .absolute()
@@ -159,12 +158,7 @@ impl gpui_kit::RenderOnce for HeroSlider {
                                 .bottom_0()
                                 .inset_s(px(0.), cx)
                                 .w(sleeve_w)
-                                .when(!rtl, |d| {
-                                    d.rounded_tl(tokens.radius.xl).rounded_bl(tokens.radius.xl)
-                                })
-                                .when(rtl, |d| {
-                                    d.rounded_tr(tokens.radius.xl).rounded_br(tokens.radius.xl)
-                                })
+                                .rounded(tokens.radius.xl)
                                 .bg(sleeve_bg),
                         )
                     })

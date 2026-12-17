@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use gpui_kit::base::animation::cubic_bezier;
-use gpui_kit::base::motion::{Easing, Spring, Transition};
+use gpui_kit::base::motion::{Easing, Interpolate, Spring, Transition, transition};
 use gpui_kit::component::{Colorize as _, Theme};
-use gpui_kit::{BoxShadow, Hsla, Pixels, Rgba, hsla, px};
+use gpui_kit::{App, BoxShadow, Hsla, Pixels, Rgba, Window, hsla, px};
 
 /// Converts CSS `oklch(L C H)` (L in `0.0..=1.0`, C >= `0.0`, H in degrees) to GPUI `Hsla`.
 pub fn oklch(l: f32, c: f32, h_deg: f32) -> Hsla {
@@ -557,6 +557,35 @@ impl HeroMotion {
             .with_damping(0.92)
             .with_epsilon(0.05)
     }
+
+    /// Transitions an [`Hsla`] color in RGBA space instead of GPUI's naive `Hsla::lerp`,
+    /// preventing hue-wheel green/rainbow flashes across `h = 0° / 360°` (e.g. `danger` hover).
+    pub fn transition_color(
+        id: impl Into<gpui_kit::base::TransitionId>,
+        target: Hsla,
+        spec: Transition,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Hsla {
+        let blended = transition(id, LinearRgba(target.to_rgb()), spec, window, cx);
+        Hsla::from(blended.0)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct LinearRgba(Rgba);
+
+impl Interpolate for LinearRgba {
+    fn interpolate(&self, target: &Self, t: f32) -> Self {
+        let a = self.0;
+        let b = target.0;
+        Self(Rgba {
+            r: a.r + (b.r - a.r) * t,
+            g: a.g + (b.g - a.g) * t,
+            b: a.b + (b.b - a.b) * t,
+            a: a.a + (b.a - a.a) * t,
+        })
+    }
 }
 
 /// Bridges HeroUI tokens onto `gpui-kit`'s global `Theme` for built-in overlays
@@ -662,5 +691,14 @@ mod tests {
         assert!(dark.foreground.l > 0.9);
         assert!((light.accent_soft.a - 0.15).abs() < 1e-4);
         assert!((dark.accent_soft.a - 0.12).abs() < 1e-4);
+    }
+
+    #[test]
+    fn danger_hover_rgba_interpolation_stays_red_without_hue_wrap() {
+        let dark = HeroTokens::dark();
+        let mid = LinearRgba(dark.danger.to_rgb())
+            .interpolate(&LinearRgba(dark.danger_hover.to_rgb()), 0.5)
+            .0;
+        assert!(mid.r > mid.g + 0.25 && mid.r > mid.b + 0.25);
     }
 }

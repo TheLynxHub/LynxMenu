@@ -291,7 +291,7 @@ impl RenderOnce for HeroSelect {
         } else {
             tokens.field_background
         };
-        let animated_bg = transition(
+        let animated_bg = HeroMotion::transition_color(
             (self.id.clone(), "hero-select-bg"),
             target_bg,
             HeroMotion::color_smooth(150),

@@ -340,21 +340,37 @@ fn render_status_bar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoE
     let hero = HeroTokens::for_theme(theme);
     let s = app.language.strings();
     let rtl = app.is_rtl();
-    let (status_text, chip_color, dot_color) = if !app.installed {
-        (s.status_not_installed, HeroChipColor::Default, hero.muted)
+    let (status_text, dot_color, show_halo) = if !app.installed {
+        (s.status_not_installed, hero.muted, false)
     } else if !app.enabled {
-        (s.status_paused, HeroChipColor::Warning, hero.warning)
+        (s.status_paused, hero.warning, true)
     } else if app.diagnostics.explorer_hook_loaded {
-        (s.status_active_hooked, HeroChipColor::Success, hero.success)
+        (s.status_active_hooked, hero.success, true)
     } else {
-        (s.status_active_waiting, HeroChipColor::Accent, hero.accent)
+        (s.status_active_waiting, hero.accent, true)
     };
 
-    let status_el = HeroChip::new(status_text)
-        .color(chip_color)
-        .variant(HeroChipVariant::Soft)
-        .dot(dot_color)
-        .sm();
+    let status_el = h_flex()
+        .gap_1p5()
+        .items_center()
+        .when(rtl, |this| this.flex_row_reverse())
+        .child(
+            div()
+                .size(px(12.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(show_halo, |this| this.bg(dot_color.opacity(0.22)))
+                .child(div().size(px(6.)).rounded_full().bg(dot_color)),
+        )
+        .child(
+            div()
+                .text_xs()
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .text_color(hero.foreground.opacity(0.78))
+                .child(status_text),
+        );
 
     let bypass_el = h_flex()
         .gap_1p5()
