@@ -151,14 +151,14 @@ impl gpui_kit::RenderOnce for HeroSlider {
                     .overflow_hidden()
                     .flex_shrink_0()
                     .when(pct > 0.001, |this| {
-                        // Leading cap with rounded start corners (`overflow_hidden` clips bounds only).
+                        // Leading cap with rounded start corners (`sleeve_w` avoids GPUI clamping radius to half-width).
                         this.child(
                             div()
                                 .absolute()
                                 .top_0()
                                 .bottom_0()
                                 .inset_s(px(0.), cx)
-                                .w(half_sleeve)
+                                .w(sleeve_w)
                                 .when(!rtl, |d| {
                                     d.rounded_tl(tokens.radius.xl).rounded_bl(tokens.radius.xl)
                                 })
