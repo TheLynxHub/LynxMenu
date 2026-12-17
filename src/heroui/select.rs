@@ -12,9 +12,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Animation, AnimationExt as _, App, Bounds, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, Window, deferred, div, prelude::FluentBuilder as _, px, radians,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, Pixels, RenderOnce, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, deferred, div,
+    prelude::FluentBuilder as _, px, radians,
 };
 
 use super::scroll_shadow::HeroScrollShadow;
@@ -35,6 +36,7 @@ pub struct HeroSelectState {
     items: Vec<SharedString>,
     selected_index: Option<usize>,
     highlighted_index: Option<usize>,
+    search_query: String,
     open: bool,
     trigger_bounds: Bounds<Pixels>,
     focus_handle: FocusHandle,
@@ -56,6 +58,7 @@ impl HeroSelectState {
             items,
             selected_index,
             highlighted_index: None,
+            search_query: String::new(),
             open: false,
             trigger_bounds: Bounds::default(),
             focus_handle: cx.focus_handle(),
@@ -106,6 +109,7 @@ impl HeroSelectState {
         }
         self.open = open;
         self._deferred_context = open.then(|| GlobalState::register_deferred_popover(cx));
+        self.search_query.clear();
         if open {
             self.highlighted_index = None;
             if let Some(ix) = self.selected_index {
@@ -115,6 +119,25 @@ impl HeroSelectState {
         } else {
             self.highlighted_index = None;
         }
+        cx.notify();
+    }
+
+    fn filtered_indices(&self) -> Vec<usize> {
+        filtered_item_indices(&self.items, &self.search_query)
+    }
+
+    fn set_search_query(&mut self, query: String, cx: &mut Context<Self>) {
+        if self.search_query == query {
+            return;
+        }
+        self.search_query = query;
+        let visible = self.filtered_indices();
+        self.highlighted_index = if self.search_query.trim().is_empty() {
+            None
+        } else {
+            visible.first().copied()
+        };
+        self.scroll_handle.scroll_to_item(0);
         cx.notify();
     }
 
@@ -130,13 +153,21 @@ impl HeroSelectState {
     }
 
     fn move_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let len = self.items.len();
-        if len == 0 {
+        let visible = self.filtered_indices();
+        if visible.is_empty() {
+            self.highlighted_index = None;
+            cx.notify();
             return;
         }
-        let next = next_highlighted_index(self.highlighted_index, self.selected_index, len, delta);
-        self.highlighted_index = Some(next);
-        self.scroll_handle.scroll_to_item(next);
+        let cur_pos = self
+            .highlighted_index
+            .and_then(|ix| visible.iter().position(|&v| v == ix));
+        let sel_pos = self
+            .selected_index
+            .and_then(|ix| visible.iter().position(|&v| v == ix));
+        let next_pos = next_highlighted_index(cur_pos, sel_pos, visible.len(), delta);
+        self.highlighted_index = Some(visible[next_pos]);
+        self.scroll_handle.scroll_to_item(next_pos);
         cx.notify();
     }
 
@@ -149,7 +180,17 @@ impl HeroSelectState {
     }
 
     fn confirm_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ix) = self.highlighted_index.or(self.selected_index) {
+        let visible = self.filtered_indices();
+        let target = self
+            .highlighted_index
+            .filter(|ix| visible.contains(ix))
+            .or_else(|| {
+                (!self.search_query.trim().is_empty())
+                    .then(|| visible.first().copied())
+                    .flatten()
+            })
+            .or(self.selected_index);
+        if let Some(ix) = target {
             self.select_index(ix, window, cx);
         } else {
             self.set_open(false, window, cx);
@@ -165,6 +206,19 @@ impl Focusable for HeroSelectState {
 }
 
 impl EventEmitter<HeroSelectEvent> for HeroSelectState {}
+
+fn filtered_item_indices(items: &[SharedString], query: &str) -> Vec<usize> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return (0..items.len()).collect();
+    }
+    let needle = trimmed.to_lowercase();
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(ix, item)| item.to_lowercase().contains(&needle).then_some(ix))
+        .collect()
+}
 
 fn next_highlighted_index(
     highlighted: Option<usize>,
@@ -201,6 +255,9 @@ pub struct HeroSelect {
     id: ElementId,
     state: Entity<HeroSelectState>,
     placeholder: Option<SharedString>,
+    searchable: bool,
+    search_placeholder: Option<SharedString>,
+    empty_label: Option<SharedString>,
     disabled: bool,
     menu_max_h: Pixels,
     style: StyleRefinement,
@@ -213,10 +270,28 @@ impl HeroSelect {
             id: ("hero-select", state.entity_id()).into(),
             state: state.clone(),
             placeholder: None,
+            searchable: false,
+            search_placeholder: None,
+            empty_label: None,
             disabled: false,
             menu_max_h: px(300.),
             style: StyleRefinement::default(),
         }
+    }
+
+    pub fn searchable(mut self, searchable: bool) -> Self {
+        self.searchable = searchable;
+        self
+    }
+
+    pub fn search_placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
+        self.search_placeholder = Some(placeholder.into());
+        self
+    }
+
+    pub fn empty_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.empty_label = Some(label.into());
+        self
     }
 
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
@@ -253,6 +328,7 @@ impl RenderOnce for HeroSelect {
             items,
             selected_index,
             highlighted_index,
+            search_query,
             trigger_bounds,
             focus_handle,
             content_focus_handle,
@@ -264,6 +340,7 @@ impl RenderOnce for HeroSelect {
                 s.items.clone(),
                 s.selected_index,
                 s.highlighted_index,
+                s.search_query.clone(),
                 s.trigger_bounds,
                 s.focus_handle.clone(),
                 s.content_focus_handle.clone(),
@@ -405,72 +482,101 @@ impl RenderOnce for HeroSelect {
         };
 
         let popover = open.then(|| {
+            let visible_indices = if self.searchable {
+                filtered_item_indices(&items, &search_query)
+            } else {
+                (0..items.len()).collect()
+            };
+            let list_max_h = if self.searchable {
+                (effective_max_h - px(42.)).max(px(96.))
+            } else {
+                effective_max_h
+            };
+
             let mut list = v_flex()
                 .id(list_id)
                 .w_full()
-                .max_h(effective_max_h)
+                .max_h(list_max_h)
                 .overflow_y_scroll()
                 .track_scroll(&scroll_handle)
                 .gap_1();
 
-            for (ix, label) in items.into_iter().enumerate() {
-                let is_selected = selected_index == Some(ix);
-                let is_highlighted = highlighted_index == Some(ix);
-                let state_for_hover = self.state.clone();
-                let state_for_item = self.state.clone();
-
-                let item_bg = if is_highlighted {
-                    tokens.default
-                } else {
-                    gpui_kit::transparent_black()
-                };
-
+            if visible_indices.is_empty() {
+                let empty_text = self
+                    .empty_label
+                    .clone()
+                    .unwrap_or_else(|| SharedString::from("No results found"));
                 list = list.child(
-                    h_flex()
-                        .id(ElementId::Name(format!("{}-item-{ix}", self.id).into()))
-                        .flex_row_dir(cx)
+                    div()
                         .w_full()
-                        .min_h(px(36.))
-                        .rounded(tokens.radius.xxl) // rounded-2xl (16px), concentric with 22px - 6px
-                        .px(px(10.)) // px-2.5
-                        .py(px(6.))
-                        .gap_2()
-                        .items_center()
-                        .justify_between()
-                        .cursor_pointer()
-                        .bg(item_bg)
-                        .on_hover(move |hovered, _, cx| {
-                            state_for_hover.update(cx, |s, cx| {
-                                if *hovered {
-                                    s.set_highlighted(Some(ix), cx);
-                                } else if s.highlighted_index == Some(ix) {
-                                    s.set_highlighted(None, cx);
-                                }
-                            });
-                        })
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            cx.stop_propagation();
-                            state_for_item.update(cx, |s, cx| s.select_index(ix, window, cx));
-                        })
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_sm()
-                                .text_color(tokens.overlay_foreground)
-                                .text_start(cx)
-                                .child(label),
-                        )
-                        .when(is_selected, |this| {
-                            this.child(
-                                Icon::new(IconName::Check)
-                                    .with_size(Size::Small)
-                                    .text_color(tokens.overlay_foreground)
-                                    .flex_shrink_0(),
-                            )
-                        }),
+                        .px_3()
+                        .py_4()
+                        .text_xs()
+                        .text_center()
+                        .text_color(tokens.muted)
+                        .child(empty_text),
                 );
+            } else {
+                for ix in visible_indices {
+                    let label = items[ix].clone();
+                    let is_selected = selected_index == Some(ix);
+                    let is_highlighted = highlighted_index == Some(ix);
+                    let state_for_hover = self.state.clone();
+                    let state_for_item = self.state.clone();
+
+                    let item_bg = if is_highlighted {
+                        tokens.default
+                    } else {
+                        gpui_kit::transparent_black()
+                    };
+
+                    list = list.child(
+                        h_flex()
+                            .id(ElementId::Name(format!("{}-item-{ix}", self.id).into()))
+                            .flex_row_dir(cx)
+                            .w_full()
+                            .min_h(px(36.))
+                            .rounded(tokens.radius.xxl) // rounded-2xl (16px), concentric with 22px - 6px
+                            .px(px(10.)) // px-2.5
+                            .py(px(6.))
+                            .gap_2()
+                            .items_center()
+                            .justify_between()
+                            .cursor_pointer()
+                            .bg(item_bg)
+                            .on_hover(move |hovered, _, cx| {
+                                state_for_hover.update(cx, |s, cx| {
+                                    if *hovered {
+                                        s.set_highlighted(Some(ix), cx);
+                                    } else if s.highlighted_index == Some(ix) {
+                                        s.set_highlighted(None, cx);
+                                    }
+                                });
+                            })
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                cx.stop_propagation();
+                                state_for_item.update(cx, |s, cx| s.select_index(ix, window, cx));
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(tokens.overlay_foreground)
+                                    .text_start(cx)
+                                    .child(label),
+                            )
+                            .when(is_selected, |this| {
+                                this.child(
+                                    Icon::new(IconName::Check)
+                                        .with_size(Size::Small)
+                                        .text_color(tokens.overlay_foreground)
+                                        .flex_shrink_0(),
+                                )
+                            }),
+                    );
+                }
             }
 
             let scrollbar = Scrollbar::vertical(&scroll_handle)
@@ -509,9 +615,123 @@ impl RenderOnce for HeroSelect {
                         })
                 });
 
+            let search_bar = self.searchable.then(|| {
+                let has_query = !search_query.is_empty();
+                let placeholder = self
+                    .search_placeholder
+                    .clone()
+                    .unwrap_or_else(|| SharedString::from("Search..."));
+                let state_for_clear = self.state.clone();
+                h_flex()
+                    .flex_row_dir(cx)
+                    .w_full()
+                    .h(px(34.))
+                    .mb(px(6.))
+                    .px(px(10.))
+                    .gap_2()
+                    .items_center()
+                    .rounded(tokens.radius.xxl)
+                    .bg(tokens.fill)
+                    .child(
+                        Icon::new(IconName::Search)
+                            .with_size(Size::Small)
+                            .text_color(tokens.muted)
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_start(cx)
+                            .text_color(if has_query {
+                                tokens.overlay_foreground
+                            } else {
+                                tokens.field_placeholder
+                            })
+                            .child(if has_query {
+                                SharedString::from(search_query.clone())
+                            } else {
+                                placeholder
+                            }),
+                    )
+                    .when(has_query, |this| {
+                        this.child(
+                            div()
+                                .id((self.id.clone(), "search-clear"))
+                                .p_0p5()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .text_color(tokens.muted)
+                                .hover(|s| s.bg(tokens.default).text_color(tokens.overlay_foreground))
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    state_for_clear
+                                        .update(cx, |s, cx| s.set_search_query(String::new(), cx));
+                                })
+                                .child(Icon::new(IconName::Close).with_size(Size::XSmall)),
+                        )
+                    })
+            });
+
+            let state_for_key = self.state.clone();
+            let searchable = self.searchable;
+
             let surface = div()
                 .id(popover_id.clone())
                 .track_focus(&content_focus_handle)
+                .when(searchable, |this| {
+                    this.on_key_down(move |ev: &KeyDownEvent, _, cx| {
+                        let ks = &ev.keystroke;
+                        if ks.key == "backspace" {
+                            cx.stop_propagation();
+                            state_for_key.update(cx, |s, cx| {
+                                if ks.modifiers.control {
+                                    s.set_search_query(String::new(), cx);
+                                } else {
+                                    let mut next = s.search_query.clone();
+                                    next.pop();
+                                    s.set_search_query(next, cx);
+                                }
+                            });
+                            return;
+                        }
+                        if ks.key == "escape" {
+                            let has_query = !state_for_key.read(cx).search_query.is_empty();
+                            if has_query {
+                                cx.stop_propagation();
+                                state_for_key
+                                    .update(cx, |s, cx| s.set_search_query(String::new(), cx));
+                            }
+                            return;
+                        }
+                        if !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform {
+                            if ks.key == "space" {
+                                cx.stop_propagation();
+                                state_for_key.update(cx, |s, cx| {
+                                    if !s.search_query.is_empty() {
+                                        let mut next = s.search_query.clone();
+                                        next.push(' ');
+                                        s.set_search_query(next, cx);
+                                    }
+                                });
+                                return;
+                            }
+                            if let Some(ch_str) = ks.key_char.as_deref()
+                                && !ch_str.is_empty()
+                                && !ch_str.chars().any(char::is_control)
+                            {
+                                cx.stop_propagation();
+                                state_for_key.update(cx, |s, cx| {
+                                    let mut next = s.search_query.clone();
+                                    next.push_str(ch_str);
+                                    s.set_search_query(next, cx);
+                                });
+                            }
+                        }
+                    })
+                })
                 .on_action(move |_: &SelectUp, _, cx| {
                     state_for_up.update(cx, |s, cx| s.move_highlight(-1, cx));
                 })
@@ -528,6 +748,7 @@ impl RenderOnce for HeroSelect {
                 .on_mouse_down_out(move |_, window, cx| {
                     state_for_out.update(cx, |s, cx| s.set_open(false, window, cx));
                 })
+                .when_some(search_bar, |this, bar| this.child(bar))
                 .child(
                     div()
                         .relative()
@@ -589,7 +810,8 @@ impl RenderOnce for HeroSelect {
 
 #[cfg(test)]
 mod tests {
-    use super::next_highlighted_index;
+    use super::{filtered_item_indices, next_highlighted_index};
+    use gpui_kit::SharedString;
 
     #[test]
     fn keyboard_highlight_wraps_across_items() {
@@ -598,5 +820,20 @@ mod tests {
         assert_eq!(next_highlighted_index(None, Some(2), 5, 1), 3);
         assert_eq!(next_highlighted_index(Some(4), Some(2), 5, 1), 0);
         assert_eq!(next_highlighted_index(Some(0), Some(2), 5, -1), 4);
+    }
+
+    #[test]
+    fn search_filter_matches_case_insensitively() {
+        let items: Vec<SharedString> = vec![
+            "Default (Google Sans)".into(),
+            "Windows Default (Segoe UI Variable)".into(),
+            "Inter".into(),
+            "Vazirmatn".into(),
+        ];
+        assert_eq!(filtered_item_indices(&items, ""), vec![0, 1, 2, 3]);
+        assert_eq!(filtered_item_indices(&items, "google"), vec![0]);
+        assert_eq!(filtered_item_indices(&items, "SEGOE"), vec![1]);
+        assert_eq!(filtered_item_indices(&items, "vazir"), vec![3]);
+        assert!(filtered_item_indices(&items, "zzzz").is_empty());
     }
 }

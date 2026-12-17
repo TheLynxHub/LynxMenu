@@ -163,6 +163,24 @@ impl AnimationSpeed {
 
 /// Per-folder and per-app exclusions where LynxMenu falls back to the native Windows menu.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum FontPreference {
+    /// Language-aware default (Google Sans for English & Latin languages, with system fallback).
+    #[default]
+    Default,
+    /// Previous Windows 11 system UI default (`Segoe UI Variable` -> `Segoe UI`).
+    SystemUi,
+    /// User-selected installed system font family.
+    System { family: String },
+    /// Custom font loaded from a `.ttf`, `.otf`, or `.ttc` file on disk.
+    File {
+        path: String,
+        #[serde(default)]
+        family: String,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExclusionRules {
     pub paths: Vec<String>,
@@ -197,6 +215,7 @@ pub struct Config {
     pub version: u32,
     pub language: crate::i18n::LanguagePreference,
     pub rtl_layout: bool,
+    pub font: FontPreference,
     pub theme: ThemePreference,
     pub menu_theme: MenuTheme,
     pub adapt_accent: bool,
@@ -222,6 +241,7 @@ impl Default for Config {
             version: CURRENT_VERSION,
             language: crate::i18n::LanguagePreference::System,
             rtl_layout: true,
+            font: FontPreference::Default,
             theme: ThemePreference::System,
             menu_theme: MenuTheme::Windows11,
             adapt_accent: false,
@@ -325,6 +345,7 @@ impl Config {
         let defaults = Self::default();
         self.language = defaults.language;
         self.rtl_layout = defaults.rtl_layout;
+        self.font = defaults.font;
         self.theme = defaults.theme;
         self.menu_theme = defaults.menu_theme;
         self.adapt_accent = defaults.adapt_accent;
@@ -502,5 +523,29 @@ mod tests {
         assert!(path.with_extension("json.bak").exists());
 
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn font_preference_roundtrips_and_defaults_on_older_config() {
+        let legacy: Config = serde_json::from_str(r#"{"version": 1}"#).unwrap();
+        assert_eq!(legacy.font, FontPreference::Default);
+
+        for pref in [
+            FontPreference::Default,
+            FontPreference::SystemUi,
+            FontPreference::System {
+                family: "Inter".into(),
+            },
+            FontPreference::File {
+                path: r"C:\Fonts\Custom-Regular.ttf".into(),
+                family: "Custom".into(),
+            },
+        ] {
+            let mut cfg = Config::default();
+            cfg.font = pref.clone();
+            let raw = serde_json::to_string(&cfg).unwrap();
+            let decoded: Config = serde_json::from_str(&raw).unwrap();
+            assert_eq!(decoded.font, pref);
+        }
     }
 }

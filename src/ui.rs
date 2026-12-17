@@ -739,6 +739,82 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
             app.window_opacity,
         ))
         .child(settings_card(
+            s.card_font,
+            vec![
+                setting_row(
+                    s.font_title,
+                    s.font_desc,
+                    HeroSelect::new(&app.font_select)
+                        .searchable(true)
+                        .search_placeholder(s.font_search_placeholder)
+                        .empty_label(s.font_no_results)
+                        .w(rems(15.0))
+                        .menu_max_h(px(300.)),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
+                {
+                    let (file_desc, has_custom_file): (String, bool) = match &app.font_pref {
+                        crate::config::FontPreference::File { path, family } => {
+                            let file_name = std::path::Path::new(path)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or(path.as_str());
+                            let label = if family.trim().is_empty() {
+                                file_name.to_string()
+                            } else {
+                                format!("{family} · {file_name}")
+                            };
+                            (label, true)
+                        }
+                        _ => (s.font_file_desc.to_string(), false),
+                    };
+                    setting_row_owned(
+                        s.font_file_title,
+                        file_desc,
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .when(rtl, |this| this.flex_row_reverse())
+                            .when(has_custom_file, |this| {
+                                this.child(
+                                    HeroButton::new("reset-font-file")
+                                        .sm()
+                                        .ghost()
+                                        .icon(IconName::RotateCcw)
+                                        .label(s.font_reset_default)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.set_font_preference(
+                                                crate::config::FontPreference::Default,
+                                                Some(window),
+                                                cx,
+                                            );
+                                        })),
+                                )
+                            })
+                            .child(
+                                HeroButton::new("choose-font-file")
+                                    .sm()
+                                    .outline()
+                                    .icon(IconName::FolderOpen)
+                                    .label(s.font_choose_file)
+                                    .disabled(app.picking_font_file)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.choose_font_file(window, cx);
+                                    })),
+                            ),
+                        theme,
+                        rtl,
+                    )
+                    .into_any_element()
+                },
+            ],
+            theme,
+            rtl,
+            app.window_opacity,
+        ))
+        .child(settings_card(
             s.card_menu_layout,
             vec![
                 setting_row(

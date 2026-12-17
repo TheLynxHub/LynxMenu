@@ -2,6 +2,7 @@
 
 mod config;
 mod explorer_attach;
+mod fonts;
 mod heroui;
 mod i18n;
 mod liquid_glass;
@@ -25,8 +26,8 @@ use gpui_kit::component::{
 use heroui::{HeroSelectEvent, HeroSelectState};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Image,
-    ImageFormat, IntoElement, KeyBinding, Render, RenderImage, SharedString, Subscription, Task,
-    TaskExt as _, Window, WindowBackgroundAppearance, WindowBounds, actions, px, size,
+    ImageFormat, IntoElement, KeyBinding, Render, RenderImage, Subscription, Task, TaskExt as _,
+    Window, WindowBackgroundAppearance, WindowBounds, actions, px, size,
 };
 use lynxmenu_protocol::{MenuEntry, MenuRequest, TPM_ALIGN_BOTTOM};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -57,28 +58,21 @@ actions!(
 
 const APP_ICON_ICO: &[u8] = include_bytes!("../assets/icons/lynxmenu.ico");
 
-fn resolve_language_font(lang: i18n::Language, cx: &App) -> SharedString {
-    let available = cx.text_system().all_font_names();
-    let candidates = lang.font_candidates();
-    for &candidate in candidates {
-        if available.iter().any(|name| name.eq_ignore_ascii_case(candidate)) {
-            return candidate.into();
-        }
-    }
-    candidates[0].into()
-}
-
-fn apply_language_font(
+fn apply_font_preference(
+    pref: &config::FontPreference,
     lang: i18n::Language,
     popup_window: Option<&popup_menu::PopupWindow>,
     cx: &mut App,
-) -> SharedString {
-    let font = resolve_language_font(lang, cx);
-    Theme::global_mut(cx).font_family = font.clone();
+) -> fonts::ResolvedFont {
+    let resolved = fonts::resolve_font_preference(pref, lang, cx);
+    let font = resolved.family.clone();
+    Theme::update(cx, |theme| {
+        theme.font_family = font.clone();
+    });
     if let Some(handle) = popup_window {
-        popup_menu::set_font_family(handle, font.clone(), cx);
+        popup_menu::set_font_family(handle, font, cx);
     }
-    font
+    resolved
 }
 
 fn apply_theme_preference(
@@ -86,6 +80,7 @@ fn apply_theme_preference(
     window: Option<&mut Window>,
     cx: &mut App,
 ) {
+    let preserved_font = Theme::global(cx).font_family.clone();
     match pref {
         registry::ThemePreference::System => Theme::sync_system_appearance(window, cx),
         registry::ThemePreference::Light => Theme::change(ThemeMode::Light, window, cx),
@@ -94,6 +89,9 @@ fn apply_theme_preference(
     Theme::update(cx, |theme| {
         theme.tokens.background = theme.transparent.into();
         ui_tweaks::apply_theme(theme);
+        if !preserved_font.is_empty() && preserved_font.as_ref() != ".SystemUIFont" {
+            theme.font_family = preserved_font;
+        }
     });
 }
 
@@ -230,6 +228,72 @@ fn menu_theme_select_items(active: i18n::Language) -> Vec<&'static str> {
         .collect()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FontOption {
+    Default,
+    SystemUi,
+    CustomFile { path: String, family: String },
+    System(String),
+}
+
+fn build_font_select_options(
+    pref: &config::FontPreference,
+    lang: i18n::Language,
+    system_fonts: &[String],
+    cx: &App,
+) -> (Vec<FontOption>, Vec<String>, usize) {
+    let s = lang.strings();
+    let default_font = fonts::resolve_language_default_font(lang, cx);
+    let windows_font = fonts::resolve_windows_ui_font(cx);
+
+    let mut options = Vec::with_capacity(system_fonts.len() + 3);
+    let mut labels = Vec::with_capacity(system_fonts.len() + 3);
+
+    options.push(FontOption::Default);
+    labels.push(format!("{} ({})", s.font_default_label, default_font));
+
+    options.push(FontOption::SystemUi);
+    labels.push(format!(
+        "{} ({})",
+        s.font_windows_default_label, windows_font
+    ));
+
+    let mut custom_index = None;
+    if let config::FontPreference::File { path, family } = pref {
+        let display_family = if !family.trim().is_empty() {
+            family.as_str()
+        } else {
+            std::path::Path::new(path)
+                .file_stem()
+                .and_then(|v| v.to_str())
+                .unwrap_or(path.as_str())
+        };
+        custom_index = Some(options.len());
+        options.push(FontOption::CustomFile {
+            path: path.clone(),
+            family: family.clone(),
+        });
+        labels.push(format!("{} ({})", display_family, s.font_custom_file_tag));
+    }
+
+    for family in system_fonts {
+        options.push(FontOption::System(family.clone()));
+        labels.push(family.clone());
+    }
+
+    let selected = match pref {
+        config::FontPreference::Default => 0,
+        config::FontPreference::SystemUi => 1,
+        config::FontPreference::File { .. } => custom_index.unwrap_or(0),
+        config::FontPreference::System { family } => options
+            .iter()
+            .position(|opt| matches!(opt, FontOption::System(f) if f.eq_ignore_ascii_case(family)))
+            .unwrap_or(0),
+    };
+
+    (options, labels, selected)
+}
+
 fn decode_brand_icon(cx: &App) -> Option<Arc<RenderImage>> {
     Image::from_bytes(ImageFormat::Ico, APP_ICON_ICO.to_vec())
         .to_image_data(cx.svg_renderer())
@@ -246,6 +310,11 @@ pub(crate) struct LynxMenuApp {
     pub(crate) language: i18n::Language,
     pub(crate) rtl_layout: bool,
     pub(crate) language_select: Entity<HeroSelectState>,
+    pub(crate) font_pref: config::FontPreference,
+    pub(crate) font_select: Entity<HeroSelectState>,
+    font_select_options: Vec<FontOption>,
+    system_fonts: Vec<String>,
+    pub(crate) picking_font_file: bool,
     pub(crate) theme_pref: registry::ThemePreference,
     pub(crate) menu_theme: config::MenuTheme,
     pub(crate) menu_theme_select: Entity<HeroSelectState>,
@@ -277,6 +346,7 @@ pub(crate) struct LynxMenuApp {
     _appearance_sub: Subscription,
     _activation_sub: Subscription,
     _language_sub: Subscription,
+    _font_sub: Subscription,
     _menu_theme_sub: Subscription,
     _window_opacity_sub: Subscription,
     _menu_opacity_sub: Subscription,
@@ -285,6 +355,7 @@ pub(crate) struct LynxMenuApp {
     _taskbar_task: Task<()>,
     _tray_task: Task<()>,
     _restart_task: Option<Task<()>>,
+    _font_picker_task: Option<Task<()>>,
 }
 
 impl LynxMenuApp {
@@ -300,6 +371,7 @@ impl LynxMenuApp {
         let language_pref = config.language;
         let language = language_pref.resolve();
         let rtl_layout = config.rtl_layout;
+        let font_pref = config.font.clone();
         i18n::set_active_language(language);
         let adapt_accent = config.adapt_accent;
         let window_opacity = config.window_opacity.min(100);
@@ -370,7 +442,7 @@ impl LynxMenuApp {
         let weak_warm = cx.weak_entity();
         let initial_compact = menu_density.is_compact();
         let initial_rtl = language.is_rtl() && rtl_layout;
-        let initial_font = resolve_language_font(language, cx);
+        let initial_font = fonts::resolve_font_preference(&font_pref, language, cx).family;
         popup_menu::warm_up_popup(
             move |handle, cx| {
                 popup_menu::set_menu_theme(&handle, menu_theme, cx);
@@ -484,6 +556,30 @@ impl LynxMenuApp {
             },
         );
 
+        let system_fonts = fonts::list_system_fonts(cx);
+        let (font_select_options, font_items, font_index) =
+            build_font_select_options(&font_pref, language, &system_fonts, cx);
+        let font_select = cx.new(|cx| HeroSelectState::new(font_items, Some(font_index), cx));
+        let font_sub = cx.subscribe_in(
+            &font_select,
+            window,
+            |this, _, event: &HeroSelectEvent, window, cx| {
+                let HeroSelectEvent::Confirm(ix) = *event;
+                let Some(option) = this.font_select_options.get(ix).cloned() else {
+                    return;
+                };
+                let next_pref = match option {
+                    FontOption::Default => config::FontPreference::Default,
+                    FontOption::SystemUi => config::FontPreference::SystemUi,
+                    FontOption::CustomFile { path, family } => {
+                        config::FontPreference::File { path, family }
+                    }
+                    FontOption::System(family) => config::FontPreference::System { family },
+                };
+                this.set_font_preference(next_pref, Some(window), cx);
+            },
+        );
+
         let menu_theme_items = menu_theme_select_items(language);
         let menu_theme_index = config::MenuTheme::ALL
             .iter()
@@ -552,6 +648,11 @@ impl LynxMenuApp {
             language,
             rtl_layout,
             language_select,
+            font_pref,
+            font_select,
+            font_select_options,
+            system_fonts,
+            picking_font_file: false,
             theme_pref,
             menu_theme,
             menu_theme_select,
@@ -583,6 +684,7 @@ impl LynxMenuApp {
             _appearance_sub: appearance_sub,
             _activation_sub: activation_sub,
             _language_sub: language_sub,
+            _font_sub: font_sub,
             _menu_theme_sub: menu_theme_sub,
             _window_opacity_sub: window_opacity_sub,
             _menu_opacity_sub: menu_opacity_sub,
@@ -591,6 +693,7 @@ impl LynxMenuApp {
             _taskbar_task: taskbar_task,
             _tray_task: tray_task,
             _restart_task: None,
+            _font_picker_task: None,
         }
     }
 
@@ -1046,7 +1149,7 @@ impl LynxMenuApp {
         self.tray.update_status(self.installed, self.enabled);
         let rtl = self.is_rtl();
         let popup = self.popup_window.clone();
-        apply_language_font(self.language, popup.as_ref(), cx);
+        apply_font_preference(&self.font_pref, self.language, popup.as_ref(), cx);
         if let Some(handle) = popup.as_ref() {
             popup_menu::set_rtl(handle, rtl, cx);
         }
@@ -1068,7 +1171,90 @@ impl LynxMenuApp {
             select.set_items(menu_theme_items, cx);
             select.set_selected_index(Some(menu_theme_index), cx);
         });
+        self.rebuild_font_select(cx);
         cx.notify();
+    }
+
+    fn rebuild_font_select(&mut self, cx: &mut Context<Self>) {
+        let (options, labels, selected) =
+            build_font_select_options(&self.font_pref, self.language, &self.system_fonts, cx);
+        self.font_select_options = options;
+        self.font_select.update(cx, |select, cx| {
+            select.set_items(labels, cx);
+            select.set_selected_index(Some(selected), cx);
+        });
+    }
+
+    pub(crate) fn set_font_preference(
+        &mut self,
+        pref: config::FontPreference,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.font_pref = pref.clone();
+        self.config.font = pref;
+        let _ = self.config.save();
+        let popup = self.popup_window.clone();
+        let resolved = apply_font_preference(&self.font_pref, self.language, popup.as_ref(), cx);
+        self.rebuild_font_select(cx);
+        if let (Some(err), Some(win)) = (resolved.error, window) {
+            win.push_notification(
+                Notification::error(err).title(self.language.strings().notif_font_failed),
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn choose_font_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picking_font_file {
+            return;
+        }
+        let s = self.language.strings();
+        let title = s.font_dialog_title.to_string();
+        let filter_fonts = s.font_dialog_filter_fonts.to_string();
+        let filter_all = s.font_dialog_filter_all.to_string();
+        let owner_hwnd = self.main_hwnd_raw;
+        let notify_window = Window::window_handle(window);
+        self.picking_font_file = true;
+        cx.notify();
+
+        self._font_picker_task = Some(cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move {
+                    fonts::pick_font_file_dialog(owner_hwnd, &title, &filter_fonts, &filter_all)
+                })
+                .await;
+
+            let mut load_err: Option<(String, &'static str)> = None;
+            let _ = this.update(cx, |app, cx| {
+                app.picking_font_file = false;
+                if let Some(path) = picked {
+                    match fonts::load_font_file(&path, cx) {
+                        Ok(family) => {
+                            app.system_fonts = fonts::list_system_fonts(cx);
+                            let pref = config::FontPreference::File {
+                                path: path.to_string_lossy().into_owned(),
+                                family,
+                            };
+                            app.set_font_preference(pref, None, cx);
+                        }
+                        Err(err) => {
+                            load_err = Some((err, app.language.strings().notif_font_failed));
+                        }
+                    }
+                }
+                app._font_picker_task = None;
+                cx.notify();
+            });
+
+            if let Some((err, title)) = load_err {
+                let _ = notify_window.update(cx, |_, window, cx| {
+                    window.push_notification(Notification::error(err).title(title), cx);
+                });
+            }
+        }));
     }
 
     pub(crate) fn toggle_rtl_layout(&mut self, next: bool, cx: &mut Context<Self>) {
@@ -1133,8 +1319,10 @@ impl LynxMenuApp {
             select.set_selected_index(Some(menu_theme_index), cx);
         });
         apply_theme_preference(self.theme_pref, Some(window), cx);
+        self.font_pref = self.config.font.clone();
         let popup = self.popup_window.clone();
-        apply_language_font(self.language, popup.as_ref(), cx);
+        apply_font_preference(&self.font_pref, self.language, popup.as_ref(), cx);
+        self.rebuild_font_select(cx);
         set_window_dark_titlebar(window, cx.theme().is_dark());
         self.adapt_accent = self.config.adapt_accent;
         self.window_opacity = self.config.window_opacity;
@@ -1333,7 +1521,7 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             apply_theme_preference(initial_theme, None, cx);
-            apply_language_font(initial_lang, None, cx);
+            apply_font_preference(&cfg.font, initial_lang, None, cx);
 
             cx.bind_keys([
                 KeyBinding::new("ctrl-1", NavGeneral, Some("LynxMenuApp")),
