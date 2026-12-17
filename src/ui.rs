@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _};
 use gpui_kit::component::{
@@ -6,15 +8,16 @@ use gpui_kit::component::{
     status_bar::StatusBar, tooltip::Tooltip, v_flex,
 };
 use gpui_kit::{
-    AnyElement, Context, Entity, Hsla, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, Rgba, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px, rems,
+    Animation, AnimationExt as _, AnyElement, Context, ElementId, Entity, Hsla,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Rgba, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
+    prelude::FluentBuilder as _, px, rems,
 };
 
 use crate::heroui::{
     HeroAlert, HeroButton, HeroCard, HeroChip, HeroChipColor, HeroChipVariant,
-    HeroDescriptionList, HeroKbd, HeroListBox, HeroListBoxItem, HeroListBoxSection, HeroSelect,
-    HeroSlider, HeroSwitch, HeroTabItem, HeroTabs, HeroTokens,
+    HeroDescriptionList, HeroKbd, HeroListBox, HeroListBoxItem, HeroListBoxSection, HeroMotion,
+    HeroSelect, HeroSlider, HeroSwitch, HeroTabItem, HeroTabs, HeroTokens,
 };
 use crate::{
     LynxMenuApp, NavAppearance, NavGeneral, NavShortcuts, NavSystem, QuitApp, i18n::Strings,
@@ -238,6 +241,18 @@ fn render_main_pane(
         AppPage::Integration => render_integration_page(app, window, cx).into_any_element(),
     };
 
+    let reduce_motion = cx.reduce_motion();
+    let page_epoch = window.use_keyed_state("lynx-page-epoch", cx, |_, _| (page, 0u64));
+    let anim_epoch = {
+        let current = *page_epoch.read(cx);
+        if current.0 != page {
+            let next_epoch = current.1.wrapping_add(1);
+            page_epoch.update(cx, |v, _| *v = (page, next_epoch));
+            next_epoch
+        } else {
+            current.1
+        }
+    };
     let theme = cx.theme();
     let hero = HeroTokens::for_theme(theme);
     let pane_bg = window_surface_bg(theme, app.window_opacity, 0.84);
@@ -284,15 +299,27 @@ fn render_main_pane(
                 .min_h_0()
                 .overflow_y_scrollbar()
                 .id(("page-scroll", page as usize))
-                .child(
-                    v_flex()
+                .child({
+                    let page_container = v_flex()
                         .w_full()
                         .max_w(rems(46.))
                         .px_6()
                         .py_5()
                         .gap_6()
-                        .child(page_body),
-                ),
+                        .child(page_body);
+                    if !reduce_motion {
+                        page_container
+                            .with_animation(
+                                ElementId::NamedInteger("lynx-page-enter".into(), anim_epoch),
+                                Animation::new(Duration::from_millis(200))
+                                    .with_easing(HeroMotion::ease_out_fluid_fn()),
+                                |this, delta| this.opacity(delta).mt(px(6.0 * (1.0 - delta))),
+                            )
+                            .into_any_element()
+                    } else {
+                        page_container.into_any_element()
+                    }
+                }),
         )
 }
 

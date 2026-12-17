@@ -1,13 +1,22 @@
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
-use gpui_kit::base::{LogicalStyledExt as _, Tab as BaseTab, Tabs as BaseTabs};
+use gpui_kit::base::{
+    ElementExt as _, LogicalStyledExt as _, Tab as BaseTab, Tabs as BaseTabs, motion::transition,
+};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, h_flex};
 use gpui_kit::{
-    App, Axis, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px, relative,
+    App, Axis, Bounds, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    relative,
 };
 
-use super::tokens::HeroTokens;
+use super::tokens::{HeroMotion, HeroTokens};
+
+#[derive(Default)]
+struct HeroTabsBounds {
+    container: Bounds<Pixels>,
+    tabs: Vec<Bounds<Pixels>>,
+}
 
 /// Visual variant matching HeroUI v3 `tabs.css`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,6 +67,7 @@ impl HeroTabItem {
 }
 
 /// Reusable HeroUI v3 `Tabs` segmented control built on `gpui_kit::base::Tabs`.
+/// Includes a measured, fluid sliding indicator (`250ms --ease-out-fluid`) matching `tabs.css`.
 #[derive(IntoElement)]
 pub struct HeroTabs {
     id: ElementId,
@@ -121,7 +131,7 @@ impl Styled for HeroTabs {
 }
 
 impl gpui_kit::RenderOnce for HeroTabs {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = HeroTokens::for_theme(cx.theme());
         let len = self.items.len();
         let selected_ix = self.items.iter().position(|item| item.selected);
@@ -134,11 +144,72 @@ impl gpui_kit::RenderOnce for HeroTabs {
         let list_radius = px(20.);
         let tab_radius = tokens.radius.xxxl; // rounded-3xl
 
+        let bounds_rc = window
+            .use_keyed_state((self.id.clone(), "hero-tabs-bounds"), cx, |_, _| {
+                Rc::new(RefCell::new(HeroTabsBounds::default()))
+            })
+            .read(cx)
+            .clone();
+        {
+            let mut bounds = bounds_rc.borrow_mut();
+            if bounds.tabs.len() != len {
+                bounds.tabs.resize(len, Bounds::default());
+            }
+        }
+
+        // Measure-first: if tabs haven't painted yet, request one frame so the sliding
+        // indicator obtains its initial target without animating in from `0px`.
+        let measured_target = selected_ix.and_then(|sel| {
+            let bounds = bounds_rc.borrow();
+            let list_bounds = bounds.container;
+            let tab_bounds = bounds.tabs.get(sel).copied()?;
+            if list_bounds.size.width > px(0.) && tab_bounds.size.width > px(0.) {
+                Some((
+                    tab_bounds.origin.x - list_bounds.origin.x,
+                    tab_bounds.size.width,
+                ))
+            } else {
+                None
+            }
+        });
+
+        let initialized = window.use_keyed_state((self.id.clone(), "hero-tabs-init"), cx, |_, _| {
+            false
+        });
+        if measured_target.is_none() && selected_ix.is_some() && !*initialized.read(cx) {
+            initialized.update(cx, |v, _| *v = true);
+            window.request_animation_frame();
+        }
+
+        let has_sliding_indicator = measured_target.is_some();
+        let animated_indicator = measured_target.map(|(target_x, target_w)| {
+            let ind_x = transition(
+                (self.id.clone(), "hero-tab-ind-x"),
+                target_x,
+                HeroMotion::fluid(250),
+                window,
+                cx,
+            );
+            let ind_w = transition(
+                (self.id.clone(), "hero-tab-ind-w"),
+                target_w,
+                HeroMotion::fluid(250),
+                window,
+                cx,
+            );
+            (ind_x, ind_w)
+        });
+
+        let bounds_for_list = bounds_rc.clone();
         let mut list = BaseTabs::new(self.id.clone())
             .axis(Axis::Horizontal)
+            .relative()
             .flex()
             .flex_row_dir(cx)
             .items_center()
+            .on_prepaint(move |bounds, _, _| {
+                bounds_for_list.borrow_mut().container = bounds;
+            })
             .when(self.full_width, |this| this.w_full())
             .when(!is_secondary, |this| {
                 this.bg(tokens.fill).rounded(list_radius).p_1()
@@ -146,6 +217,33 @@ impl gpui_kit::RenderOnce for HeroTabs {
             .when(is_secondary, |this| {
                 this.border_b_1().border_color(tokens.border)
             });
+
+        // Paint sliding indicator behind tab labels (z-index -1 semantics in `tabs.css`).
+        if let Some((ind_x, ind_w)) = animated_indicator {
+            if is_secondary {
+                list = list.child(
+                    div()
+                        .absolute()
+                        .left(ind_x)
+                        .w(ind_w)
+                        .bottom_0()
+                        .h(px(2.))
+                        .bg(tokens.accent),
+                );
+            } else {
+                list = list.child(
+                    div()
+                        .absolute()
+                        .left(ind_x)
+                        .top_1()
+                        .w(ind_w)
+                        .h(tab_h)
+                        .rounded(tab_radius)
+                        .bg(tokens.segment)
+                        .shadow(tokens.surface_shadow()),
+                );
+            }
+        }
 
         for (ix, item) in self.items.into_iter().enumerate() {
             let show_sep = !is_secondary
@@ -156,11 +254,34 @@ impl gpui_kit::RenderOnce for HeroTabs {
             let on_select = self.on_select.clone();
             let selected = item.selected;
             let disabled = item.disabled;
+            let target_fg = if selected {
+                if is_secondary {
+                    tokens.foreground
+                } else {
+                    tokens.segment_foreground
+                }
+            } else {
+                tokens.muted
+            };
+            let animated_fg = transition(
+                format!("hero-tab-{:?}-{ix}-fg", self.id),
+                target_fg,
+                HeroMotion::color_smooth(150),
+                window,
+                cx,
+            );
+            let bounds_for_tab = bounds_rc.clone();
 
             let tab = BaseTab::new(item.id)
                 .selected(selected)
                 .disabled(disabled)
                 .set_position(ix + 1, len)
+                .on_prepaint(move |bounds, _, _| {
+                    let mut all = bounds_for_tab.borrow_mut();
+                    if ix < all.tabs.len() {
+                        all.tabs[ix] = bounds;
+                    }
+                })
                 .relative()
                 .h(tab_h)
                 .px(tab_px)
@@ -174,17 +295,13 @@ impl gpui_kit::RenderOnce for HeroTabs {
                     this.cursor_not_allowed().opacity(tokens.disabled_opacity)
                 })
                 .when(!is_secondary, |this| this.rounded(tab_radius))
-                .when(selected && !is_secondary, |this| {
-                    this.bg(tokens.segment)
-                        .text_color(tokens.segment_foreground)
-                        .shadow(tokens.surface_shadow())
+                .text_color(animated_fg)
+                // First-frame fallback before `on_prepaint` populates sliding bounds.
+                .when(selected && !is_secondary && !has_sliding_indicator, |this| {
+                    this.bg(tokens.segment).shadow(tokens.surface_shadow())
                 })
-                .when(selected && is_secondary, |this| {
-                    this.text_color(tokens.foreground)
-                })
-                .when(!selected, |this| {
-                    this.text_color(tokens.muted)
-                        .when(!disabled, |this| this.hover(|s| s.opacity(0.75)))
+                .when(!selected && !disabled, |this| {
+                    this.hover(|s| s.opacity(0.75))
                 })
                 .when_some(on_select, |this, handler| {
                     this.on_click(move |_, window, cx| handler(&ix, window, cx))
@@ -201,7 +318,7 @@ impl gpui_kit::RenderOnce for HeroTabs {
                             .bg(tokens.muted.opacity(0.25)),
                     )
                 })
-                .when(selected && is_secondary, |this| {
+                .when(selected && is_secondary && !has_sliding_indicator, |this| {
                     this.child(
                         div()
                             .absolute()

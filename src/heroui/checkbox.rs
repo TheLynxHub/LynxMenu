@@ -1,7 +1,8 @@
 use std::rc::Rc;
 
 use gpui_kit::base::{
-    Checkbox as BaseCheckbox, CheckboxIndicator, CheckboxState, LogicalStyledExt as _, spring,
+    Checkbox as BaseCheckbox, CheckboxIndicator, CheckboxState, LogicalStyledExt as _,
+    motion::transition,
 };
 use gpui_kit::component::{
     ActiveTheme as _, IconName, IconNamed as _, StyledExt as _, tooltip::Tooltip, v_flex,
@@ -12,7 +13,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px, relative, svg,
 };
 
-use super::tokens::HeroTokens;
+use super::tokens::{HeroMotion, HeroTokens};
 
 /// Variant matching HeroUI v3 `checkbox.css`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -136,13 +137,9 @@ impl Styled for HeroCheckbox {
 
 impl gpui_kit::RenderOnce for HeroCheckbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (tokens, focus_ring_enabled, spring_control) = {
+        let (tokens, focus_ring_enabled) = {
             let theme = cx.theme();
-            (
-                HeroTokens::for_theme(theme),
-                theme.focus_ring,
-                theme.motion_tokens().spring_control,
-            )
+            (HeroTokens::for_theme(theme), theme.focus_ring)
         };
 
         let state = if self.indeterminate {
@@ -161,28 +158,58 @@ impl gpui_kit::RenderOnce for HeroCheckbox {
         let focus_visible =
             focus_handle.is_focused(window) && window.last_input_was_keyboard() && focus_ring_enabled;
 
-        let mark_opacity = spring(
-            (self.id.clone(), "hero-checkbox-mark"),
-            if filled { 1.0 } else { 0.0 },
-            spring_control,
+        let hovered_state =
+            window.use_keyed_state((self.id.clone(), "hero-checkbox-hover"), cx, |_, _| false);
+        let is_hovered = !self.disabled && *hovered_state.read(cx);
+
+        // `checkbox.css`: `::before` scales 0.70 -> 1.00 (100ms) & fades 0 -> 1 (200ms).
+        let fill_progress = transition(
+            (self.id.clone(), "hero-checkbox-fill"),
+            if filled { 1.0_f32 } else { 0.0_f32 },
+            HeroMotion::color_smooth(180),
             window,
             cx,
         );
+        let mark_opacity = transition(
+            (self.id.clone(), "hero-checkbox-mark"),
+            if filled { 1.0_f32 } else { 0.0_f32 },
+            HeroMotion::color_smooth(200),
+            window,
+            cx,
+        );
+        let fill_scale = 0.70 + 0.30 * fill_progress;
 
         let unchecked_bg = match self.variant {
             HeroCheckboxVariant::Primary => tokens.field_background,
             HeroCheckboxVariant::Secondary => tokens.default,
         };
-        let fill_bg = if self.invalid {
+        let base_fill = if self.invalid {
             tokens.danger
+        } else if is_hovered {
+            tokens.accent_hover
         } else {
             tokens.accent
         };
-        let fill_hover_bg = if self.invalid {
-            tokens.danger_hover
-        } else {
-            tokens.accent_hover
-        };
+        let fill_bg = transition(
+            (self.id.clone(), "hero-checkbox-bg"),
+            base_fill,
+            HeroMotion::color_smooth(180),
+            window,
+            cx,
+        );
+        let border_color = transition(
+            (self.id.clone(), "hero-checkbox-border"),
+            if self.invalid && !filled {
+                tokens.danger
+            } else if is_hovered && !filled {
+                tokens.field_border_hover
+            } else {
+                gpui_kit::transparent_black()
+            },
+            HeroMotion::color_smooth(180),
+            window,
+            cx,
+        );
         let mark_fg = if self.invalid {
             tokens.danger_foreground
         } else {
@@ -213,6 +240,17 @@ impl gpui_kit::RenderOnce for HeroCheckbox {
                     handler(&(next == CheckboxState::Checked), window, cx);
                 })
             })
+            .when(!self.disabled, |this| {
+                let hs = hovered_state.clone();
+                this.on_hover(move |hovered, _, cx| {
+                    hs.update(cx, |h, cx| {
+                        if *h != *hovered {
+                            *h = *hovered;
+                            cx.notify();
+                        }
+                    });
+                })
+            })
             .h_flex()
             .flex_row_dir(cx)
             .gap_3()
@@ -237,34 +275,31 @@ impl gpui_kit::RenderOnce for HeroCheckbox {
                     })
                     .child(
                         div()
+                            .relative()
                             .size_full()
                             .flex()
                             .items_center()
                             .justify_center()
+                            .overflow_hidden()
                             .rounded(tokens.radius.md) // rounded-md (6px)
-                            .when(!filled, |this| {
-                                this.bg(unchecked_bg)
-                                    .when(self.variant == HeroCheckboxVariant::Primary, |this| {
-                                        this.shadow(tokens.field_shadow())
-                                    })
-                                    .when(self.invalid, |this| {
-                                        this.border_1().border_color(tokens.danger)
-                                    })
-                                    .when(!self.invalid && !self.disabled, |this| {
-                                        this.group_hover("hero-checkbox", |style| {
-                                            style.border_1().border_color(tokens.field_border_hover)
-                                        })
-                                    })
+                            .bg(unchecked_bg)
+                            .when(!filled && self.variant == HeroCheckboxVariant::Primary, |this| {
+                                this.shadow(tokens.field_shadow())
                             })
-                            .when(filled, |this| {
-                                this.bg(fill_bg).when(!self.disabled, |this| {
-                                    this.group_hover("hero-checkbox", move |style| {
-                                        style.bg(fill_hover_bg)
-                                    })
-                                })
+                            .border_1()
+                            .border_color(border_color)
+                            .when(fill_progress > 0.01, |this| {
+                                this.child(
+                                    div()
+                                        .absolute()
+                                        .size(px(16. * fill_scale))
+                                        .rounded(px(6. * fill_scale))
+                                        .bg(fill_bg.opacity(fill_progress)),
+                                )
                             })
                             .child(
                                 svg()
+                                    .relative()
                                     .size(px(11.))
                                     .text_color(mark_fg)
                                     .when(mark_opacity > 0.01, |this| {

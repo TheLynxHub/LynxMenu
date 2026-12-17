@@ -1,3 +1,7 @@
+use std::time::Duration;
+
+use gpui_kit::base::animation::cubic_bezier;
+use gpui_kit::base::motion::{Easing, Spring, Transition};
 use gpui_kit::component::{Colorize as _, Theme};
 use gpui_kit::{BoxShadow, Hsla, Pixels, Rgba, hsla, px};
 
@@ -449,6 +453,86 @@ impl HeroTokens {
                 .blur_radius(px(0.))
                 .spread_radius(px(4.)),
         ]
+    }
+}
+
+/// HeroUI v3 motion & easing tokens from `packages/styles/themes/shared/theme.css`.
+#[allow(dead_code)]
+pub struct HeroMotion;
+
+#[allow(dead_code)]
+impl HeroMotion {
+    /// `--ease-smooth` (`ease`): soft surface & color transitions.
+    pub fn ease_smooth() -> Easing {
+        Easing::CubicBezier {
+            x1: 0.25,
+            y1: 0.1,
+            x2: 0.25,
+            y2: 1.0,
+        }
+    }
+
+    /// CSS `ease-out`: fast entrance, gentle deceleration.
+    pub fn ease_out() -> Easing {
+        Easing::CubicBezier {
+            x1: 0.0,
+            y1: 0.0,
+            x2: 0.58,
+            y2: 1.0,
+        }
+    }
+
+    /// `--ease-out-fluid` (`cubic-bezier(0.32, 0.72, 0, 1)`): Apple-style smooth stop for
+    /// sliding tab pills and switch thumbs.
+    pub fn ease_out_fluid() -> Easing {
+        Easing::CubicBezier {
+            x1: 0.32,
+            y1: 0.72,
+            x2: 0.0,
+            y2: 1.0,
+        }
+    }
+
+    /// Fluid easing closure for `gpui::Animation::with_easing`.
+    pub fn ease_out_fluid_fn() -> impl Fn(f32) -> f32 {
+        cubic_bezier(0.32, 0.72, 0.0, 1.0)
+    }
+
+    /// `--ease-out-quart` (`cubic-bezier(0.165, 0.84, 0.44, 1)`): crisp press & transform easing.
+    pub fn ease_out_quart() -> Easing {
+        Easing::CubicBezier {
+            x1: 0.165,
+            y1: 0.84,
+            x2: 0.44,
+            y2: 1.0,
+        }
+    }
+
+    /// Background hover transition matching `button.css` (`100ms --ease-out`).
+    pub fn hover_bg() -> Transition {
+        Transition::new(Duration::from_millis(120)).easing(Self::ease_out())
+    }
+
+    /// Color/opacity transition matching `switch.css`, `tabs.css`, and `select.css`.
+    pub fn color_smooth(ms: u64) -> Transition {
+        Transition::new(Duration::from_millis(ms)).easing(Self::ease_smooth())
+    }
+
+    /// Fluid layout transition (`250ms` tabs indicator, `300ms` switch thumb).
+    pub fn fluid(ms: u64) -> Transition {
+        Transition::new(Duration::from_millis(ms)).easing(Self::ease_out_fluid())
+    }
+
+    /// Press-scale easing matching `button.css` / `list-box-item.css`.
+    pub fn press_quart(ms: u64) -> Transition {
+        Transition::new(Duration::from_millis(ms)).easing(Self::ease_out_quart())
+    }
+
+    /// Switch thumb spring tuned to match HeroUI's 300ms fluid travel without overshoot bounce.
+    pub fn switch_spring() -> Spring {
+        Spring::new(Duration::from_millis(280))
+            .with_damping(0.92)
+            .with_epsilon(0.05)
     }
 }
 

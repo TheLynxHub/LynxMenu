@@ -1,15 +1,18 @@
 use std::rc::Rc;
 
-use gpui_kit::base::{LayoutDirection, LogicalStyledExt as _, Switch as BaseSwitch, SwitchThumb, SwitchTrack, spring};
+use gpui_kit::base::{
+    LayoutDirection, LogicalStyledExt as _, Switch as BaseSwitch, SwitchThumb, SwitchTrack,
+    motion::transition, spring,
+};
 use gpui_kit::component::{ActiveTheme as _, Side, StyledExt as _, tooltip::Tooltip, v_flex};
 use gpui_kit::{
-    App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
+    App, ElementId, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
     prelude::FluentBuilder as _, px, relative,
 };
 
 use super::button::HeroSize;
-use super::tokens::HeroTokens;
+use super::tokens::{HeroMotion, HeroTokens};
 
 /// Reusable HeroUI v3 `Switch` with HeroUI's signature wide rectangular-pill thumb (`1.375:1`),
 /// spring travel animation, and semantic tokens.
@@ -126,16 +129,19 @@ impl Styled for HeroSwitch {
 
 impl gpui_kit::RenderOnce for HeroSwitch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (tokens, focus_ring_enabled, spring_move) = {
+        let (tokens, focus_ring_enabled) = {
             let theme = cx.theme();
-            (
-                HeroTokens::for_theme(theme),
-                theme.focus_ring,
-                theme.motion_tokens().spring_move,
-            )
+            (HeroTokens::for_theme(theme), theme.focus_ring)
         };
         let checked = self.checked;
         let disabled = self.disabled;
+
+        let hovered_state =
+            window.use_keyed_state((self.id.clone(), "hero-switch-hover"), cx, |_, _| false);
+        let pressed_state =
+            window.use_keyed_state((self.id.clone(), "hero-switch-press"), cx, |_, _| false);
+        let is_hovered = !disabled && *hovered_state.read(cx);
+        let is_pressed = !disabled && *pressed_state.read(cx);
 
         let focus_handle = window
             .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
@@ -175,33 +181,58 @@ impl gpui_kit::RenderOnce for HeroSwitch {
             ),
         };
         let inset = px(2.);
-        let travel = track_w - thumb_w - inset * 2.0;
+        let press_stretch_t = transition(
+            (self.id.clone(), "hero-switch-stretch"),
+            if is_pressed { 1.0_f32 } else { 0.0_f32 },
+            HeroMotion::press_quart(140),
+            window,
+            cx,
+        );
+        let thumb_stretch = px(2.0 * press_stretch_t);
+        let eff_thumb_w = thumb_w + thumb_stretch;
+        let travel = track_w - eff_thumb_w - inset * 2.0;
 
         let thumb_x = spring(
             (self.id.clone(), "hero-switch-thumb"),
             if checked { travel } else { px(0.) },
-            spring_move.with_travel(!disabled),
+            HeroMotion::switch_spring().with_travel(!disabled),
             window,
             cx,
         );
 
-        let track_bg = if checked {
-            tokens.accent
+        let target_track_bg = if checked {
+            if is_hovered || is_pressed {
+                tokens.accent_hover
+            } else {
+                tokens.accent
+            }
+        } else if is_hovered || is_pressed {
+            tokens.default.opacity(0.80)
         } else {
             tokens.default
         };
-        let track_hover_bg = if checked {
-            tokens.accent_hover
-        } else {
-            tokens.default.opacity(0.80)
-        };
-        let thumb_bg = if disabled && !checked {
+        let track_bg = transition(
+            (self.id.clone(), "hero-switch-track-bg"),
+            target_track_bg,
+            HeroMotion::color_smooth(250),
+            window,
+            cx,
+        );
+
+        let target_thumb_bg = if disabled && !checked {
             tokens.default_foreground.opacity(0.20)
         } else if checked {
             tokens.accent_foreground
         } else {
             tokens.white
         };
+        let thumb_bg = transition(
+            (self.id.clone(), "hero-switch-thumb-bg"),
+            target_thumb_bg,
+            HeroMotion::hover_bg(),
+            window,
+            cx,
+        );
 
         let rtl = LayoutDirection::global(cx).is_rtl();
         let accessibility_label = self.accessibility_label.or_else(|| self.label.clone());
@@ -218,6 +249,44 @@ impl gpui_kit::RenderOnce for HeroSwitch {
             })
             .when_some(self.on_change, |this, handler| {
                 this.on_change(move |next, _, window, cx| handler(&next, window, cx))
+            })
+            .when(!disabled, |this| {
+                let hs = hovered_state.clone();
+                let ps1 = pressed_state.clone();
+                let ps2 = pressed_state.clone();
+                let ps3 = pressed_state.clone();
+                this.on_hover(move |hovered, _, cx| {
+                    hs.update(cx, |h, cx| {
+                        if *h != *hovered {
+                            *h = *hovered;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    ps1.update(cx, |p, cx| {
+                        if !*p {
+                            *p = true;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                    ps2.update(cx, |p, cx| {
+                        if *p {
+                            *p = false;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                    ps3.update(cx, |p, cx| {
+                        if *p {
+                            *p = false;
+                            cx.notify();
+                        }
+                    });
+                })
             })
             .h_flex()
             .gap_3()
@@ -244,15 +313,12 @@ impl gpui_kit::RenderOnce for HeroSwitch {
                     .items_center()
                     .px(inset)
                     .bg(track_bg)
-                    .when(!disabled, |this| {
-                        this.hover(move |style| style.bg(track_hover_bg))
-                    })
                     .when(focus_visible, |this| {
                         this.shadow(tokens.focus_ring_shadows())
                     })
                     .child(
                         SwitchThumb::new(checked)
-                            .w(thumb_w)
+                            .w(eff_thumb_w)
                             .h(thumb_h)
                             .rounded(thumb_radius)
                             .inset_s(thumb_x, cx)

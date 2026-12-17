@@ -1,14 +1,15 @@
 use gpui_kit::base::{
     LayoutDirection, LogicalStyledExt as _, Slider as BaseSlider, SliderIndicator, SliderThumb,
-    SliderTrack, slider::SliderState,
+    SliderTrack, motion::transition, slider::SliderState,
 };
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex};
 use gpui_kit::{
     App, Axis, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px, relative,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
+    prelude::FluentBuilder as _, px, relative,
 };
 
-use super::tokens::HeroTokens;
+use super::tokens::{HeroMotion, HeroTokens};
 
 /// Reusable HeroUI v3 `Slider` matching `slider.css`:
 /// 20px-tall rounded-xl track in `--default`, `--accent` fill, and signature 24×16 rounded-lg pill thumb.
@@ -84,16 +85,39 @@ impl gpui_kit::RenderOnce for HeroSlider {
         let focus_visible =
             focus_handle.is_focused(window) && window.last_input_was_keyboard() && focus_ring_enabled;
 
-        let dragging_state = window.use_keyed_state(("hero-slider-drag", entity_id), cx, |_, _| false);
+        let dragging_state =
+            window.use_keyed_state(("hero-slider-drag", entity_id), cx, |_, _| false);
         let is_dragging = *dragging_state.read(cx);
+        let hovered_state =
+            window.use_keyed_state(("hero-slider-hover", entity_id), cx, |_, _| false);
+        let is_hovered = *hovered_state.read(cx);
 
-        // HeroUI `slider.css`: track h-5 (20px), rounded-xl (12px), thumb sleeve 28×20, inner pill 24×16 rounded-lg (8px).
+        // HeroUI `slider.css`: track h-5 (20px), rounded-xl (12px), thumb sleeve 28×20,
+        // inner pill 24×16 rounded-lg (8px), scaling smoothly to 0.90 while dragging.
         let rtl = LayoutDirection::global(cx).is_rtl();
+        let thumb_scale = transition(
+            format!("hero-slider-thumb-scale-{:?}", entity_id),
+            if is_dragging { 0.90_f32 } else { 1.0_f32 },
+            HeroMotion::color_smooth(150),
+            window,
+            cx,
+        );
         let track_h = px(20.);
         let sleeve_w = px(28.);
         let half_sleeve = px(14.);
-        let inner_w = if is_dragging { px(21.6) } else { px(24.) };
-        let inner_h = if is_dragging { px(14.4) } else { px(16.) };
+        let inner_w = px(24. * thumb_scale);
+        let inner_h = px(16. * thumb_scale);
+        let sleeve_bg = transition(
+            format!("hero-slider-sleeve-bg-{:?}", entity_id),
+            if (is_hovered || is_dragging) && !self.disabled {
+                tokens.accent_hover
+            } else {
+                tokens.accent
+            },
+            HeroMotion::color_smooth(180),
+            window,
+            cx,
+        );
 
         BaseSlider::new(&self.state)
             .axis(Axis::Horizontal)
@@ -141,7 +165,7 @@ impl gpui_kit::RenderOnce for HeroSlider {
                                 .when(rtl, |d| {
                                     d.rounded_tr(tokens.radius.xl).rounded_br(tokens.radius.xl)
                                 })
-                                .bg(tokens.accent),
+                                .bg(sleeve_bg),
                         )
                     })
                     .child(
@@ -159,7 +183,7 @@ impl gpui_kit::RenderOnce for HeroSlider {
                                             .bottom_0()
                                             .inset_s(px(0.), cx)
                                             .inset_e(relative(1.0 - pct), cx)
-                                            .bg(tokens.accent),
+                                            .bg(sleeve_bg),
                                     )
                                     .child(
                                         SliderThumb::new(&self.state)
@@ -173,15 +197,24 @@ impl gpui_kit::RenderOnce for HeroSlider {
                                             .w(sleeve_w)
                                             .h(track_h)
                                             .rounded(tokens.radius.xl)
-                                            .bg(tokens.accent)
+                                            .bg(sleeve_bg)
                                             .flex()
                                             .items_center()
                                             .justify_center()
                                             .when(!self.disabled, |this| {
+                                                let hs = hovered_state.clone();
                                                 let ds1 = dragging_state.clone();
                                                 let ds2 = dragging_state.clone();
                                                 let ds3 = dragging_state.clone();
                                                 this.cursor_pointer()
+                                                    .on_hover(move |hovered, _, cx| {
+                                                        hs.update(cx, |h, cx| {
+                                                            if *h != *hovered {
+                                                                *h = *hovered;
+                                                                cx.notify();
+                                                            }
+                                                        });
+                                                    })
                                                     .capture_any_mouse_down(move |_, _, cx| {
                                                         ds1.update(cx, |d, cx| {
                                                             if !*d {

@@ -1,17 +1,17 @@
 use std::rc::Rc;
 
-use gpui_kit::base::LogicalStyledExt as _;
+use gpui_kit::base::{LogicalStyledExt as _, motion::transition};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Size, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
     Window, div, prelude::FluentBuilder as _, px, relative,
 };
 
 use super::card::{HeroSeparator, HeroSurface};
-use super::tokens::HeroTokens;
+use super::tokens::{HeroMotion, HeroTokens};
 
 /// Variant matching HeroUI v3 `list-box-item.css`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -276,11 +276,39 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
         } else {
             tokens.default
         };
-        let active_bg = if self.selected {
+        let idle_bg = if self.selected {
             tokens.default
         } else {
             gpui_kit::transparent_black()
         };
+
+        let hovered_state =
+            window.use_keyed_state((self.id.clone(), "hero-lbi-hover"), cx, |_, _| false);
+        let pressed_state =
+            window.use_keyed_state((self.id.clone(), "hero-lbi-press"), cx, |_, _| false);
+        let is_hovered = !self.disabled && *hovered_state.read(cx);
+        let is_pressed = !self.disabled && *pressed_state.read(cx);
+
+        let target_bg = if is_hovered || is_pressed {
+            hover_bg
+        } else {
+            idle_bg
+        };
+        let animated_bg = transition(
+            (self.id.clone(), "hero-lbi-bg"),
+            target_bg,
+            HeroMotion::color_smooth(150),
+            window,
+            cx,
+        );
+        let press_t = transition(
+            (self.id.clone(), "hero-lbi-press-t"),
+            if is_pressed { 1.0_f32 } else { 0.0_f32 },
+            HeroMotion::press_quart(180),
+            window,
+            cx,
+        );
+        let press_inset = px(1.5 * press_t);
 
         let row = h_flex()
             .id(self.id.clone())
@@ -288,24 +316,56 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
             .w_full()
             .min_h(px(36.))
             .rounded(tokens.radius.xxl) // rounded-2xl (16px)
-            .px(px(10.))
+            .px(px(10.) + press_inset)
             .py(px(6.))
             .gap_3()
             .items_center()
             .justify_between()
             .when(!self.disabled, |this| {
+                let hs = hovered_state.clone();
+                let ps1 = pressed_state.clone();
+                let ps2 = pressed_state.clone();
+                let ps3 = pressed_state.clone();
                 this.track_focus(&focus_handle.tab_stop(true))
                     .cursor_pointer()
+                    .on_hover(move |hovered, _, cx| {
+                        hs.update(cx, |h, cx| {
+                            if *h != *hovered {
+                                *h = *hovered;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        ps1.update(cx, |p, cx| {
+                            if !*p {
+                                *p = true;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                        ps2.update(cx, |p, cx| {
+                            if *p {
+                                *p = false;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                        ps3.update(cx, |p, cx| {
+                            if *p {
+                                *p = false;
+                                cx.notify();
+                            }
+                        });
+                    })
             })
             .when(self.disabled, |this| {
                 this.cursor_not_allowed().opacity(tokens.disabled_opacity)
             })
-            .bg(active_bg)
+            .bg(animated_bg)
             .when(self.selected, |this| this.shadow(tokens.surface_shadow()))
-            .when(!self.disabled, |this| {
-                this.hover(move |style| style.bg(hover_bg))
-                    .active(move |style| style.bg(hover_bg))
-            })
             .when(focus_visible, |this| {
                 this.shadow(tokens.focus_ring_shadows())
             })

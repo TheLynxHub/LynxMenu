@@ -29,7 +29,7 @@ pub use select::HeroSelect;
 pub use slider::HeroSlider;
 pub use switch::HeroSwitch;
 pub use tabs::{HeroTabItem, HeroTabs};
-pub use tokens::{HeroTokens, apply_to_gpui_theme};
+pub use tokens::{HeroMotion, HeroTokens, apply_to_gpui_theme};
 
 #[cfg(test)]
 mod tests {

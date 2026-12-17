@@ -1,17 +1,17 @@
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Size, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder as _, relative,
+    Animation, AnimationExt as _, App, ClickEvent, ElementId, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 
 use super::button::{HeroButton, HeroSize};
-use super::tokens::HeroTokens;
+use super::tokens::{HeroMotion, HeroTokens};
 
 /// Semantic variants matching HeroUI v3 `alert.css`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -138,7 +138,10 @@ impl gpui_kit::RenderOnce for HeroAlert {
             bg = bg.opacity(alpha);
         }
 
-        h_flex()
+        let reduce_motion = cx.reduce_motion();
+        let enter_id = (self.id.clone(), "hero-alert-enter");
+
+        let alert = h_flex()
             .id(self.id)
             .role(Role::Alert)
             .flex_row_dir(cx)
@@ -208,6 +211,19 @@ impl gpui_kit::RenderOnce for HeroAlert {
                         .on_click(move |ev, window, cx| on_close(ev, window, cx)),
                 )
             })
-            .refine_style(&self.style)
+            .refine_style(&self.style);
+
+        if !reduce_motion {
+            alert
+                .with_animation(
+                    enter_id,
+                    Animation::new(Duration::from_millis(200))
+                        .with_easing(HeroMotion::ease_out_fluid_fn()),
+                    |this, delta| this.opacity(delta).mt(px(4.0 * (1.0 - delta))),
+                )
+                .into_any_element()
+        } else {
+            alert.into_any_element()
+        }
     }
 }

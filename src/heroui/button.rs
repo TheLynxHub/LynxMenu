@@ -1,18 +1,18 @@
 use std::rc::Rc;
 
-use gpui_kit::base::{Button as BaseButton, LogicalStyledExt as _};
+use gpui_kit::base::{Button as BaseButton, LogicalStyledExt as _, motion::transition};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, h_flex, spinner::Spinner,
     tooltip::Tooltip,
 };
 use gpui_kit::{
     AnyElement, App, Axis, ClickEvent, Corners, Edges, ElementId, FocusHandle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement, SharedString,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
     prelude::FluentBuilder as _, px, relative,
 };
 
-use super::tokens::HeroTokens;
+use super::tokens::{HeroMotion, HeroTokens};
 
 /// Shared size ladder matching HeroUI v3 (`sm`, `md`, `lg`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -321,11 +321,49 @@ impl gpui_kit::RenderOnce for HeroButton {
         let radius = tokens.radius.xxxl; // rounded-3xl (24px)
         let is_icon_only = self.icon_only || (self.label.is_none() && self.children.is_empty());
 
-        let (height, pad_x, text_px, icon_size) = match self.size {
-            HeroSize::Sm => (px(32.), px(12.), px(14.), Size::Small),
-            HeroSize::Md => (px(36.), px(16.), px(14.), Size::Small),
-            HeroSize::Lg => (px(40.), px(16.), px(16.), Size::Medium),
+        let (height, pad_x, text_px, icon_size, press_shrink) = match self.size {
+            HeroSize::Sm => (px(32.), px(12.), px(14.), Size::Small, 0.8_f32),
+            HeroSize::Md => (px(36.), px(16.), px(14.), Size::Small, 1.1_f32),
+            HeroSize::Lg => (px(40.), px(16.), px(16.), Size::Medium, 1.5_f32),
         };
+
+        let hovered_state =
+            window.use_keyed_state((self.id.clone(), "hero-btn-hover"), cx, |_, _| false);
+        let pressed_state =
+            window.use_keyed_state((self.id.clone(), "hero-btn-press"), cx, |_, _| false);
+        let is_hovered = interactive && *hovered_state.read(cx);
+        let is_pressed = interactive && *pressed_state.read(cx);
+
+        let base_bg = if self.selected {
+            tokens.accent_soft
+        } else {
+            colors.bg
+        };
+        let target_bg = if !interactive {
+            base_bg
+        } else if is_pressed && !self.selected {
+            colors.bg_pressed
+        } else if is_hovered && !self.selected {
+            colors.bg_hover
+        } else {
+            base_bg
+        };
+        let animated_bg = transition(
+            (self.id.clone(), "hero-btn-bg"),
+            target_bg,
+            HeroMotion::hover_bg(),
+            window,
+            cx,
+        );
+
+        let press_t = transition(
+            (self.id.clone(), "hero-btn-press-t"),
+            if is_pressed { 1.0_f32 } else { 0.0_f32 },
+            HeroMotion::press_quart(160),
+            window,
+            cx,
+        );
+        let shrink = px(press_shrink * press_t);
 
         let mut base = BaseButton::new(self.id)
             .disabled(!interactive)
@@ -342,9 +380,49 @@ impl gpui_kit::RenderOnce for HeroButton {
             .when_some(self.on_click, |this, handler| {
                 this.on_click(move |ev, window, cx| handler(ev, window, cx))
             })
-            .h(height)
-            .when(is_icon_only, |this| this.w(height).px_0())
-            .when(!is_icon_only, |this| this.px(pad_x))
+            .when(interactive, |this| {
+                let hs = hovered_state.clone();
+                let ps1 = pressed_state.clone();
+                let ps2 = pressed_state.clone();
+                let ps3 = pressed_state.clone();
+                this.on_hover(move |hovered, _, cx| {
+                    hs.update(cx, |h, cx| {
+                        if *h != *hovered {
+                            *h = *hovered;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    ps1.update(cx, |p, cx| {
+                        if !*p {
+                            *p = true;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                    ps2.update(cx, |p, cx| {
+                        if *p {
+                            *p = false;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                    ps3.update(cx, |p, cx| {
+                        if *p {
+                            *p = false;
+                            cx.notify();
+                        }
+                    });
+                })
+            })
+            .h(height - shrink * 2.0)
+            .when(is_icon_only, |this| {
+                this.w(height - shrink * 2.0).px_0()
+            })
+            .when(!is_icon_only, |this| this.px(pad_x - shrink))
             .when(self.full_width, |this| this.w_full())
             .flex_shrink_0()
             .font_weight(gpui_kit::FontWeight::MEDIUM)
@@ -367,11 +445,7 @@ impl gpui_kit::RenderOnce for HeroButton {
                     .when(self.edges.top, |this| this.border_t_1())
                     .when(self.edges.bottom, |this| this.border_b_1())
             })
-            .bg(if self.selected {
-                tokens.accent_soft
-            } else {
-                colors.bg
-            })
+            .bg(animated_bg)
             .text_color(if self.selected {
                 tokens.accent_soft_foreground
             } else {
@@ -379,10 +453,6 @@ impl gpui_kit::RenderOnce for HeroButton {
             })
             .when(self.selected && colors.border.is_some(), |this| {
                 this.border_color(tokens.accent)
-            })
-            .when(interactive && !self.selected, |this| {
-                this.hover(|style| style.bg(colors.bg_hover))
-                    .active(|style| style.bg(colors.bg_pressed))
             })
             .when(focus_visible, |this| {
                 this.shadow(tokens.focus_ring_shadows())
@@ -409,7 +479,14 @@ impl gpui_kit::RenderOnce for HeroButton {
                 .children(self.children),
         );
 
-        div().refine_style(&self.style).child(base)
+        h_flex()
+            .h(height)
+            .when(is_icon_only, |this| this.w(height))
+            .items_center()
+            .justify_center()
+            .when(self.full_width, |this| this.w_full())
+            .refine_style(&self.style)
+            .child(base)
     }
 }
 
