@@ -25,7 +25,7 @@ pub use checkbox::HeroCheckbox;
 pub use chip::{HeroChip, HeroChipColor, HeroChipVariant};
 pub use kbd::HeroKbd;
 pub use list_box::{HeroListBox, HeroListBoxItem, HeroListBoxSection};
-pub use select::HeroSelect;
+pub use select::{HeroSelect, HeroSelectEvent, HeroSelectState};
 pub use slider::HeroSlider;
 pub use switch::HeroSwitch;
 pub use tabs::{HeroTabItem, HeroTabs};

@@ -17,11 +17,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use gpui_kit::component::{
-    ActiveTheme as _, IndexPath, Theme, ThemeMode, TitleBar, WindowExt as _,
+    ActiveTheme as _, Theme, ThemeMode, TitleBar, WindowExt as _,
     notification::Notification,
-    select::{SelectEvent, SelectState},
     slider::{SliderEvent, SliderState},
 };
+use heroui::{HeroSelectEvent, HeroSelectState};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Image,
     ImageFormat, IntoElement, KeyBinding, Render, RenderImage, SharedString, Subscription, Task,
@@ -236,7 +236,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) language_pref: i18n::LanguagePreference,
     pub(crate) language: i18n::Language,
     pub(crate) rtl_layout: bool,
-    pub(crate) language_select: Entity<SelectState<Vec<String>>>,
+    pub(crate) language_select: Entity<HeroSelectState>,
     pub(crate) theme_pref: registry::ThemePreference,
     pub(crate) adapt_accent: bool,
     pub(crate) window_opacity: u8,
@@ -453,17 +453,13 @@ impl LynxMenuApp {
             .iter()
             .position(|&p| p == language_pref)
             .unwrap_or(0);
-        let language_select = cx.new(|cx| {
-            SelectState::new(lang_items, Some(IndexPath::new(lang_index)), window, cx)
-        });
+        let language_select = cx.new(|cx| HeroSelectState::new(lang_items, Some(lang_index), cx));
         let language_sub = cx.subscribe_in(
             &language_select,
             window,
-            |this, state, event: &SelectEvent<Vec<String>>, window, cx| {
-                if let SelectEvent::Confirm(_) = event
-                    && let Some(ix) = state.read(cx).selected_index(cx)
-                    && let Some(&pref) = i18n::LanguagePreference::ALL.get(ix.row)
-                {
+            |this, _, event: &HeroSelectEvent, window, cx| {
+                let HeroSelectEvent::Confirm(ix) = *event;
+                if let Some(&pref) = i18n::LanguagePreference::ALL.get(ix) {
                     this.set_language_preference(pref, window, cx);
                 }
             },
@@ -988,7 +984,7 @@ impl LynxMenuApp {
     pub(crate) fn set_language_preference(
         &mut self,
         pref: i18n::LanguagePreference,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.language_pref = pref;
@@ -1009,8 +1005,8 @@ impl LynxMenuApp {
             .position(|&p| p == pref)
             .unwrap_or(0);
         self.language_select.update(cx, |select, cx| {
-            select.set_items(items, window, cx);
-            select.set_selected_index(Some(IndexPath::new(lang_index)), window, cx);
+            select.set_items(items, cx);
+            select.set_selected_index(Some(lang_index), cx);
         });
         cx.notify();
     }
@@ -1062,8 +1058,8 @@ impl LynxMenuApp {
         i18n::set_active_language(self.language);
         let lang_items = language_select_items(self.language);
         self.language_select.update(cx, |select, cx| {
-            select.set_items(lang_items, window, cx);
-            select.set_selected_index(Some(IndexPath::new(0)), window, cx);
+            select.set_items(lang_items, cx);
+            select.set_selected_index(Some(0), cx);
         });
         self.theme_pref = self.config.theme;
         apply_theme_preference(self.theme_pref, Some(window), cx);

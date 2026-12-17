@@ -428,6 +428,29 @@ impl HeroTokens {
         self.surface_shadow()
     }
 
+    /// `--overlay-shadow` translated to GPUI box shadows for floating popovers and menus.
+    pub fn overlay_shadow(&self) -> Vec<BoxShadow> {
+        if self.is_dark {
+            vec![
+                BoxShadow::new(px(0.), px(0.), hsla(0., 0., 1., 0.14))
+                    .blur_radius(px(0.))
+                    .spread_radius(px(1.)),
+                BoxShadow::new(px(0.), px(8.), hsla(0., 0., 0., 0.45))
+                    .blur_radius(px(12.))
+                    .spread_radius(px(0.)),
+            ]
+        } else {
+            vec![
+                BoxShadow::new(px(0.), px(0.), hsla(0., 0., 0., 0.06))
+                    .blur_radius(px(0.))
+                    .spread_radius(px(1.)),
+                BoxShadow::new(px(0.), px(8.), hsla(0., 0., 0., 0.08))
+                    .blur_radius(px(12.))
+                    .spread_radius(px(0.)),
+            ]
+        }
+    }
+
     /// Checked switch thumb shadow from `switch.css`.
     pub fn switch_checked_thumb_shadow() -> Vec<BoxShadow> {
         vec![

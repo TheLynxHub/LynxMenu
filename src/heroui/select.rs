@@ -1,77 +1,541 @@
+use std::time::Duration;
+
+use gpui_kit::base::{
+    Align, DeferredPopover, ElementExt as _, GlobalState, LogicalStyledExt as _, POPUP_PRIORITY,
+    Placement, Positioner, Select as BaseSelect,
+    actions::{SelectDown, SelectUp},
+    motion::transition,
+};
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _,
-    select::{Select, SelectDelegate, SelectItem, SelectState},
+    ActiveTheme as _, Icon, IconName, Sizable as _, Size, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    App, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    StyleRefinement, Styled, Window, div, px,
+    Animation, AnimationExt as _, App, Bounds, Context, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Window, deferred, div, prelude::FluentBuilder as _, px, radians,
 };
 
-use super::tokens::HeroTokens;
+use super::tokens::{HeroMotion, HeroTokens};
 
-/// Reusable HeroUI v3 `Select` wrapper around `gpui_kit::component::select::SelectState`.
-/// Applies HeroUI's `--field-background`, `--field-radius` (`12px`), `--field-shadow`,
-/// and hover tint to the trigger while retaining `SelectState`'s keyboard/popover/search engine.
-#[derive(IntoElement)]
-pub struct HeroSelect<D: SelectDelegate + 'static>
-where
-    <D::Item as SelectItem>::Value: PartialEq + Clone,
-{
-    id: ElementId,
-    state: Entity<SelectState<D>>,
-    style: StyleRefinement,
+/// Events emitted by [`HeroSelectState`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeroSelectEvent {
+    /// Emitted when the user confirms a selection by clicking an item or pressing Enter/Space.
+    Confirm(usize),
 }
 
-impl<D> HeroSelect<D>
-where
-    D: SelectDelegate + 'static,
-    <D::Item as SelectItem>::Value: PartialEq + Clone,
-{
-    pub fn new(state: &Entity<SelectState<D>>) -> Self {
+/// Retained state for [`HeroSelect`].
+///
+/// Owns the option list, selected index, open/closed popover state, keyboard highlight,
+/// trigger bounds measurement, and focus handles.
+pub struct HeroSelectState {
+    items: Vec<SharedString>,
+    selected_index: Option<usize>,
+    highlighted_index: Option<usize>,
+    open: bool,
+    trigger_bounds: Bounds<Pixels>,
+    focus_handle: FocusHandle,
+    content_focus_handle: FocusHandle,
+    scroll_handle: ScrollHandle,
+    _deferred_context: Option<DeferredPopover>,
+}
+
+#[allow(dead_code)]
+impl HeroSelectState {
+    pub fn new(
+        items: impl IntoIterator<Item = impl Into<SharedString>>,
+        selected_index: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let items: Vec<SharedString> = items.into_iter().map(Into::into).collect();
+        let selected_index = selected_index.filter(|&ix| ix < items.len());
         Self {
-            id: ("hero-select", state.entity_id()).into(),
-            state: state.clone(),
-            style: StyleRefinement::default(),
+            items,
+            selected_index,
+            highlighted_index: None,
+            open: false,
+            trigger_bounds: Bounds::default(),
+            focus_handle: cx.focus_handle(),
+            content_focus_handle: cx.focus_handle(),
+            scroll_handle: ScrollHandle::new(),
+            _deferred_context: None,
+        }
+    }
+
+    pub fn set_items(
+        &mut self,
+        items: impl IntoIterator<Item = impl Into<SharedString>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.items = items.into_iter().map(Into::into).collect();
+        if self.selected_index.is_some_and(|ix| ix >= self.items.len()) {
+            self.selected_index = None;
+        }
+        if self
+            .highlighted_index
+            .is_some_and(|ix| ix >= self.items.len())
+        {
+            self.highlighted_index = None;
+        }
+        cx.notify();
+    }
+
+    pub fn set_selected_index(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        self.selected_index = index.filter(|&ix| ix < self.items.len());
+        cx.notify();
+    }
+
+    pub fn selected_index(&self) -> Option<usize> {
+        self.selected_index
+    }
+
+    pub fn selected_label(&self) -> Option<&SharedString> {
+        self.selected_index.and_then(|ix| self.items.get(ix))
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open == open {
+            return;
+        }
+        self.open = open;
+        self._deferred_context = open.then(|| GlobalState::register_deferred_popover(cx));
+        if open {
+            self.highlighted_index = None;
+            if let Some(ix) = self.selected_index {
+                self.scroll_handle.scroll_to_item(ix);
+            }
+            self.content_focus_handle.focus(window, cx);
+        } else {
+            self.highlighted_index = None;
+        }
+        cx.notify();
+    }
+
+    pub fn select_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.items.len() {
+            return;
+        }
+        self.selected_index = Some(index);
+        self.set_open(false, window, cx);
+        self.focus_handle.focus(window, cx);
+        cx.emit(HeroSelectEvent::Confirm(index));
+        cx.notify();
+    }
+
+    fn move_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = self.items.len();
+        if len == 0 {
+            return;
+        }
+        let next = next_highlighted_index(self.highlighted_index, self.selected_index, len, delta);
+        self.highlighted_index = Some(next);
+        self.scroll_handle.scroll_to_item(next);
+        cx.notify();
+    }
+
+    fn set_highlighted(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        let clamped = index.filter(|&ix| ix < self.items.len());
+        if self.highlighted_index != clamped {
+            self.highlighted_index = clamped;
+            cx.notify();
+        }
+    }
+
+    fn confirm_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.highlighted_index.or(self.selected_index) {
+            self.select_index(ix, window, cx);
+        } else {
+            self.set_open(false, window, cx);
+            self.focus_handle.focus(window, cx);
         }
     }
 }
 
-impl<D> Styled for HeroSelect<D>
-where
-    D: SelectDelegate + 'static,
-    <D::Item as SelectItem>::Value: PartialEq + Clone,
-{
+impl Focusable for HeroSelectState {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl EventEmitter<HeroSelectEvent> for HeroSelectState {}
+
+fn next_highlighted_index(
+    highlighted: Option<usize>,
+    selected: Option<usize>,
+    len: usize,
+    delta: isize,
+) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    match highlighted.or(selected) {
+        Some(cur) => ((cur as isize + delta).rem_euclid(len as isize)) as usize,
+        None => {
+            if delta >= 0 {
+                0
+            } else {
+                len - 1
+            }
+        }
+    }
+}
+
+/// Reusable HeroUI v3 `Select` built on `gpui_kit::base::Select` and `Positioner`.
+///
+/// Matches `@heroui/styles` `select.css`, `list-box.css`, and `popover.css`:
+/// - Trigger: `min-h-9` (`36px`), `rounded-field` (`12px`), `--field-background`,
+///   `--field-shadow`, smooth hover transition, and 180° rotating chevron indicator.
+/// - Popover: `8px` offset, `22px` outer radius (`calc(--radius-2xl + 6px)`),
+///   `--overlay` background, `--overlay-shadow`, `6px` (`p-1.5`) padding, and `4px` item gap.
+/// - Items: concentric `rounded-2xl` (`16px`) pill highlight on hover/keyboard focus only,
+///   transparent when idle (including selected), with trailing checkmark on the selected item.
+#[derive(IntoElement)]
+pub struct HeroSelect {
+    id: ElementId,
+    state: Entity<HeroSelectState>,
+    placeholder: Option<SharedString>,
+    disabled: bool,
+    menu_max_h: Pixels,
+    style: StyleRefinement,
+}
+
+#[allow(dead_code)]
+impl HeroSelect {
+    pub fn new(state: &Entity<HeroSelectState>) -> Self {
+        Self {
+            id: ("hero-select", state.entity_id()).into(),
+            state: state.clone(),
+            placeholder: None,
+            disabled: false,
+            menu_max_h: px(300.),
+            style: StyleRefinement::default(),
+        }
+    }
+
+    pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
+        self.placeholder = Some(placeholder.into());
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn menu_max_h(mut self, max_h: Pixels) -> Self {
+        self.menu_max_h = max_h;
+        self
+    }
+}
+
+impl Styled for HeroSelect {
     fn style(&mut self) -> &mut StyleRefinement {
         &mut self.style
     }
 }
 
-impl<D> gpui_kit::RenderOnce for HeroSelect<D>
-where
-    D: SelectDelegate + 'static,
-    <D::Item as SelectItem>::Value: PartialEq + Clone,
-{
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let tokens = HeroTokens::for_theme(cx.theme());
+impl RenderOnce for HeroSelect {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (tokens, focus_ring_enabled) = {
+            let theme = cx.theme();
+            (HeroTokens::for_theme(theme), theme.focus_ring)
+        };
 
-        div()
-            .id(self.id)
+        let (
+            open,
+            items,
+            selected_index,
+            highlighted_index,
+            trigger_bounds,
+            focus_handle,
+            content_focus_handle,
+            scroll_handle,
+        ) = {
+            let s = self.state.read(cx);
+            (
+                s.open,
+                s.items.clone(),
+                s.selected_index,
+                s.highlighted_index,
+                s.trigger_bounds,
+                s.focus_handle.clone(),
+                s.content_focus_handle.clone(),
+                s.scroll_handle.clone(),
+            )
+        };
+
+        let disabled = self.disabled;
+        let selected_label = selected_index.and_then(|ix| items.get(ix).cloned());
+        let is_placeholder = selected_label.is_none();
+        let display_label = selected_label
+            .clone()
+            .or(self.placeholder)
+            .unwrap_or_default();
+
+        let focus_visible = focus_handle.is_focused(window)
+            && window.last_input_was_keyboard()
+            && focus_ring_enabled
+            && !disabled;
+
+        let hovered_state =
+            window.use_keyed_state((self.id.clone(), "hero-select-hover"), cx, |_, _| false);
+        let is_hovered = !disabled && *hovered_state.read(cx);
+
+        let target_bg = if is_hovered {
+            tokens.field_hover
+        } else {
+            tokens.field_background
+        };
+        let animated_bg = transition(
+            (self.id.clone(), "hero-select-bg"),
+            target_bg,
+            HeroMotion::color_smooth(150),
+            window,
+            cx,
+        );
+
+        let chevron_t = transition(
+            (self.id.clone(), "hero-select-chevron"),
+            if open { 1.0_f32 } else { 0.0_f32 },
+            HeroMotion::color_smooth(150),
+            window,
+            cx,
+        );
+
+        let state_for_bounds = self.state.clone();
+        let state_for_open = self.state.clone();
+        let state_for_confirm = self.state.clone();
+        let state_for_dismiss = self.state.clone();
+        let state_for_up = self.state.clone();
+        let state_for_down = self.state.clone();
+        let state_for_click = self.state.clone();
+
+        let allow_trigger_open = !(open || disabled);
+
+        let trigger = h_flex()
+            .id((self.id.clone(), "trigger"))
+            .flex_row_dir(cx)
+            .w_full()
             .min_h(px(36.))
             .rounded(tokens.radius.field) // rounded-field (12px)
-            .bg(tokens.field_background)
-            .text_color(tokens.field_foreground)
-            .shadow(tokens.field_shadow())
-            .px_1()
-            .flex()
+            .bg(animated_bg)
+            .text_color(if is_placeholder {
+                tokens.field_placeholder
+            } else {
+                tokens.field_foreground
+            })
+            .shadow(if focus_visible {
+                tokens.focus_ring_shadows()
+            } else {
+                tokens.field_shadow()
+            })
+            .px(px(12.))
+            .py(px(8.))
+            .gap_2()
             .items_center()
-            .cursor_pointer()
-            .hover(move |style| style.bg(tokens.field_hover))
-            .refine_style(&self.style)
+            .justify_between()
+            .when(!disabled, |this| {
+                let hs = hovered_state.clone();
+                this.cursor_pointer().on_hover(move |hovered, _, cx| {
+                    hs.update(cx, |h, cx| {
+                        if *h != *hovered {
+                            *h = *hovered;
+                            cx.notify();
+                        }
+                    });
+                })
+            })
+            .when(disabled, |this| {
+                this.cursor_not_allowed().opacity(tokens.disabled_opacity)
+            })
+            .when(allow_trigger_open, |this| {
+                this.on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    state_for_click.update(cx, |s, cx| s.set_open(true, window, cx));
+                })
+            })
+            .on_prepaint(move |bounds, _, cx| {
+                state_for_bounds.update(cx, |s, _| {
+                    s.trigger_bounds = bounds;
+                });
+            })
             .child(
-                Select::new(&self.state)
-                    .small()
-                    .appearance(false)
-                    .w_full(),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .text_start(cx)
+                    .child(display_label.clone()),
             )
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .with_size(Size::Medium)
+                    .text_color(tokens.field_placeholder)
+                    .rotate(radians(std::f32::consts::PI * chevron_t))
+                    .flex_shrink_0(),
+            );
+
+        // Popover outer radius = calc(--radius-2xl + --spacing * 1.5) = 16px + 6px = 22px
+        let popover_radius = px(22.);
+        let popover_width = trigger_bounds.size.width.max(px(160.));
+        let popover_id = (self.id.clone(), "popover");
+        let list_id = (self.id.clone(), "list-box");
+        let state_for_out = self.state.clone();
+
+        let popover = open.then(|| {
+            let mut list = v_flex()
+                .id(list_id)
+                .w_full()
+                .max_h(self.menu_max_h)
+                .overflow_y_scroll()
+                .track_scroll(&scroll_handle)
+                .p(px(6.)) // p-1.5
+                .gap_1();
+
+            for (ix, label) in items.into_iter().enumerate() {
+                let is_selected = selected_index == Some(ix);
+                let is_highlighted = highlighted_index == Some(ix);
+                let state_for_hover = self.state.clone();
+                let state_for_item = self.state.clone();
+
+                let item_bg = if is_highlighted {
+                    tokens.default
+                } else {
+                    gpui_kit::transparent_black()
+                };
+
+                list = list.child(
+                    h_flex()
+                        .id(ElementId::Name(format!("{}-item-{ix}", self.id).into()))
+                        .flex_row_dir(cx)
+                        .w_full()
+                        .min_h(px(36.))
+                        .rounded(tokens.radius.xxl) // rounded-2xl (16px), concentric with 22px - 6px
+                        .px(px(10.)) // px-2.5
+                        .py(px(6.))
+                        .gap_2()
+                        .items_center()
+                        .justify_between()
+                        .cursor_pointer()
+                        .bg(item_bg)
+                        .on_hover(move |hovered, _, cx| {
+                            state_for_hover.update(cx, |s, cx| {
+                                if *hovered {
+                                    s.set_highlighted(Some(ix), cx);
+                                } else if s.highlighted_index == Some(ix) {
+                                    s.set_highlighted(None, cx);
+                                }
+                            });
+                        })
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            state_for_item.update(cx, |s, cx| s.select_index(ix, window, cx));
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .text_color(tokens.overlay_foreground)
+                                .text_start(cx)
+                                .child(label),
+                        )
+                        .when(is_selected, |this| {
+                            this.child(
+                                Icon::new(IconName::Check)
+                                    .with_size(Size::Small)
+                                    .text_color(tokens.overlay_foreground)
+                                    .flex_shrink_0(),
+                            )
+                        }),
+                );
+            }
+
+            let surface = div()
+                .id(popover_id.clone())
+                .track_focus(&content_focus_handle)
+                .on_action(move |_: &SelectUp, _, cx| {
+                    state_for_up.update(cx, |s, cx| s.move_highlight(-1, cx));
+                })
+                .on_action(move |_: &SelectDown, _, cx| {
+                    state_for_down.update(cx, |s, cx| s.move_highlight(1, cx));
+                })
+                .w(popover_width)
+                .rounded(popover_radius)
+                .bg(tokens.overlay)
+                .text_color(tokens.overlay_foreground)
+                .shadow(tokens.overlay_shadow())
+                .overflow_hidden()
+                .on_mouse_down_out(move |_, window, cx| {
+                    state_for_out.update(cx, |s, cx| s.set_open(false, window, cx));
+                })
+                .child(list);
+
+            let animated_surface = if !cx.reduce_motion() {
+                surface
+                    .with_animation(
+                        (self.id.clone(), "hero-select-enter"),
+                        Animation::new(Duration::from_millis(150))
+                            .with_easing(HeroMotion::ease_out_fluid_fn()),
+                        |el, delta| el.opacity(delta),
+                    )
+                    .into_any_element()
+            } else {
+                surface.into_any_element()
+            };
+
+            deferred(
+                Positioner::side(trigger_bounds)
+                    .placement(Placement::Bottom)
+                    .align(Align::Start)
+                    .offset(px(8.))
+                    .margin(px(8.))
+                    .occlude()
+                    .child(animated_surface),
+            )
+            .with_priority(POPUP_PRIORITY)
+        });
+
+        BaseSelect::new(self.id)
+            .open(open)
+            .disabled(disabled)
+            .focus_handle(&focus_handle)
+            .content_focus_handle(&content_focus_handle)
+            .when(!is_placeholder, |this| {
+                this.accessibility_value(display_label)
+            })
+            .on_open_change(move |next_open, window, cx| {
+                state_for_open.update(cx, |s, cx| s.set_open(next_open, window, cx));
+            })
+            .on_confirm(move |window, cx| {
+                state_for_confirm.update(cx, |s, cx| s.confirm_highlighted(window, cx));
+            })
+            .on_dismiss(move |window, cx| {
+                state_for_dismiss.update(cx, |s, cx| s.set_open(false, window, cx));
+            })
+            .refine_style(&self.style)
+            .child(trigger)
+            .when_some(popover, |this, popup| this.child(popup))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_highlighted_index;
+
+    #[test]
+    fn keyboard_highlight_wraps_across_items() {
+        assert_eq!(next_highlighted_index(None, None, 5, 1), 0);
+        assert_eq!(next_highlighted_index(None, None, 5, -1), 4);
+        assert_eq!(next_highlighted_index(None, Some(2), 5, 1), 3);
+        assert_eq!(next_highlighted_index(Some(4), Some(2), 5, 1), 0);
+        assert_eq!(next_highlighted_index(Some(0), Some(2), 5, -1), 4);
     }
 }
