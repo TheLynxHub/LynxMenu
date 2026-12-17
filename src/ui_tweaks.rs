@@ -137,24 +137,43 @@ fn spring_for_ms(ms: u64) -> SpringConfig {
     SpringConfig::new(omega * omega, 2.0 * omega, 1.0)
 }
 
-/// Animates `hover_bg` in over `HOVER_IN_MS` and out over `HOVER_OUT_MS` on hover or `force_active`.
-pub fn animated_hover_bg(
+/// Animates both `hover_bg` and an optional specular 1px `hover_rim` border color cleanly on hover.
+pub fn animated_hover_surface(
     el: Stateful<Div>,
     id: impl Into<ElementId>,
     hover_bg: Hsla,
+    hover_rim: Option<Hsla>,
     force_active: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let el = if hover_rim.is_some() {
+        el.border_1().border_color(transparent_black())
+    } else {
+        el
+    };
     if HOVER_IN_MS == 0 && HOVER_OUT_MS == 0 {
-        return el
+        let el = el
             .bg(if force_active {
                 hover_bg
             } else {
                 transparent_black()
             })
-            .hover(move |s| s.bg(hover_bg))
-            .into_any_element();
+            .hover(move |s| {
+                let s = s.bg(hover_bg);
+                if let Some(rim) = hover_rim {
+                    s.border_color(rim)
+                } else {
+                    s
+                }
+            });
+        return if let Some(rim) = hover_rim
+            && force_active
+        {
+            el.border_color(rim).into_any_element()
+        } else {
+            el.into_any_element()
+        };
     }
 
     let id = id.into();
@@ -177,7 +196,13 @@ pub fn animated_hover_bg(
         });
     })
     .with_spring(id, spring, move |this, t| {
-        this.bg(hover_bg.opacity(t.clamp(0.0, 1.0)))
+        let t = t.clamp(0.0, 1.0);
+        let this = this.bg(hover_bg.opacity(t));
+        if let Some(rim) = hover_rim {
+            this.border_color(rim.opacity(t))
+        } else {
+            this
+        }
     })
     .into_any_element()
 }

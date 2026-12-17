@@ -9,13 +9,14 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Bounds, Context, Entity,
-    FocusHandle, FontWeight, HighlightStyle, Hsla, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, KeyDownEvent, Keystroke, ObjectFit, ParentElement as _, Render, RenderImage,
-    Rgba, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, StyledText, Subscription, Task, UnderlineStyle, WeakEntity, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div,
-    ease_out_quint, img, point, prelude::FluentBuilder as _, px, size, transparent_black,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Background, Bounds, Context,
+    Entity, FocusHandle, FontWeight, HighlightStyle, Hsla, Image, ImageFormat,
+    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, MouseButton, ObjectFit,
+    ParentElement as _, Render, RenderImage, Rgba, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, Subscription, Task,
+    UnderlineStyle, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
+    WindowKind, WindowOptions, div, ease_out_quint, hsla, img, point,
+    prelude::FluentBuilder as _, px, size, transparent_black,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use lynxmenu_protocol::{
@@ -24,10 +25,11 @@ use lynxmenu_protocol::{
 };
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
-    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_TRANSIENTWINDOW,
-    DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_COLOR_DEFAULT, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMNCRP_DISABLED,
+    DWMNCRP_USEWINDOWSTYLE, DWMSBT_AUTO, DWMSBT_TRANSIENTWINDOW, DWMWA_BORDER_COLOR, DWMWA_CLOAK,
+    DWMWA_COLOR_DEFAULT, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DwmSetWindowAttribute,
+    DWMWCP_DONOTROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, RDW_INVALIDATE,
@@ -68,6 +70,7 @@ struct MenuMetrics {
     row_margin_x: f32,
     font_size: f32,
     item_radius: f32,
+    tile_radius: f32,
     submenu_overlap: f32,
 }
 
@@ -81,6 +84,7 @@ impl MenuMetrics {
         row_margin_x: ROW_MARGIN_X,
         font_size: 14.0,
         item_radius: crate::ui_tweaks::POPUP_ITEM_RADIUS_PX,
+        tile_radius: crate::ui_tweaks::POPUP_ITEM_RADIUS_PX,
         submenu_overlap: SUBMENU_OVERLAP,
     };
 
@@ -93,6 +97,7 @@ impl MenuMetrics {
         row_margin_x: ROW_MARGIN_X,
         font_size: 13.0,
         item_radius: crate::ui_tweaks::POPUP_ITEM_RADIUS_PX,
+        tile_radius: crate::ui_tweaks::POPUP_ITEM_RADIUS_PX,
         submenu_overlap: SUBMENU_OVERLAP,
     };
 
@@ -105,6 +110,7 @@ impl MenuMetrics {
         row_margin_x: 6.0,
         font_size: 13.5,
         item_radius: crate::ui_tweaks::LYNX_POPUP_ITEM_RADIUS_PX,
+        tile_radius: crate::ui_tweaks::LYNX_POPUP_ITEM_RADIUS_PX,
         submenu_overlap: -4.0,
     };
 
@@ -117,7 +123,34 @@ impl MenuMetrics {
         row_margin_x: 4.0,
         font_size: 12.5,
         item_radius: crate::ui_tweaks::LYNX_POPUP_ITEM_RADIUS_COMPACT_PX,
+        tile_radius: crate::ui_tweaks::LYNX_POPUP_ITEM_RADIUS_COMPACT_PX,
         submenu_overlap: -4.0,
+    };
+
+    const LIQUID_GLASS_STANDARD: Self = Self {
+        top_bar_height: 56.0,
+        row_height: 34.0,
+        sep_height: 9.0,
+        row_gap: 2.0,
+        menu_pad_y: 8.0,
+        row_margin_x: 8.0,
+        font_size: 13.5,
+        item_radius: 9999.0,
+        tile_radius: 14.0,
+        submenu_overlap: -6.0,
+    };
+
+    const LIQUID_GLASS_COMPACT: Self = Self {
+        top_bar_height: 48.0,
+        row_height: 28.0,
+        sep_height: 7.0,
+        row_gap: 1.0,
+        menu_pad_y: 6.0,
+        row_margin_x: 6.0,
+        font_size: 12.5,
+        item_radius: 9999.0,
+        tile_radius: 11.0,
+        submenu_overlap: -6.0,
     };
 
     const fn for_style(compact: bool, menu_theme: crate::config::MenuTheme) -> Self {
@@ -126,6 +159,8 @@ impl MenuMetrics {
             (crate::config::MenuTheme::Windows11, true) => Self::COMPACT,
             (crate::config::MenuTheme::Lynx, false) => Self::LYNX_STANDARD,
             (crate::config::MenuTheme::Lynx, true) => Self::LYNX_COMPACT,
+            (crate::config::MenuTheme::LiquidGlass, false) => Self::LIQUID_GLASS_STANDARD,
+            (crate::config::MenuTheme::LiquidGlass, true) => Self::LIQUID_GLASS_COMPACT,
         }
     }
 }
@@ -433,9 +468,11 @@ fn configure_persistent_dwm(hwnd: HWND) {
     }
 }
 
-/// Clears the `ACCENT_ENABLE_ACRYLICBLURBEHIND` policy GPUI's `Blurred` set, so only the system
-/// backdrop draws (same as gpui-fast's `backdrop::blur`). We keep `Blurred` for its transparent clear.
-fn disable_accent_blur(hwnd: HWND) {
+/// Sets the `SetWindowCompositionAttribute` accent policy:
+/// - `state = 0` (`ACCENT_DISABLED`) lets DWM system backdrops (`DWMSBT_TRANSIENTWINDOW`) draw.
+/// - `state = 2` (`ACCENT_ENABLE_TRANSPARENTGRADIENT`) with transparent gradient gives pure
+///   per-pixel alpha DirectComposition (used by optical Liquid Glass).
+fn set_accent_policy(hwnd: HWND, state: u32, flags: u32) {
     #[repr(C)]
     struct AccentPolicy {
         state: u32,
@@ -459,7 +496,12 @@ fn disable_accent_blur(hwnd: HWND) {
             return;
         };
         let swca: Swca = std::mem::transmute(proc);
-        let mut accent = AccentPolicy { state: 0, flags: 0, gradient: 0, animation: 0 };
+        let mut accent = AccentPolicy {
+            state,
+            flags,
+            gradient: 0,
+            animation: 0,
+        };
         let mut data = CompositionData {
             attrib: 0x13, // WCA_ACCENT_POLICY
             data: (&raw mut accent).cast(),
@@ -467,6 +509,10 @@ fn disable_accent_blur(hwnd: HWND) {
         };
         let _ = swca(hwnd, &raw mut data);
     }
+}
+
+fn disable_accent_blur(hwnd: HWND) {
+    set_accent_policy(hwnd, 0, 0);
 }
 
 /// DWM renders system backdrops flat grey on inactive windows; `SWP_NOACTIVATE` popups are never
@@ -511,9 +557,25 @@ fn hsla_to_colorref(color: Hsla) -> u32 {
     r | (g << 8) | (b << 16)
 }
 
-/// Applies DWM dark/light mode to Acrylic and sets the popup's 1px DWM border color.
+/// Applies DWM dark/light mode, backdrop material, corner rounding, and border color for the active theme.
 fn apply_dwm_theme(hwnd: HWND, is_dark: bool, menu_theme: crate::config::MenuTheme) {
     let use_dark = BOOL::from(is_dark);
+    let is_liquid_glass = menu_theme == crate::config::MenuTheme::LiquidGlass;
+    let backdrop: DWM_SYSTEMBACKDROP_TYPE = if is_liquid_glass {
+        DWMSBT_AUTO
+    } else {
+        DWMSBT_TRANSIENTWINDOW
+    };
+    let corner: DWM_WINDOW_CORNER_PREFERENCE = if is_liquid_glass {
+        DWM_WINDOW_CORNER_PREFERENCE(DWMWCP_DONOTROUND.0)
+    } else {
+        crate::ui_tweaks::POPUP_WINDOW_ROUNDING.dwm_preference()
+    };
+    let nc_policy: u32 = if is_liquid_glass {
+        DWMNCRP_DISABLED.0 as u32
+    } else {
+        DWMNCRP_USEWINDOWSTYLE.0 as u32
+    };
     let border_color: u32 = match menu_theme {
         crate::config::MenuTheme::Windows11 => DWMWA_COLOR_DEFAULT,
         crate::config::MenuTheme::Lynx => {
@@ -524,8 +586,34 @@ fn apply_dwm_theme(hwnd: HWND, is_dark: bool, menu_theme: crate::config::MenuThe
             };
             hsla_to_colorref(hero.border)
         }
+        crate::config::MenuTheme::LiquidGlass => DWMWA_COLOR_NONE,
     };
+
+    if is_liquid_glass {
+        set_accent_policy(hwnd, 2, 2);
+    } else {
+        set_accent_policy(hwnd, 0, 0);
+    }
+
     unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY,
+            (&raw const nc_policy).cast(),
+            size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&raw const backdrop).cast(),
+            size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const corner).cast(),
+            size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        );
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -538,6 +626,9 @@ fn apply_dwm_theme(hwnd: HWND, is_dark: bool, menu_theme: crate::config::MenuThe
             (&raw const border_color).cast(),
             size_of::<u32>() as u32,
         );
+    }
+    if !is_liquid_glass {
+        keep_backdrop_active(hwnd);
     }
 }
 
@@ -591,53 +682,59 @@ fn panel_leading_layout(entries: &[MenuEntry]) -> LeadingLayout {
     }
 }
 
-fn compute_surface_tint(
+fn compute_surface_bg(
     is_dark: bool,
     menu_theme: crate::config::MenuTheme,
     adapt_accent: bool,
     accent_palette: Option<crate::registry::WindowsAccentPalette>,
     menu_opacity: u8,
     theme: &gpui_kit::component::Theme,
-) -> Hsla {
+) -> Background {
+    if menu_theme == crate::config::MenuTheme::LiquidGlass {
+        // Real optical Liquid Glass renders via a GPU `RenderImage` on a transparent canvas.
+        return transparent_black().into();
+    }
+
     let alpha = f32::from(menu_opacity.min(100)) / 100.0;
     if adapt_accent && let Some(palette) = accent_palette {
         if is_dark {
             // Deep Dark2 stop (~42% brightness) keeps Win11's rich accent hue while letting the
             // blurred wallpaper shine through according to `menu_opacity`.
             let (r, g, b) = palette.dark;
-            return Rgba {
+            return Hsla::from(Rgba {
                 r: f32::from(r) * 0.42 / 255.0,
                 g: f32::from(g) * 0.42 / 255.0,
                 b: f32::from(b) * 0.42 / 255.0,
                 a: alpha,
-            }
+            })
             .into();
         }
         let (r, g, b) = palette.light;
-        return Rgba {
+        return Hsla::from(Rgba {
             r: f32::from(r) / 255.0,
             g: f32::from(g) / 255.0,
             b: f32::from(b) / 255.0,
             a: alpha,
-        }
+        })
         .into();
     }
 
     if menu_opacity == 0 {
         // Pure system Acrylic backdrop with no extra surface wash.
-        return transparent_black();
+        return transparent_black().into();
     }
 
     if menu_theme == crate::config::MenuTheme::Lynx {
         return crate::heroui::HeroTokens::for_theme(theme)
             .overlay
-            .opacity(alpha);
+            .opacity(alpha)
+            .into();
     }
 
     if is_dark {
-        theme.group_box.opacity(alpha)
+        theme.group_box.opacity(alpha).into()
     } else {
-        theme.popover.opacity(alpha)
+        theme.popover.opacity(alpha).into()
     }
 }
 
@@ -661,6 +758,7 @@ fn estimate_width(
     let theme_extra_x = match menu_theme {
         crate::config::MenuTheme::Windows11 => 0.0,
         crate::config::MenuTheme::Lynx => 8.0,
+        crate::config::MenuTheme::LiquidGlass => 20.0,
     };
     let leading_chrome = theme_extra_x
         + match panel_leading_layout(entries) {
@@ -705,7 +803,11 @@ fn estimate_width(
         }
     }
 
-    w.clamp(MIN_SUBMENU_WIDTH, MAX_MENU_WIDTH).ceil()
+    let max_w = match menu_theme {
+        crate::config::MenuTheme::LiquidGlass => MAX_MENU_WIDTH + 16.0,
+        _ => MAX_MENU_WIDTH,
+    };
+    w.clamp(MIN_SUBMENU_WIDTH, max_w).ceil()
 }
 
 fn top_bar_total_height(top_actions: &[TopAction], metrics: MenuMetrics) -> f32 {
@@ -808,11 +910,6 @@ fn monitor_bounds_and_scale(anchor_x: i32, anchor_y: i32) -> (RECT, RECT, f32) {
         1.0
     };
     (work, full, scale)
-}
-
-fn monitor_work_and_scale(anchor_x: i32, anchor_y: i32) -> (RECT, f32) {
-    let (work, _, scale) = monitor_bounds_and_scale(anchor_x, anchor_y);
-    (work, scale)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -960,6 +1057,7 @@ struct OpenLevel {
     top_images: Vec<Option<Arc<RenderImage>>>,
     items: Vec<MenuEntry>,
     images: Vec<Option<Arc<RenderImage>>>,
+    glass_image: Option<Arc<RenderImage>>,
     highlighted: Option<usize>,
     rect: (i32, i32, i32, i32),
     scale: f32,
@@ -1002,6 +1100,46 @@ fn build_top_images(
             _ => None,
         })
         .collect()
+}
+
+fn render_panel_glass(
+    backdrop: Option<&crate::liquid_glass::ScreenBackdrop>,
+    menu_theme: crate::config::MenuTheme,
+    adapt_accent: bool,
+    accent_palette: Option<crate::registry::WindowsAccentPalette>,
+    menu_opacity: u8,
+    rect: (i32, i32, i32, i32),
+    scale: f32,
+    cx: &App,
+) -> Option<Arc<RenderImage>> {
+    if menu_theme != crate::config::MenuTheme::LiquidGlass {
+        return None;
+    }
+    let backdrop = backdrop?;
+    let is_dark = cx.theme().is_dark();
+    let tint_rgb = if adapt_accent
+        && let Some(palette) = accent_palette
+    {
+        let (r, g, b) = if is_dark { palette.dark } else { palette.light };
+        Some([
+            f32::from(r) / 255.0,
+            f32::from(g) / 255.0,
+            f32::from(b) / 255.0,
+        ])
+    } else {
+        None
+    };
+    crate::liquid_glass::render_glass_image(
+        backdrop,
+        rect,
+        scale,
+        crate::liquid_glass::GlassParams {
+            is_dark,
+            menu_opacity,
+            tint_rgb,
+        },
+        cx,
+    )
 }
 
 fn build_level_images(
@@ -1232,6 +1370,8 @@ pub struct PopupCoordinator {
     last_logical_height: f32,
     next_version: u64,
     icon_cache: HashMap<u64, Arc<RenderImage>>,
+    backdrop: Option<crate::liquid_glass::ScreenBackdrop>,
+    loading_glass: Option<Arc<RenderImage>>,
     adapt_accent: bool,
     menu_theme: crate::config::MenuTheme,
     menu_opacity: u8,
@@ -1265,6 +1405,8 @@ impl PopupCoordinator {
             last_logical_height: DEFAULT_LOADING_HEIGHT,
             next_version: 1,
             icon_cache: HashMap::new(),
+            backdrop: None,
+            loading_glass: None,
             adapt_accent: false,
             menu_theme: crate::config::MenuTheme::Windows11,
             menu_opacity: 65,
@@ -1351,10 +1493,26 @@ impl PopupCoordinator {
         self.hide_panels_from(1, cx);
 
         let logical_height = self.last_logical_height.clamp(180.0, 380.0);
-        let (work, scale) = monitor_work_and_scale(anchor_x, anchor_y);
+        let (work, full, scale) = monitor_bounds_and_scale(anchor_x, anchor_y);
+        if self.menu_theme == crate::config::MenuTheme::LiquidGlass
+            && matches!(self.mode, SessionMode::Hidden)
+        {
+            self.backdrop =
+                crate::liquid_glass::ScreenBackdrop::capture_around(anchor_x, anchor_y, full);
+        }
         let width_px = (BASE_MENU_WIDTH * scale).ceil() as i32;
         let height_px = (logical_height * scale).ceil() as i32;
         let (x, y, flip) = place_rect(anchor_x, anchor_y, width_px, height_px, work, 0, None);
+        self.loading_glass = render_panel_glass(
+            self.backdrop.as_ref(),
+            self.menu_theme,
+            self.adapt_accent,
+            self.accent_palette,
+            self.menu_opacity,
+            (x, y, width_px, height_px),
+            scale,
+            cx,
+        );
 
         let version = self.next_panel_version();
         self.open_seqs[0] = self.open_seqs[0].wrapping_add(1).max(1);
@@ -1368,7 +1526,7 @@ impl PopupCoordinator {
         cx.notify();
 
         // Reveal instantly without activating so Explorer finishes QueryContextMenu uninterrupted.
-        self.queue_show_panel(0, x, y, width_px, height_px, false, cx);
+        self.queue_show_panel(0, x, y, width_px, height_px, scale, false, cx);
 
         self._watchdog = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -1420,6 +1578,10 @@ impl PopupCoordinator {
 
         let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
         let (mut work, full, scale) = monitor_bounds_and_scale(anchor_x, anchor_y);
+        if self.menu_theme == crate::config::MenuTheme::LiquidGlass && self.backdrop.is_none() {
+            self.backdrop =
+                crate::liquid_glass::ScreenBackdrop::capture_around(anchor_x, anchor_y, full);
+        }
         // Allow menus anchored inside the taskbar (e.g. tray icon right-click) to place their
         // bottom edge at the cursor instead of clamping up to the taskbar's top edge.
         if anchor_y > work.bottom && (req.tpm_align & TPM_ALIGN_BOTTOM) != 0 {
@@ -1445,6 +1607,16 @@ impl PopupCoordinator {
         }
         let top_images = build_top_images(&mut self.icon_cache, &req.top_actions, cx);
         let images = build_level_images(&mut self.icon_cache, &req.items, cx);
+        let glass_image = render_panel_glass(
+            self.backdrop.as_ref(),
+            self.menu_theme,
+            self.adapt_accent,
+            self.accent_palette,
+            self.menu_opacity,
+            (x, y, width_px, height_px),
+            scale,
+            cx,
+        );
 
         self.reply = Some(reply);
         crate::taskbar_menu::set_popup_open(true);
@@ -1459,6 +1631,7 @@ impl PopupCoordinator {
                 top_images,
                 items: req.items,
                 images,
+                glass_image,
                 highlighted: None,
                 rect: (x, y, width_px, height_px),
                 scale,
@@ -1472,7 +1645,7 @@ impl PopupCoordinator {
         };
         cx.notify();
 
-        self.queue_show_panel(0, x, y, width_px, height_px, true, cx);
+        self.queue_show_panel(0, x, y, width_px, height_px, scale, true, cx);
         self.panels[0].as_ref().map(|slot| slot.handle)
     }
 
@@ -1486,16 +1659,22 @@ impl PopupCoordinator {
     ) {
         let next_ver_child = self.next_panel_version();
         let scroll_y = self.panel_scroll_y(0);
-        let mut reposition_level0: Option<(i32, i32, i32, i32)> = None;
-        let mut reposition_level1: Option<(i32, i32, i32, i32)> = None;
+        let mut reposition_level0: Option<(i32, i32, i32, i32, f32)> = None;
+        let mut reposition_level1: Option<(i32, i32, i32, i32, f32)> = None;
         let mut hide_from: Option<usize> = None;
 
         let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
         let menu_theme = self.menu_theme;
+        let adapt_accent = self.adapt_accent;
+        let accent_palette = self.accent_palette;
+        let menu_opacity = self.menu_opacity;
         let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
         {
             let Self {
-                mode, icon_cache, ..
+                mode,
+                icon_cache,
+                backdrop,
+                ..
             } = self;
             let SessionMode::Ready {
                 seq: current_seq,
@@ -1542,7 +1721,17 @@ impl PopupCoordinator {
             let new_rect = (rx, ry, new_w, new_h);
             if new_rect != root.rect {
                 root.rect = new_rect;
-                reposition_level0 = Some(new_rect);
+                root.glass_image = render_panel_glass(
+                    backdrop.as_ref(),
+                    menu_theme,
+                    adapt_accent,
+                    accent_palette,
+                    menu_opacity,
+                    new_rect,
+                    root.scale,
+                    cx,
+                );
+                reposition_level0 = Some((rx, ry, new_w, new_h, root.scale));
             }
 
             root.top_images = build_top_images(icon_cache, &top_actions, cx);
@@ -1619,8 +1808,18 @@ impl PopupCoordinator {
                         levels[1].items = children;
                         levels[1].highlighted = None;
                         levels[1].rect = (cx_pos, cy_pos, child_w, child_h);
+                        levels[1].glass_image = render_panel_glass(
+                            backdrop.as_ref(),
+                            menu_theme,
+                            adapt_accent,
+                            accent_palette,
+                            menu_opacity,
+                            (cx_pos, cy_pos, child_w, child_h),
+                            parent_scale,
+                            cx,
+                        );
                         levels[1].version = next_ver_child;
-                        reposition_level1 = Some((cx_pos, cy_pos, child_w, child_h));
+                        reposition_level1 = Some((cx_pos, cy_pos, child_w, child_h, parent_scale));
                     }
                     _ => {
                         levels.truncate(1);
@@ -1634,11 +1833,11 @@ impl PopupCoordinator {
         if let Some(from) = hide_from {
             self.hide_panels_from(from, cx);
         }
-        if let Some((x, y, w, h)) = reposition_level0 {
-            self.queue_show_panel(0, x, y, w, h, false, cx);
+        if let Some((x, y, w, h, s)) = reposition_level0 {
+            self.queue_show_panel(0, x, y, w, h, s, false, cx);
         }
-        if let Some((x, y, w, h)) = reposition_level1 {
-            self.queue_show_panel(1, x, y, w, h, false, cx);
+        if let Some((x, y, w, h, s)) = reposition_level1 {
+            self.queue_show_panel(1, x, y, w, h, s, false, cx);
         }
         cx.notify();
     }
@@ -1656,7 +1855,16 @@ impl PopupCoordinator {
         let next_ver = self.next_panel_version();
         let rect_to_show = {
             let Self {
-                mode, icon_cache, ..
+                mode,
+                icon_cache,
+                backdrop,
+                menu_theme,
+                adapt_accent,
+                accent_palette,
+                menu_opacity,
+                compact,
+                hotkey_hint_style,
+                ..
             } = self;
             let SessionMode::Ready {
                 anchor,
@@ -1680,15 +1888,25 @@ impl PopupCoordinator {
             };
             let scale = root.scale;
             let work = root.work;
-            let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
-            let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
-            let w_px = (estimate_width(&[], &classic, true, show_keycaps, self.menu_theme) * scale)
+            let metrics = MenuMetrics::for_style(*compact, *menu_theme);
+            let show_keycaps = *hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
+            let w_px = (estimate_width(&[], &classic, true, show_keycaps, *menu_theme) * scale)
                 .ceil() as i32;
             let h_px =
                 (estimate_height(&[], &classic, max_menu_height(work, scale), metrics) * scale)
                     .ceil() as i32;
             let (x, y, _) = place_rect(anchor.0, anchor.1, w_px, h_px, work, 0, Some(*flip));
             let images = build_level_images(icon_cache, &classic, cx);
+            let glass_image = render_panel_glass(
+                backdrop.as_ref(),
+                *menu_theme,
+                *adapt_accent,
+                *accent_palette,
+                *menu_opacity,
+                (x, y, w_px, h_px),
+                scale,
+                cx,
+            );
 
             levels.clear();
             levels.push(OpenLevel {
@@ -1698,6 +1916,7 @@ impl PopupCoordinator {
                 top_images: Vec::new(),
                 items: classic,
                 images,
+                glass_image,
                 highlighted: None,
                 rect: (x, y, w_px, h_px),
                 scale,
@@ -1705,7 +1924,7 @@ impl PopupCoordinator {
                 version: next_ver,
             });
             *active_level = 0;
-            (x, y, w_px, h_px)
+            (x, y, w_px, h_px, scale)
         };
 
         self._hover_task = None;
@@ -1716,6 +1935,7 @@ impl PopupCoordinator {
             rect_to_show.1,
             rect_to_show.2,
             rect_to_show.3,
+            rect_to_show.4,
             true,
             cx,
         );
@@ -1885,7 +2105,17 @@ impl PopupCoordinator {
 
         let (child_level, rect_to_show, hide_from) = {
             let Self {
-                mode, icon_cache, ..
+                mode,
+                icon_cache,
+                backdrop,
+                menu_theme,
+                adapt_accent,
+                accent_palette,
+                menu_opacity,
+                compact,
+                rtl,
+                hotkey_hint_style,
+                ..
             } = self;
             let SessionMode::Ready {
                 flip,
@@ -1912,7 +2142,7 @@ impl PopupCoordinator {
                 return;
             }
 
-            let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
+            let metrics = MenuMetrics::for_style(*compact, *menu_theme);
             let parent_rect = parent.rect;
             let parent_scale = parent.scale;
             let parent_work = parent.work;
@@ -1927,9 +2157,9 @@ impl PopupCoordinator {
                 .max(0.0);
             let row_top_px = parent_rect.1 + (visible_row_y * parent_scale).round() as i32;
 
-            let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
+            let show_keycaps = *hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
             let child_w =
-                (estimate_width(&[], &children, false, show_keycaps, self.menu_theme)
+                (estimate_width(&[], &children, false, show_keycaps, *menu_theme)
                     * parent_scale)
                     .ceil() as i32;
             let child_h = (estimate_height(
@@ -1949,7 +2179,7 @@ impl PopupCoordinator {
                 overlap_px,
                 pad_top_px,
                 parent_work,
-                self.rtl,
+                *rtl,
             );
 
             let child_level = parent_level + 1;
@@ -1961,6 +2191,16 @@ impl PopupCoordinator {
 
             let had_deeper = levels.len() > child_level + 1;
             let images = build_level_images(icon_cache, &children, cx);
+            let glass_image = render_panel_glass(
+                backdrop.as_ref(),
+                *menu_theme,
+                *adapt_accent,
+                *accent_palette,
+                *menu_opacity,
+                (x, y, child_w, child_h),
+                parent_scale,
+                cx,
+            );
             levels.truncate(child_level);
             levels.push(OpenLevel {
                 parent_row: Some(row_idx),
@@ -1969,6 +2209,7 @@ impl PopupCoordinator {
                 top_images: Vec::new(),
                 items: children,
                 images,
+                glass_image,
                 highlighted,
                 rect: (x, y, child_w, child_h),
                 scale: parent_scale,
@@ -1981,7 +2222,7 @@ impl PopupCoordinator {
 
             (
                 child_level,
-                (x, y, child_w, child_h),
+                (x, y, child_w, child_h, parent_scale),
                 if had_deeper {
                     Some(child_level + 1)
                 } else {
@@ -2003,6 +2244,7 @@ impl PopupCoordinator {
             rect_to_show.1,
             rect_to_show.2,
             rect_to_show.3,
+            rect_to_show.4,
             false,
             cx,
         );
@@ -2035,6 +2277,8 @@ impl PopupCoordinator {
         self._watchdog = None;
         self._hover_task = None;
         self._blur_task = None;
+        self.backdrop = None;
+        self.loading_glass = None;
         self.mode = SessionMode::Hidden;
         crate::taskbar_menu::set_popup_open(false);
         cx.notify();
@@ -2089,6 +2333,8 @@ impl PopupCoordinator {
         self._watchdog = None;
         self._hover_task = None;
         self._blur_task = None;
+        self.backdrop = None;
+        self.loading_glass = None;
         self.mode = SessionMode::Hidden;
         crate::taskbar_menu::set_popup_open(false);
         cx.notify();
@@ -2103,6 +2349,7 @@ impl PopupCoordinator {
 
     /// Dispatches `SetWindowPos` / `SetForegroundWindow` on the main-thread foreground executor
     /// outside GPUI's `App`/`Window` borrow so synchronous `WM_SIZE` / `WM_ACTIVATE` never re-enter.
+    #[allow(clippy::too_many_arguments)]
     fn queue_show_panel(
         &self,
         level: usize,
@@ -2110,6 +2357,7 @@ impl PopupCoordinator {
         y: i32,
         width_px: i32,
         height_px: i32,
+        scale: f32,
         activate: bool,
         cx: &Context<Self>,
     ) {
@@ -2120,6 +2368,20 @@ impl PopupCoordinator {
         if hwnd_raw == 0 {
             return;
         }
+        let is_liquid_glass = self.menu_theme == crate::config::MenuTheme::LiquidGlass;
+        let (x, y, width_px, height_px) = if is_liquid_glass {
+            let pad_x = (crate::liquid_glass::SHADOW_PAD_X * scale).round() as i32;
+            let pad_top = (crate::liquid_glass::SHADOW_PAD_TOP * scale).round() as i32;
+            let pad_bottom = (crate::liquid_glass::SHADOW_PAD_BOTTOM * scale).round() as i32;
+            (
+                x - pad_x,
+                y - pad_top,
+                width_px + pad_x * 2,
+                height_px + pad_top + pad_bottom,
+            )
+        } else {
+            (x, y, width_px, height_px)
+        };
         let target_version = self.panel_version(level);
         let generation = slot.win_gen.fetch_add(1, Ordering::AcqRel) + 1;
         let win_gen = Arc::clone(&slot.win_gen);
@@ -2156,8 +2418,10 @@ impl PopupCoordinator {
                     // Cloak while moving/resizing/painting so DWM never flashes the previous menu's frame.
                     set_cloaked(hwnd, true);
                 }
-                // Flip to active *before* showing; flipping after makes DWM crossfade grey -> Acrylic.
-                keep_backdrop_active(hwnd);
+                if !is_liquid_glass {
+                    // Flip to active *before* showing; flipping after makes DWM crossfade grey -> Acrylic.
+                    keep_backdrop_active(hwnd);
+                }
                 unsafe {
                     let _ = SetWindowPos(
                         hwnd,
@@ -2179,7 +2443,9 @@ impl PopupCoordinator {
                         if activate {
                             activate_hwnd(hwnd);
                         }
-                        keep_backdrop_active(hwnd);
+                        if !is_liquid_glass {
+                            keep_backdrop_active(hwnd);
+                        }
                         set_cloaked(hwnd, false);
                     } else {
                         pending_activate.store(activate, Ordering::Release);
@@ -2189,7 +2455,9 @@ impl PopupCoordinator {
                     if activate {
                         activate_hwnd(hwnd);
                     }
-                    keep_backdrop_active(hwnd);
+                    if !is_liquid_glass {
+                        keep_backdrop_active(hwnd);
+                    }
                 }
             })
             .detach();
@@ -2715,25 +2983,42 @@ fn is_danger_menu_label(label: &str) -> bool {
     )
 }
 
-fn render_menu_separator(metrics: MenuMetrics, divider_bg: Hsla, is_lynx: bool) -> AnyElement {
+fn render_menu_separator(
+    metrics: MenuMetrics,
+    divider_bg: Hsla,
+    menu_theme: crate::config::MenuTheme,
+) -> AnyElement {
     let my = px(((metrics.sep_height - 1.0) * 0.5).max(1.0));
-    if is_lynx {
-        // HeroUI Dropdown inset separator (`ms-[3%] w-[94%] rounded-sm bg-separator`).
-        div()
-            .mx(px(10.))
-            .h(px(1.))
-            .my(my)
-            .rounded_full()
-            .bg(divider_bg)
-            .into_any_element()
-    } else {
-        // Full-bleed edge-to-edge separator matching Windows 11 MenuFlyout.
-        div()
-            .w_full()
-            .h(px(1.))
-            .my(my)
-            .bg(divider_bg)
-            .into_any_element()
+    match menu_theme {
+        crate::config::MenuTheme::Windows11 => {
+            // Full-bleed edge-to-edge separator matching Windows 11 MenuFlyout.
+            div()
+                .w_full()
+                .h(px(1.))
+                .my(my)
+                .bg(divider_bg)
+                .into_any_element()
+        }
+        crate::config::MenuTheme::Lynx => {
+            // HeroUI Dropdown inset separator (`ms-[3%] w-[94%] rounded-sm bg-separator`).
+            div()
+                .mx(px(10.))
+                .h(px(1.))
+                .my(my)
+                .rounded_full()
+                .bg(divider_bg)
+                .into_any_element()
+        }
+        crate::config::MenuTheme::LiquidGlass => {
+            // Glossy inset hairline centered inside the glass frame.
+            div()
+                .mx(px(14.))
+                .h(px(1.))
+                .my(my)
+                .rounded_full()
+                .bg(divider_bg)
+                .into_any_element()
+        }
     }
 }
 
@@ -2742,20 +3027,47 @@ fn render_hotkey_keycap(
     disabled: bool,
     fg: Hsla,
     is_dark: bool,
-    is_lynx: bool,
+    menu_theme: crate::config::MenuTheme,
     hero: &crate::heroui::HeroTokens,
 ) -> AnyElement {
     let label: String = mnemonic.to_uppercase().collect();
-    let (bg, border, text_color, radius) = if is_lynx {
-        (
+    let (bg, border, text_color, radius) = match menu_theme {
+        crate::config::MenuTheme::Lynx => (
             hero.default.opacity(if disabled { 0.40 } else { 0.85 }),
             hero.border.opacity(if disabled { 0.35 } else { 0.75 }),
             hero.muted
                 .opacity(if disabled { hero.disabled_opacity } else { 1.0 }),
             hero.radius.md,
-        )
-    } else {
-        (
+        ),
+        crate::config::MenuTheme::LiquidGlass => (
+            hsla(
+                0.0,
+                0.0,
+                1.0,
+                if disabled {
+                    0.06
+                } else if is_dark {
+                    0.12
+                } else {
+                    0.62
+                },
+            ),
+            hsla(
+                0.0,
+                0.0,
+                1.0,
+                if disabled {
+                    0.10
+                } else if is_dark {
+                    0.24
+                } else {
+                    0.88
+                },
+            ),
+            fg.opacity(if disabled { 0.35 } else { 0.74 }),
+            px(9999.),
+        ),
+        crate::config::MenuTheme::Windows11 => (
             fg.opacity(if disabled {
                 0.04
             } else if is_dark {
@@ -2772,7 +3084,7 @@ fn render_hotkey_keycap(
             }),
             fg.opacity(if disabled { 0.32 } else { 0.68 }),
             px(crate::ui_tweaks::POPUP_ITEM_RADIUS_PX),
-        )
+        ),
     };
     h_flex()
         .flex_shrink_0()
@@ -2914,35 +3226,47 @@ impl MenuPanelView {
     fn render_loading(
         &self,
         metrics: MenuMetrics,
-        is_lynx: bool,
+        menu_theme: crate::config::MenuTheme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
         let hero = crate::heroui::HeroTokens::for_theme(theme);
-        let divider = if is_lynx {
-            hero.separator.opacity(if theme.is_dark() {
-                crate::ui_tweaks::LYNX_POPUP_SEPARATOR_OPACITY_DARK
-            } else {
-                crate::ui_tweaks::LYNX_POPUP_SEPARATOR_OPACITY_LIGHT
-            })
-        } else {
-            theme
-                .foreground
-                .opacity(if theme.is_dark() { 0.09 } else { 0.08 })
+        let (divider, skel, skel_radius, row_px) = match menu_theme {
+            crate::config::MenuTheme::Lynx => (
+                hero.separator.opacity(if theme.is_dark() {
+                    crate::ui_tweaks::LYNX_POPUP_SEPARATOR_OPACITY_DARK
+                } else {
+                    crate::ui_tweaks::LYNX_POPUP_SEPARATOR_OPACITY_LIGHT
+                }),
+                hero.default.opacity(0.75),
+                hero.radius.md,
+                px(10.),
+            ),
+            crate::config::MenuTheme::LiquidGlass => (
+                if theme.is_dark() {
+                    hsla(0.59, 0.20, 1.0, 0.16)
+                } else {
+                    hsla(0.60, 0.12, 0.20, 0.12)
+                },
+                if theme.is_dark() {
+                    hsla(0.59, 0.20, 1.0, 0.14)
+                } else {
+                    hsla(0.0, 0.0, 1.0, 0.56)
+                },
+                px(9999.),
+                px(12.),
+            ),
+            crate::config::MenuTheme::Windows11 => (
+                theme
+                    .foreground
+                    .opacity(if theme.is_dark() { 0.09 } else { 0.08 }),
+                theme
+                    .foreground
+                    .opacity(if theme.is_dark() { 0.12 } else { 0.10 }),
+                px(metrics.item_radius),
+                px(8.),
+            ),
         };
-        let skel = if is_lynx {
-            hero.default.opacity(0.75)
-        } else {
-            theme
-                .foreground
-                .opacity(if theme.is_dark() { 0.12 } else { 0.10 })
-        };
-        let skel_radius = if is_lynx {
-            hero.radius.md
-        } else {
-            px(metrics.item_radius)
-        };
-        let row_px = if is_lynx { px(10.) } else { px(8.) };
         let widths: &[Option<f32>] = &[
             Some(96.0),
             Some(142.0),
@@ -2961,7 +3285,7 @@ impl MenuPanelView {
         for (i, width) in widths.iter().enumerate() {
             match width {
                 None => {
-                    list = list.child(render_menu_separator(metrics, divider, is_lynx));
+                    list = list.child(render_menu_separator(metrics, divider, menu_theme));
                 }
                 Some(w) => {
                     list = list.child(
@@ -3115,10 +3439,11 @@ impl Render for MenuPanelView {
                 theme.primary
             }
         });
-        let is_lynx = menu_theme == crate::config::MenuTheme::Lynx;
+        let is_liquid_glass = menu_theme == crate::config::MenuTheme::LiquidGlass;
+        let is_modern = menu_theme != crate::config::MenuTheme::Windows11;
         let hero = crate::heroui::HeroTokens::for_theme(theme);
         let metrics = MenuMetrics::for_style(compact, menu_theme);
-        let surface_tint = compute_surface_tint(
+        let surface_bg = compute_surface_bg(
             is_dark,
             menu_theme,
             adapt_accent,
@@ -3133,95 +3458,164 @@ impl Render for MenuPanelView {
             icon_fg,
             check_fg,
             hover_bg,
+            hover_rim,
             danger_fg,
             danger_hover_bg,
+            danger_hover_rim,
             divider_bg,
-        ) = if is_lynx {
-            let fg = hero.overlay_foreground;
-            (
-                fg,
-                fg.opacity(hero.disabled_opacity),
-                hero.muted,
-                hero.muted,
-                hero.accent_soft_foreground,
-                hero.default.opacity(if is_dark {
-                    crate::ui_tweaks::LYNX_POPUP_HOVER_OPACITY_DARK
+        ) = match menu_theme {
+            crate::config::MenuTheme::Lynx => {
+                let fg = hero.overlay_foreground;
+                (
+                    fg,
+                    fg.opacity(hero.disabled_opacity),
+                    hero.muted,
+                    hero.muted,
+                    hero.accent_soft_foreground,
+                    hero.default.opacity(if is_dark {
+                        crate::ui_tweaks::LYNX_POPUP_HOVER_OPACITY_DARK
+                    } else {
+                        crate::ui_tweaks::LYNX_POPUP_HOVER_OPACITY_LIGHT
+                    }),
+                    None,
+                    hero.danger,
+                    hero.danger_soft,
+                    None,
+                    hero.separator.opacity(if is_dark {
+                        crate::ui_tweaks::LYNX_POPUP_SEPARATOR_OPACITY_DARK
+                    } else {
+                        crate::ui_tweaks::LYNX_POPUP_SEPARATOR_OPACITY_LIGHT
+                    }),
+                )
+            }
+            crate::config::MenuTheme::LiquidGlass => {
+                // Exact `rust-glass` `Surface::Glass` contrast & subtle translucent pill fills.
+                let fg = if is_dark {
+                    hsla(0.0, 0.0, 0.99, 1.0)
                 } else {
-                    crate::ui_tweaks::LYNX_POPUP_HOVER_OPACITY_LIGHT
-                }),
-                hero.danger,
-                hero.danger_soft,
-                hero.separator.opacity(if is_dark {
-                    crate::ui_tweaks::LYNX_POPUP_SEPARATOR_OPACITY_DARK
+                    hsla(0.0, 0.0, 0.04, 1.0)
+                };
+                (
+                    fg,
+                    if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.36)
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.30)
+                    },
+                    if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.62)
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.52)
+                    },
+                    if is_dark {
+                        hsla(0.0, 0.0, 0.96, 0.90)
+                    } else {
+                        hsla(0.0, 0.0, 0.08, 0.85)
+                    },
+                    if is_dark {
+                        hero.accent
+                    } else {
+                        hero.accent_soft_foreground
+                    },
+                    if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.14)
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.085)
+                    },
+                    None,
+                    hero.danger,
+                    hero.danger.opacity(if is_dark { 0.20 } else { 0.14 }),
+                    None,
+                    if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.14)
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.10)
+                    },
+                )
+            }
+            crate::config::MenuTheme::Windows11 => {
+                let fg = theme.foreground;
+                let hover = fg.opacity(if is_dark {
+                    crate::ui_tweaks::POPUP_HOVER_OPACITY_DARK
                 } else {
-                    crate::ui_tweaks::LYNX_POPUP_SEPARATOR_OPACITY_LIGHT
-                }),
-            )
-        } else {
-            let fg = theme.foreground;
-            let hover = fg.opacity(if is_dark {
-                crate::ui_tweaks::POPUP_HOVER_OPACITY_DARK
-            } else {
-                crate::ui_tweaks::POPUP_HOVER_OPACITY_LIGHT
-            });
-            (
-                fg,
-                fg.opacity(0.38),
-                fg.opacity(0.62),
-                fg.opacity(0.90),
-                fg.opacity(0.90),
-                hover,
-                fg,
-                hover,
-                fg.opacity(if is_dark {
-                    crate::ui_tweaks::POPUP_DIVIDER_OPACITY_DARK
-                } else {
-                    crate::ui_tweaks::POPUP_DIVIDER_OPACITY_LIGHT
-                }),
-            )
+                    crate::ui_tweaks::POPUP_HOVER_OPACITY_LIGHT
+                });
+                (
+                    fg,
+                    fg.opacity(0.38),
+                    fg.opacity(0.62),
+                    fg.opacity(0.90),
+                    fg.opacity(0.90),
+                    hover,
+                    None,
+                    fg,
+                    hover,
+                    None,
+                    fg.opacity(if is_dark {
+                        crate::ui_tweaks::POPUP_DIVIDER_OPACITY_DARK
+                    } else {
+                        crate::ui_tweaks::POPUP_DIVIDER_OPACITY_LIGHT
+                    }),
+                )
+            }
         };
 
         enum PanelSnapshot {
             Hidden,
-            Loading,
+            Loading {
+                glass_image: Option<Arc<RenderImage>>,
+            },
             Ready {
                 top_actions: Vec<TopAction>,
                 top_images: Vec<Option<Arc<RenderImage>>>,
                 top_bar_at_bottom: bool,
                 items: Vec<MenuEntry>,
                 images: Vec<Option<Arc<RenderImage>>>,
+                glass_image: Option<Arc<RenderImage>>,
                 highlighted: Option<usize>,
                 open_child_row: Option<usize>,
                 needs_scroll: bool,
             },
         }
 
-        let snapshot = match &self.coordinator.read(cx).mode {
-            SessionMode::Hidden => PanelSnapshot::Hidden,
-            SessionMode::Loading { .. } if level == 0 => PanelSnapshot::Loading,
-            SessionMode::Loading { .. } => PanelSnapshot::Hidden,
-            SessionMode::Ready { flip, levels, .. } => match levels.get(level) {
-                Some(panel) => PanelSnapshot::Ready {
-                    needs_scroll: content_height(&panel.top_actions, &panel.items, metrics)
-                        > max_menu_height(panel.work, panel.scale),
-                    top_actions: panel.top_actions.clone(),
-                    top_images: panel.top_images.clone(),
-                    top_bar_at_bottom: level == 0 && flip.flip_y,
-                    items: panel.items.clone(),
-                    images: panel.images.clone(),
-                    highlighted: panel.highlighted,
-                    open_child_row: levels.get(level + 1).and_then(|child| child.parent_row),
+        let snapshot = {
+            let coord = self.coordinator.read(cx);
+            match &coord.mode {
+                SessionMode::Hidden => PanelSnapshot::Hidden,
+                SessionMode::Loading { .. } if level == 0 => PanelSnapshot::Loading {
+                    glass_image: coord.loading_glass.clone(),
                 },
-                None => PanelSnapshot::Hidden,
-            },
+                SessionMode::Loading { .. } => PanelSnapshot::Hidden,
+                SessionMode::Ready { flip, levels, .. } => match levels.get(level) {
+                    Some(panel) => PanelSnapshot::Ready {
+                        needs_scroll: content_height(&panel.top_actions, &panel.items, metrics)
+                            > max_menu_height(panel.work, panel.scale),
+                        top_actions: panel.top_actions.clone(),
+                        top_images: panel.top_images.clone(),
+                        top_bar_at_bottom: level == 0 && flip.flip_y,
+                        items: panel.items.clone(),
+                        images: panel.images.clone(),
+                        glass_image: panel.glass_image.clone(),
+                        highlighted: panel.highlighted,
+                        open_child_row: levels.get(level + 1).and_then(|child| child.parent_row),
+                    },
+                    None => PanelSnapshot::Hidden,
+                },
+            }
         };
 
         let is_hidden = matches!(snapshot, PanelSnapshot::Hidden);
         let needs_scroll = matches!(snapshot, PanelSnapshot::Ready { needs_scroll: true, .. });
+        let glass_image = match &snapshot {
+            PanelSnapshot::Loading { glass_image } | PanelSnapshot::Ready { glass_image, .. } => {
+                glass_image.clone()
+            }
+            PanelSnapshot::Hidden => None,
+        };
 
         let body = match snapshot {
             PanelSnapshot::Hidden => div().size_full().into_any_element(),
-            PanelSnapshot::Loading => self.render_loading(metrics, is_lynx, cx).into_any_element(),
+            PanelSnapshot::Loading { .. } => self.render_loading(metrics, menu_theme, cx).into_any_element(),
             PanelSnapshot::Ready {
                 top_actions,
                 top_images,
@@ -3257,13 +3651,13 @@ impl Render for MenuPanelView {
                         .h(px(metrics.top_bar_height))
                         .px(px(metrics.row_margin_x))
                         .py(px(3.))
-                        .when(is_lynx, |this| this.gap(px(4.)))
+                        .when(is_modern, |this| this.gap(px(4.)))
                         .items_center()
                         .when(rtl, |this| this.flex_row_reverse());
 
                     for (idx, action) in top_actions.into_iter().enumerate() {
                         let cached_img = top_images.get(idx).and_then(|i| i.as_ref());
-                        let is_danger = is_lynx && is_danger_menu_label(&action.label);
+                        let is_danger = is_modern && is_danger_menu_label(&action.label);
                         let btn_icon_color = if action.disabled {
                             disabled_fg
                         } else if is_danger {
@@ -3279,6 +3673,7 @@ impl Render for MenuPanelView {
                             fg
                         };
                         let btn_hover_bg = if is_danger { danger_hover_bg } else { hover_bg };
+                        let btn_hover_rim = if is_danger { danger_hover_rim } else { hover_rim };
                         let action_id = action.id;
                         let icon_el = render_icon_slot(
                             action.icon.as_ref(),
@@ -3299,14 +3694,14 @@ impl Render for MenuPanelView {
                             .items_center()
                             .justify_center()
                             .gap(px(4.))
-                            .rounded(px(metrics.item_radius))
+                            .rounded(px(metrics.tile_radius))
                             .bg(transparent_black())
                             .child(icon_el)
                             .child(
                                 div()
                                     .text_size(px(11.))
                                     .line_height(px(13.))
-                                    .when(is_lynx, |this| this.font_medium())
+                                    .when(is_modern, |this| this.font_medium())
                                     .text_color(btn_text_color)
                                     .child(SharedString::from(action.label)),
                             );
@@ -3323,10 +3718,11 @@ impl Render for MenuPanelView {
                                         coord.activate_item(action_id, cx);
                                     });
                                 }));
-                            crate::ui_tweaks::animated_hover_bg(
+                            crate::ui_tweaks::animated_hover_surface(
                                 btn,
                                 ("top-action-hover", (idx as u64) << 32 | u64::from(action_id)),
                                 btn_hover_bg,
+                                btn_hover_rim,
                                 false,
                                 window,
                                 cx,
@@ -3336,7 +3732,7 @@ impl Render for MenuPanelView {
                         };
 
                         bar = bar.child(btn);
-                        if !is_lynx && idx + 1 < count {
+                        if !is_modern && idx + 1 < count {
                             bar = bar.child(
                                 div()
                                     .w(px(1.))
@@ -3371,7 +3767,7 @@ impl Render for MenuPanelView {
                             bar
                         });
                         if has_items {
-                            list = list.child(render_menu_separator(metrics, divider_bg, is_lynx));
+                            list = list.child(render_menu_separator(metrics, divider_bg, menu_theme));
                         }
                     }
                     None
@@ -3382,8 +3778,10 @@ impl Render for MenuPanelView {
                 let leading_layout = panel_leading_layout(&items);
                 let separate_check_gutter = leading_layout == LeadingLayout::CheckAndIcon;
                 let row_px = if leading_layout == LeadingLayout::None {
+                    if is_liquid_glass { px(14.) } else { px(12.) }
+                } else if is_liquid_glass {
                     px(12.)
-                } else if is_lynx {
+                } else if is_modern {
                     px(10.)
                 } else {
                     px(8.)
@@ -3393,7 +3791,7 @@ impl Render for MenuPanelView {
                     let cached_image = images.get(idx).and_then(|img| img.as_ref());
                     match entry {
                         MenuEntry::Separator => {
-                            list = list.child(render_menu_separator(metrics, divider_bg, is_lynx));
+                            list = list.child(render_menu_separator(metrics, divider_bg, menu_theme));
                         }
                         MenuEntry::Item {
                             id,
@@ -3406,7 +3804,7 @@ impl Render for MenuPanelView {
                             mnemonic,
                         } => {
                             let is_highlighted = highlighted == Some(idx);
-                            let is_danger = is_lynx && is_danger_menu_label(&label);
+                            let is_danger = is_modern && is_danger_menu_label(&label);
                             let icon_color = if disabled {
                                 disabled_fg
                             } else if is_danger {
@@ -3425,6 +3823,7 @@ impl Render for MenuPanelView {
                                 fg
                             };
                             let row_hover_bg = if is_danger { danger_hover_bg } else { hover_bg };
+                            let row_hover_rim = if is_danger { danger_hover_rim } else { hover_rim };
                             let row = h_flex()
                                 .id(("menu-item", (idx as u64) << 32 | u64::from(id)))
                                 .mx(px(metrics.row_margin_x))
@@ -3436,7 +3835,7 @@ impl Render for MenuPanelView {
                                 .when(rtl, |this| this.flex_row_reverse())
                                 .rounded(px(metrics.item_radius))
                                 .text_size(px(metrics.font_size))
-                                .when(is_lynx, |this| this.font_medium())
+                                .when(is_modern, |this| this.font_medium())
                                 .text_color(row_text_color);
 
                             let row = if !disabled {
@@ -3523,15 +3922,15 @@ impl Render for MenuPanelView {
                                     right = right.child(
                                         div()
                                             .flex_shrink_0()
-                                            .text_size(if is_lynx { px(11.5) } else { px(12.) })
-                                            .when(is_lynx, |this| this.font_medium())
+                                            .text_size(if is_modern { px(11.5) } else { px(12.) })
+                                            .when(is_modern, |this| this.font_medium())
                                             .text_color(if disabled { disabled_fg } else { secondary_fg })
                                             .child(shortcut),
                                     );
                                 }
                                 if let Some(m) = keycap_mnemonic {
                                     right = right.child(render_hotkey_keycap(
-                                        m, disabled, fg, is_dark, is_lynx, &hero,
+                                        m, disabled, fg, is_dark, menu_theme, &hero,
                                     ));
                                 }
                                 row.child(right)
@@ -3539,10 +3938,11 @@ impl Render for MenuPanelView {
                                 row
                             };
                             let row = if !disabled {
-                                crate::ui_tweaks::animated_hover_bg(
+                                crate::ui_tweaks::animated_hover_surface(
                                     row,
                                     ("menu-item-hover", (idx as u64) << 32 | u64::from(id)),
                                     row_hover_bg,
+                                    row_hover_rim,
                                     is_highlighted,
                                     window,
                                     cx,
@@ -3588,7 +3988,7 @@ impl Render for MenuPanelView {
                                 .when(rtl, |this| this.flex_row_reverse())
                                 .rounded(px(metrics.item_radius))
                                 .text_size(px(metrics.font_size))
-                                .when(is_lynx, |this| this.font_medium())
+                                .when(is_modern, |this| this.font_medium())
                                 .text_color(if !can_open { disabled_fg } else { fg });
 
                             let row = if can_open {
@@ -3669,7 +4069,7 @@ impl Render for MenuPanelView {
                                 .when(rtl, |this| this.flex_row_reverse());
                             if let Some(m) = keycap_mnemonic {
                                 sub_right = sub_right.child(render_hotkey_keycap(
-                                    m, !can_open, fg, is_dark, is_lynx, &hero,
+                                    m, !can_open, fg, is_dark, menu_theme, &hero,
                                 ));
                             }
                             sub_right = sub_right.child(
@@ -3678,15 +4078,16 @@ impl Render for MenuPanelView {
                                 } else {
                                     IconName::ChevronRight
                                 })
-                                .size(if is_lynx { px(13.) } else { px(12.) })
+                                .size(if is_modern { px(13.) } else { px(12.) })
                                 .text_color(if !can_open { disabled_fg } else { secondary_fg }),
                             );
                             let row = row.child(sub_left).child(sub_right);
                             let row = if can_open {
-                                crate::ui_tweaks::animated_hover_bg(
+                                crate::ui_tweaks::animated_hover_surface(
                                     row,
                                     ("menu-sub-hover", idx),
                                     hover_bg,
+                                    hover_rim,
                                     is_highlighted,
                                     window,
                                     cx,
@@ -3713,7 +4114,7 @@ impl Render for MenuPanelView {
                 }
                 if let Some(bar) = quick_bar.take() {
                     if has_items {
-                        list = list.child(render_menu_separator(metrics, divider_bg, is_lynx));
+                        list = list.child(render_menu_separator(metrics, divider_bg, menu_theme));
                     }
                     list = list.child(if stagger {
                         wrap_staggered(
@@ -3732,19 +4133,13 @@ impl Render for MenuPanelView {
             }
         };
 
-        // Paint Windows 11 Acrylic dark/light tint over `ACCENT_ENABLE_ACRYLICBLURBEHIND`
-        // so both active root popups and `SWP_NOACTIVATE` submenus match native contrast immediately.
+        // Paint Acrylic tint over DWMSBT_TRANSIENTWINDOW, or leave transparent for real optical Liquid Glass.
         let root = div()
             .id(("lynxmenu-popup-root", level))
+            .relative()
             .size_full()
             .font_family(font_family)
-            .bg(surface_tint);
-
-        let root = if needs_scroll {
-            root.overflow_y_scroll().track_scroll(&self.scroll)
-        } else {
-            root.overflow_hidden()
-        };
+            .bg(surface_bg);
 
         if target_version != 0 {
             self.rendered_version.store(target_version, Ordering::Release);
@@ -3753,6 +4148,7 @@ impl Render for MenuPanelView {
                 let hwnd_raw = self.hwnd_raw;
                 let win_gen = Arc::clone(&self.win_gen);
                 let activate = self.pending_activate.load(Ordering::Acquire);
+                let restore_acrylic = !is_liquid_glass;
                 cx.foreground_executor()
                     .spawn(async move {
                         if win_gen.load(Ordering::Acquire) == pending_gen {
@@ -3760,7 +4156,9 @@ impl Render for MenuPanelView {
                             if activate {
                                 activate_hwnd(hwnd);
                             }
-                            keep_backdrop_active(hwnd);
+                            if restore_acrylic {
+                                keep_backdrop_active(hwnd);
+                            }
                             set_cloaked(hwnd, false);
                         }
                     })
@@ -3815,9 +4213,62 @@ impl Render for MenuPanelView {
             body
         };
 
+        if is_liquid_glass {
+            let inner = div()
+                .id(("lynxmenu-glass-inner", level))
+                .size_full()
+                .rounded(px(crate::liquid_glass::GLASS_CORNER_RADIUS))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                });
+            let inner = if needs_scroll {
+                inner.overflow_y_scroll().track_scroll(&self.scroll)
+            } else {
+                inner.overflow_hidden()
+            };
+
+            return root
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(Self::on_key_down))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.coordinator.update(cx, |coord, cx| {
+                            coord.finish(0, cx);
+                        });
+                    }),
+                )
+                .when_some(glass_image, |this, glass| {
+                    this.child(
+                        img(glass)
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .object_fit(ObjectFit::Fill),
+                    )
+                })
+                .child(
+                    div()
+                        .size_full()
+                        .pl(px(crate::liquid_glass::SHADOW_PAD_X))
+                        .pr(px(crate::liquid_glass::SHADOW_PAD_X))
+                        .pt(px(crate::liquid_glass::SHADOW_PAD_TOP))
+                        .pb(px(crate::liquid_glass::SHADOW_PAD_BOTTOM))
+                        .child(inner.child(body)),
+                )
+                .into_any_element();
+        }
+
+        let root = if needs_scroll {
+            root.overflow_y_scroll().track_scroll(&self.scroll)
+        } else {
+            root.overflow_hidden()
+        };
+
         root.track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
             .child(body)
+            .into_any_element()
     }
 }
 
@@ -4085,6 +4536,15 @@ mod tests {
         assert_eq!(
             estimate_height(&[], &single_submenu, 500.0, MenuMetrics::LYNX_COMPACT),
             36.0
+        );
+        assert_eq!(
+            estimate_height(
+                &[],
+                &single_submenu,
+                500.0,
+                MenuMetrics::LIQUID_GLASS_STANDARD
+            ),
+            50.0
         );
     }
 

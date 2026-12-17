@@ -33,6 +33,19 @@ pub enum MenuTheme {
     #[default]
     Windows11,
     Lynx,
+    LiquidGlass,
+}
+
+impl MenuTheme {
+    pub const ALL: [Self; 3] = [Self::Windows11, Self::Lynx, Self::LiquidGlass];
+
+    pub const fn display_label(self, s: &'static crate::i18n::Strings) -> &'static str {
+        match self {
+            Self::Windows11 => s.menu_theme_windows11,
+            Self::Lynx => s.menu_theme_lynx,
+            Self::LiquidGlass => s.menu_theme_liquid_glass,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

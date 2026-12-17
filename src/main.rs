@@ -4,6 +4,7 @@ mod config;
 mod explorer_attach;
 mod heroui;
 mod i18n;
+mod liquid_glass;
 mod pipe_server;
 mod popup_menu;
 mod registry;
@@ -221,6 +222,14 @@ fn language_select_items(active: i18n::Language) -> Vec<String> {
         .collect()
 }
 
+fn menu_theme_select_items(active: i18n::Language) -> Vec<&'static str> {
+    let s = active.strings();
+    config::MenuTheme::ALL
+        .iter()
+        .map(|theme| theme.display_label(s))
+        .collect()
+}
+
 fn decode_brand_icon(cx: &App) -> Option<Arc<RenderImage>> {
     Image::from_bytes(ImageFormat::Ico, APP_ICON_ICO.to_vec())
         .to_image_data(cx.svg_renderer())
@@ -239,6 +248,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) language_select: Entity<HeroSelectState>,
     pub(crate) theme_pref: registry::ThemePreference,
     pub(crate) menu_theme: config::MenuTheme,
+    pub(crate) menu_theme_select: Entity<HeroSelectState>,
     pub(crate) adapt_accent: bool,
     pub(crate) window_opacity: u8,
     pub(crate) menu_opacity: u8,
@@ -267,6 +277,7 @@ pub(crate) struct LynxMenuApp {
     _appearance_sub: Subscription,
     _activation_sub: Subscription,
     _language_sub: Subscription,
+    _menu_theme_sub: Subscription,
     _window_opacity_sub: Subscription,
     _menu_opacity_sub: Subscription,
     _pipe_task: Task<()>,
@@ -473,6 +484,24 @@ impl LynxMenuApp {
             },
         );
 
+        let menu_theme_items = menu_theme_select_items(language);
+        let menu_theme_index = config::MenuTheme::ALL
+            .iter()
+            .position(|&t| t == menu_theme)
+            .unwrap_or(0);
+        let menu_theme_select =
+            cx.new(|cx| HeroSelectState::new(menu_theme_items, Some(menu_theme_index), cx));
+        let menu_theme_sub = cx.subscribe_in(
+            &menu_theme_select,
+            window,
+            |this, _, event: &HeroSelectEvent, _, cx| {
+                let HeroSelectEvent::Confirm(ix) = *event;
+                if let Some(&selected) = config::MenuTheme::ALL.get(ix) {
+                    this.set_menu_theme(selected, cx);
+                }
+            },
+        );
+
         let window_opacity_slider = cx.new(|_| {
             SliderState::new()
                 .min(0.0)
@@ -525,6 +554,7 @@ impl LynxMenuApp {
             language_select,
             theme_pref,
             menu_theme,
+            menu_theme_select,
             adapt_accent,
             window_opacity,
             menu_opacity,
@@ -553,6 +583,7 @@ impl LynxMenuApp {
             _appearance_sub: appearance_sub,
             _activation_sub: activation_sub,
             _language_sub: language_sub,
+            _menu_theme_sub: menu_theme_sub,
             _window_opacity_sub: window_opacity_sub,
             _menu_opacity_sub: menu_opacity_sub,
             _pipe_task: pipe_task,
@@ -1028,6 +1059,15 @@ impl LynxMenuApp {
             select.set_items(items, cx);
             select.set_selected_index(Some(lang_index), cx);
         });
+        let menu_theme_items = menu_theme_select_items(self.language);
+        let menu_theme_index = config::MenuTheme::ALL
+            .iter()
+            .position(|&t| t == self.menu_theme)
+            .unwrap_or(0);
+        self.menu_theme_select.update(cx, |select, cx| {
+            select.set_items(menu_theme_items, cx);
+            select.set_selected_index(Some(menu_theme_index), cx);
+        });
         cx.notify();
     }
 
@@ -1083,6 +1123,15 @@ impl LynxMenuApp {
         });
         self.theme_pref = self.config.theme;
         self.menu_theme = self.config.menu_theme;
+        let menu_theme_items = menu_theme_select_items(self.language);
+        let menu_theme_index = config::MenuTheme::ALL
+            .iter()
+            .position(|&t| t == self.menu_theme)
+            .unwrap_or(0);
+        self.menu_theme_select.update(cx, |select, cx| {
+            select.set_items(menu_theme_items, cx);
+            select.set_selected_index(Some(menu_theme_index), cx);
+        });
         apply_theme_preference(self.theme_pref, Some(window), cx);
         let popup = self.popup_window.clone();
         apply_language_font(self.language, popup.as_ref(), cx);
