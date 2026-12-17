@@ -689,7 +689,7 @@ fn row_logical_y(
     y
 }
 
-fn monitor_work_and_scale(anchor_x: i32, anchor_y: i32) -> (RECT, f32) {
+fn monitor_bounds_and_scale(anchor_x: i32, anchor_y: i32) -> (RECT, RECT, f32) {
     let pt = POINT {
         x: anchor_x,
         y: anchor_y,
@@ -699,15 +699,16 @@ fn monitor_work_and_scale(anchor_x: i32, anchor_y: i32) -> (RECT, f32) {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
-    let work = if unsafe { GetMonitorInfoW(monitor, &raw mut info) }.as_bool() {
-        info.rcWork
+    let (work, full) = if unsafe { GetMonitorInfoW(monitor, &raw mut info) }.as_bool() {
+        (info.rcWork, info.rcMonitor)
     } else {
-        RECT {
+        let fallback = RECT {
             left: 0,
             top: 0,
             right: 1920,
             bottom: 1080,
-        }
+        };
+        (fallback, fallback)
     };
 
     let mut dpi_x: u32 = 96;
@@ -722,6 +723,11 @@ fn monitor_work_and_scale(anchor_x: i32, anchor_y: i32) -> (RECT, f32) {
     } else {
         1.0
     };
+    (work, full, scale)
+}
+
+fn monitor_work_and_scale(anchor_x: i32, anchor_y: i32) -> (RECT, f32) {
+    let (work, _, scale) = monitor_bounds_and_scale(anchor_x, anchor_y);
     (work, scale)
 }
 
@@ -1327,7 +1333,12 @@ impl PopupCoordinator {
         };
 
         let metrics = MenuMetrics::for_density(self.compact);
-        let (work, scale) = monitor_work_and_scale(anchor_x, anchor_y);
+        let (mut work, full, scale) = monitor_bounds_and_scale(anchor_x, anchor_y);
+        // Allow menus anchored inside the taskbar (e.g. tray icon right-click) to place their
+        // bottom edge at the cursor instead of clamping up to the taskbar's top edge.
+        if anchor_y > work.bottom && (req.tpm_align & TPM_ALIGN_BOTTOM) != 0 {
+            work.bottom = full.bottom;
+        }
         let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
         let logical_width = estimate_width(&req.top_actions, &req.items, true, show_keycaps);
         let logical_height = estimate_height(
