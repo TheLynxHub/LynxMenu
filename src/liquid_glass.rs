@@ -19,13 +19,52 @@ use windows::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HGDIOBJ, ReleaseDC, SRCCOPY, SelectObject,
 };
 
-/// Transparent outer margins (logical px) reserved around the glass squircle for its drop shadow.
-pub const SHADOW_PAD_X: f32 = 20.0;
-pub const SHADOW_PAD_TOP: f32 = 14.0;
-pub const SHADOW_PAD_BOTTOM: f32 = 28.0;
+/// Optical glass material preset rendered on a pure-alpha canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlassStyle {
+    /// Refractive, chromatic-dispersed optical lens inspired by `MasterKPG/rust-glass`.
+    LiquidGlass,
+    /// Deep velvety frosted floating glass with overhead specular rim lighting inspired by visionOS.
+    Spatial,
+}
 
-/// Corner radius (logical px) of the continuous superellipse glass panel.
-pub const GLASS_CORNER_RADIUS: f32 = 20.0;
+impl GlassStyle {
+    pub const fn from_menu_theme(theme: crate::config::MenuTheme) -> Option<Self> {
+        match theme {
+            crate::config::MenuTheme::LiquidGlass => Some(Self::LiquidGlass),
+            crate::config::MenuTheme::SpatialUi => Some(Self::Spatial),
+            _ => None,
+        }
+    }
+
+    pub const fn pad_x(self) -> f32 {
+        match self {
+            Self::LiquidGlass => 20.0,
+            Self::Spatial => 22.0,
+        }
+    }
+
+    pub const fn pad_top(self) -> f32 {
+        match self {
+            Self::LiquidGlass => 14.0,
+            Self::Spatial => 16.0,
+        }
+    }
+
+    pub const fn pad_bottom(self) -> f32 {
+        match self {
+            Self::LiquidGlass => 28.0,
+            Self::Spatial => 34.0,
+        }
+    }
+
+    pub const fn corner_radius(self) -> f32 {
+        match self {
+            Self::LiquidGlass => 20.0,
+            Self::Spatial => 26.0,
+        }
+    }
+}
 
 /// Captured screen region in top-down RGB f32 (`0.0..=1.0`), captured once per menu session
 /// while all popup panels are still hidden so hydrations and submenus never self-capture.
@@ -205,10 +244,11 @@ impl ScreenBackdrop {
     }
 }
 
-/// Optical parameters matching `rust-glass` `Material::THICK` / `Material::CLEAR`, dynamically
-/// controlled by `menu_opacity` (`0..=100`) and Light/Dark mode.
+/// Optical parameters controlling the glass surface (`LiquidGlass` or `Spatial`),
+/// dynamically scaled by `menu_opacity` (`0..=100`) and Light/Dark mode.
 #[derive(Clone, Copy, Debug)]
 pub struct GlassParams {
+    pub style: GlassStyle,
     pub is_dark: bool,
     pub menu_opacity: u8,
     pub tint_rgb: Option<[f32; 3]>,
@@ -428,12 +468,17 @@ pub fn render_glass_bgra(
     let menu_w = (panel_rect_px.2 as f32 / scale).round().max(32.0);
     let menu_h = (panel_rect_px.3 as f32 / scale).round().max(32.0);
 
-    let total_w = (menu_w + SHADOW_PAD_X * 2.0).round() as usize;
-    let total_h = (menu_h + SHADOW_PAD_TOP + SHADOW_PAD_BOTTOM).round() as usize;
+    let pad_x = params.style.pad_x();
+    let pad_top = params.style.pad_top();
+    let pad_bottom = params.style.pad_bottom();
+    let corner_radius = params.style.corner_radius();
 
-    let pad_x_px = (SHADOW_PAD_X * scale).round() as i32;
-    let pad_top_px = (SHADOW_PAD_TOP * scale).round() as i32;
-    let pad_bottom_px = (SHADOW_PAD_BOTTOM * scale).round() as i32;
+    let total_w = (menu_w + pad_x * 2.0).round() as usize;
+    let total_h = (menu_h + pad_top + pad_bottom).round() as usize;
+
+    let pad_x_px = (pad_x * scale).round() as i32;
+    let pad_top_px = (pad_top * scale).round() as i32;
+    let pad_bottom_px = (pad_bottom * scale).round() as i32;
     let src_x = panel_rect_px.0 - pad_x_px;
     let src_y = panel_rect_px.1 - pad_top_px;
     let src_w = panel_rect_px.2 + pad_x_px * 2;
@@ -442,50 +487,131 @@ pub fn render_glass_bgra(
     let base_rgb = backdrop.extract_logical(src_x, src_y, src_w, src_h, total_w, total_h);
     let pyramid = BlurPyramid::build(total_w, total_h, base_rgb);
 
-    // Map user `menu_opacity` (0..=100) smoothly across `rust-glass` Clear -> Thick range:
-    // low opacity = ultra-clear crystal lens, higher opacity = rich frosted menu glass.
     let t = (f32::from(params.menu_opacity.min(100)) / 100.0).clamp(0.0, 1.0);
     let darkness = if params.is_dark { 1.0_f32 } else { 0.0_f32 };
+    let is_spatial = params.style == GlassStyle::Spatial;
 
-    let inner_amount = lerp(24.0, 34.0, t);
-    let inner_height = lerp(18.0, 25.0, t);
-    let outer_amount = 4.0_f32;
-    let outer_height = 5.0_f32;
-    let base_dispersion = lerp(0.22, 0.12, t);
-    let body_blur = lerp(1.6, 10.5, t);
-    let saturation = lerp(1.32, 1.62, t);
-    let face_lo = if params.is_dark {
-        lerp(0.04, 0.09, t)
-    } else {
-        lerp(0.18, 0.72, t)
+    let (
+        inner_amount,
+        inner_height,
+        outer_amount,
+        outer_height,
+        base_dispersion,
+        body_blur,
+        saturation,
+        face_lo,
+        face_hi,
+        rim_strength,
+        rim_width,
+        rim_base,
+        dark_edge,
+        light_spill,
+        inner_glow,
+        inner_shadow,
+        shadow_alpha,
+        shadow_radius,
+        shadow_y,
+        shadow_tint,
+        light_x,
+        light_y,
+    ): (
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+    ) = match params.style {
+        GlassStyle::LiquidGlass => (
+            lerp(24.0, 34.0, t),
+            lerp(18.0, 25.0, t),
+            4.0,
+            5.0,
+            lerp(0.22, 0.12, t),
+            lerp(1.6, 10.5, t),
+            lerp(1.32, 1.62, t),
+            if params.is_dark {
+                lerp(0.04, 0.09, t)
+            } else {
+                lerp(0.18, 0.72, t)
+            },
+            if params.is_dark {
+                lerp(0.84, 0.42, t)
+            } else {
+                1.0
+            },
+            lerp(0.92, 0.78, t),
+            0.9,
+            if params.is_dark { 0.30 } else { 0.38 },
+            if params.is_dark { 0.24 } else { 0.18 },
+            lerp(0.18, 0.28, t),
+            0.13,
+            0.06,
+            if params.is_dark { 0.36 } else { 0.22 },
+            22.0,
+            9.0,
+            if params.is_dark { 0.25 } else { 0.38 },
+            -0.55,
+            -0.835_164_6,
+        ),
+        GlassStyle::Spatial => (
+            // Deep velvety frosted spatial glass with gentle edge depth, zero chromatic fringes,
+            // overhead softbox lighting, crisp specular 3D glass rim, and deeper floating shadow.
+            4.5,
+            14.0,
+            1.5,
+            3.0,
+            0.0,
+            lerp(12.0, 26.0, t),
+            lerp(1.45, 1.85, t),
+            if params.is_dark {
+                lerp(0.11, 0.20, t)
+            } else {
+                lerp(0.46, 0.76, t)
+            },
+            if params.is_dark {
+                lerp(0.56, 0.36, t)
+            } else {
+                0.99
+            },
+            if params.is_dark { 0.78 } else { 0.90 },
+            1.2,
+            if params.is_dark { 0.24 } else { 0.44 },
+            if params.is_dark { 0.16 } else { 0.12 },
+            lerp(0.10, 0.16, t),
+            0.16,
+            0.05,
+            if params.is_dark { 0.44 } else { 0.24 },
+            25.0,
+            12.0,
+            if params.is_dark { 0.18 } else { 0.26 },
+            -0.30,
+            -0.953_939_2,
+        ),
     };
-    let face_hi = if params.is_dark {
-        lerp(0.84, 0.42, t)
-    } else {
-        1.0_f32
-    };
-    let rim_strength = lerp(0.92, 0.78, t);
-    let rim_width = 0.9_f32;
-    let rim_base: f32 = if params.is_dark { 0.30 } else { 0.38 };
-    let dark_edge: f32 = if params.is_dark { 0.24 } else { 0.18 };
-    let light_spill = lerp(0.18, 0.28, t);
-    let inner_glow = 0.13_f32;
-    let inner_shadow = 0.06_f32;
-    let shadow_alpha = if params.is_dark { 0.36 } else { 0.22 };
-    let shadow_radius = 22.0_f32;
-    let shadow_y = 9.0_f32;
-    let shadow_tint = if params.is_dark { 0.25 } else { 0.38 };
 
-    // Upper-left virtual light vector (unit length), matching Apple / rust-glass convention.
-    let light_x = -0.55_f32;
-    let light_y = -0.835_164_6_f32;
-
-    let cx = SHADOW_PAD_X + menu_w * 0.5;
-    let cy = SHADOW_PAD_TOP + menu_h * 0.5;
+    let cx = pad_x + menu_w * 0.5;
+    let cy = pad_top + menu_h * 0.5;
     let hx = menu_w * 0.5;
     let hy = menu_h * 0.5;
     let half_min = hx.min(hy);
-    let (cr, power) = resolve_corner(GLASS_CORNER_RADIUS, half_min);
+    let (cr, power) = resolve_corner(corner_radius, half_min);
 
     let inv_w = 1.0 / total_w as f32;
     let inv_h = 1.0 / total_h as f32;
@@ -517,7 +643,13 @@ pub fn render_glass_bgra(
                 let (ds, _, _) = sd_squircle(rel_x, rel_y - shadow_y, hx, hy, cr, cr, power);
                 let soft = 1.0 / (1.0 + (ds / (shadow_radius * 0.38)).exp());
                 let contact = (-d.max(0.0) / 1.2).exp() * dark_edge.min(0.3) * 0.30;
-                let a = (shadow_alpha * soft + contact).clamp(0.0, 1.0);
+                // Feather smoothly to zero over the outer 5px so the shadow never clips at the HWND edge.
+                let edge_dist = px
+                    .min(py)
+                    .min(total_w as f32 - px)
+                    .min(total_h as f32 - py);
+                let edge_fade = smoothstep(0.0, 5.0, edge_dist);
+                let a = ((shadow_alpha * soft + contact) * edge_fade).clamp(0.0, 1.0);
                 if a > 0.003 {
                     under_a = a;
                     if shadow_tint > 0.0 {
@@ -593,6 +725,19 @@ pub fn render_glass_bgra(
                 c[0] = face_lo + c[0] * range;
                 c[1] = face_lo + c[1] * range;
                 c[2] = face_lo + c[2] * range;
+
+                // Spatial UI overhead softbox lighting & cool atmospheric depth across the slab.
+                if is_spatial {
+                    let v_top = (1.0 - ((rel_y + hy) / (2.0 * hy).max(1.0)).clamp(0.0, 1.0)).powf(1.8);
+                    let sheen = v_top * if params.is_dark { 0.055 } else { 0.09 };
+                    c[0] = lerp(c[0], 1.0, sheen);
+                    c[1] = lerp(c[1], 1.0, sheen);
+                    c[2] = lerp(c[2], 1.0, sheen);
+                    if params.is_dark {
+                        c[1] = (c[1] + 0.008).min(1.0);
+                        c[2] = (c[2] + 0.022).min(1.0);
+                    }
+                }
 
                 // Optional Windows accent glass tint following backdrop luminance.
                 if let Some(trgb) = params.tint_rgb {
@@ -780,6 +925,7 @@ mod tests {
             (20, 14, 180, 138),
             1.0,
             GlassParams {
+                style: GlassStyle::LiquidGlass,
                 is_dark: false,
                 menu_opacity: 65,
                 tint_rgb: None,
@@ -793,6 +939,31 @@ mod tests {
         assert!(corner_a < 20, "expected transparent corner, got alpha={corner_a}");
 
         // Center of glass panel must be fully opaque.
+        let center_idx = ((out_h as usize / 2) * out_w as usize + (out_w as usize / 2)) * 4;
+        assert_eq!(bgra[center_idx + 3], 255);
+    }
+
+    #[test]
+    fn spatial_glass_renders_frosted_slab_with_clean_zero_alpha_corners() {
+        let w = 224usize;
+        let h = 190usize;
+        let rgb = vec![0.35_f32; w * h * 3];
+        let backdrop = ScreenBackdrop::from_rgb(0, 0, w, h, rgb);
+        let (out_w, out_h, bgra) = render_glass_bgra(
+            &backdrop,
+            (22, 16, 180, 140),
+            1.0,
+            GlassParams {
+                style: GlassStyle::Spatial,
+                is_dark: true,
+                menu_opacity: 65,
+                tint_rgb: None,
+            },
+        );
+        assert_eq!(out_w, 224);
+        assert_eq!(out_h, 190);
+        // Outer edge shadow feather guarantees zero alpha at the window boundary.
+        assert_eq!(bgra[3], 0);
         let center_idx = ((out_h as usize / 2) * out_w as usize + (out_w as usize / 2)) * 4;
         assert_eq!(bgra[center_idx + 3], 255);
     }

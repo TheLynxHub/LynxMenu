@@ -34,17 +34,29 @@ pub enum MenuTheme {
     Windows11,
     Lynx,
     LiquidGlass,
+    SpatialUi,
 }
 
 impl MenuTheme {
-    pub const ALL: [Self; 3] = [Self::Windows11, Self::Lynx, Self::LiquidGlass];
+    pub const ALL: [Self; 4] = [
+        Self::Windows11,
+        Self::Lynx,
+        Self::LiquidGlass,
+        Self::SpatialUi,
+    ];
 
     pub const fn display_label(self, s: &'static crate::i18n::Strings) -> &'static str {
         match self {
             Self::Windows11 => s.menu_theme_windows11,
             Self::Lynx => s.menu_theme_lynx,
             Self::LiquidGlass => s.menu_theme_liquid_glass,
+            Self::SpatialUi => s.menu_theme_spatial_ui,
         }
+    }
+
+    /// Whether this theme renders via the custom pure-alpha optical glass surface instead of DWM Acrylic.
+    pub const fn uses_optical_glass(self) -> bool {
+        matches!(self, Self::LiquidGlass | Self::SpatialUi)
     }
 }
 

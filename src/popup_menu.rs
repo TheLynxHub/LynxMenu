@@ -153,6 +153,32 @@ impl MenuMetrics {
         submenu_overlap: -6.0,
     };
 
+    const SPATIAL_UI_STANDARD: Self = Self {
+        top_bar_height: 62.0,
+        row_height: 38.0,
+        sep_height: 11.0,
+        row_gap: 3.0,
+        menu_pad_y: 10.0,
+        row_margin_x: 10.0,
+        font_size: 14.0,
+        item_radius: 9999.0,
+        tile_radius: 16.0,
+        submenu_overlap: -7.0,
+    };
+
+    const SPATIAL_UI_COMPACT: Self = Self {
+        top_bar_height: 52.0,
+        row_height: 30.0,
+        sep_height: 8.0,
+        row_gap: 2.0,
+        menu_pad_y: 7.0,
+        row_margin_x: 8.0,
+        font_size: 13.0,
+        item_radius: 9999.0,
+        tile_radius: 13.0,
+        submenu_overlap: -6.0,
+    };
+
     const fn for_style(compact: bool, menu_theme: crate::config::MenuTheme) -> Self {
         match (menu_theme, compact) {
             (crate::config::MenuTheme::Windows11, false) => Self::STANDARD,
@@ -161,6 +187,8 @@ impl MenuMetrics {
             (crate::config::MenuTheme::Lynx, true) => Self::LYNX_COMPACT,
             (crate::config::MenuTheme::LiquidGlass, false) => Self::LIQUID_GLASS_STANDARD,
             (crate::config::MenuTheme::LiquidGlass, true) => Self::LIQUID_GLASS_COMPACT,
+            (crate::config::MenuTheme::SpatialUi, false) => Self::SPATIAL_UI_STANDARD,
+            (crate::config::MenuTheme::SpatialUi, true) => Self::SPATIAL_UI_COMPACT,
         }
     }
 }
@@ -560,18 +588,18 @@ fn hsla_to_colorref(color: Hsla) -> u32 {
 /// Applies DWM dark/light mode, backdrop material, corner rounding, and border color for the active theme.
 fn apply_dwm_theme(hwnd: HWND, is_dark: bool, menu_theme: crate::config::MenuTheme) {
     let use_dark = BOOL::from(is_dark);
-    let is_liquid_glass = menu_theme == crate::config::MenuTheme::LiquidGlass;
-    let backdrop: DWM_SYSTEMBACKDROP_TYPE = if is_liquid_glass {
+    let is_optical_glass = menu_theme.uses_optical_glass();
+    let backdrop: DWM_SYSTEMBACKDROP_TYPE = if is_optical_glass {
         DWMSBT_AUTO
     } else {
         DWMSBT_TRANSIENTWINDOW
     };
-    let corner: DWM_WINDOW_CORNER_PREFERENCE = if is_liquid_glass {
+    let corner: DWM_WINDOW_CORNER_PREFERENCE = if is_optical_glass {
         DWM_WINDOW_CORNER_PREFERENCE(DWMWCP_DONOTROUND.0)
     } else {
         crate::ui_tweaks::POPUP_WINDOW_ROUNDING.dwm_preference()
     };
-    let nc_policy: u32 = if is_liquid_glass {
+    let nc_policy: u32 = if is_optical_glass {
         DWMNCRP_DISABLED.0 as u32
     } else {
         DWMNCRP_USEWINDOWSTYLE.0 as u32
@@ -586,10 +614,12 @@ fn apply_dwm_theme(hwnd: HWND, is_dark: bool, menu_theme: crate::config::MenuThe
             };
             hsla_to_colorref(hero.border)
         }
-        crate::config::MenuTheme::LiquidGlass => DWMWA_COLOR_NONE,
+        crate::config::MenuTheme::LiquidGlass | crate::config::MenuTheme::SpatialUi => {
+            DWMWA_COLOR_NONE
+        }
     };
 
-    if is_liquid_glass {
+    if is_optical_glass {
         set_accent_policy(hwnd, 2, 2);
     } else {
         set_accent_policy(hwnd, 0, 0);
@@ -627,7 +657,7 @@ fn apply_dwm_theme(hwnd: HWND, is_dark: bool, menu_theme: crate::config::MenuThe
             size_of::<u32>() as u32,
         );
     }
-    if !is_liquid_glass {
+    if !is_optical_glass {
         keep_backdrop_active(hwnd);
     }
 }
@@ -690,8 +720,8 @@ fn compute_surface_bg(
     menu_opacity: u8,
     theme: &gpui_kit::component::Theme,
 ) -> Background {
-    if menu_theme == crate::config::MenuTheme::LiquidGlass {
-        // Real optical Liquid Glass renders via a GPU `RenderImage` on a transparent canvas.
+    if menu_theme.uses_optical_glass() {
+        // Real optical glass themes render via a GPU `RenderImage` on a transparent canvas.
         return transparent_black().into();
     }
 
@@ -759,6 +789,7 @@ fn estimate_width(
         crate::config::MenuTheme::Windows11 => 0.0,
         crate::config::MenuTheme::Lynx => 8.0,
         crate::config::MenuTheme::LiquidGlass => 20.0,
+        crate::config::MenuTheme::SpatialUi => 26.0,
     };
     let leading_chrome = theme_extra_x
         + match panel_leading_layout(entries) {
@@ -805,6 +836,7 @@ fn estimate_width(
 
     let max_w = match menu_theme {
         crate::config::MenuTheme::LiquidGlass => MAX_MENU_WIDTH + 16.0,
+        crate::config::MenuTheme::SpatialUi => MAX_MENU_WIDTH + 24.0,
         _ => MAX_MENU_WIDTH,
     };
     w.clamp(MIN_SUBMENU_WIDTH, max_w).ceil()
@@ -1112,9 +1144,7 @@ fn render_panel_glass(
     scale: f32,
     cx: &App,
 ) -> Option<Arc<RenderImage>> {
-    if menu_theme != crate::config::MenuTheme::LiquidGlass {
-        return None;
-    }
+    let style = crate::liquid_glass::GlassStyle::from_menu_theme(menu_theme)?;
     let backdrop = backdrop?;
     let is_dark = cx.theme().is_dark();
     let tint_rgb = if adapt_accent
@@ -1134,6 +1164,7 @@ fn render_panel_glass(
         rect,
         scale,
         crate::liquid_glass::GlassParams {
+            style,
             is_dark,
             menu_opacity,
             tint_rgb,
@@ -1494,7 +1525,7 @@ impl PopupCoordinator {
 
         let logical_height = self.last_logical_height.clamp(180.0, 380.0);
         let (work, full, scale) = monitor_bounds_and_scale(anchor_x, anchor_y);
-        if self.menu_theme == crate::config::MenuTheme::LiquidGlass
+        if self.menu_theme.uses_optical_glass()
             && matches!(self.mode, SessionMode::Hidden)
         {
             self.backdrop =
@@ -1578,7 +1609,7 @@ impl PopupCoordinator {
 
         let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
         let (mut work, full, scale) = monitor_bounds_and_scale(anchor_x, anchor_y);
-        if self.menu_theme == crate::config::MenuTheme::LiquidGlass && self.backdrop.is_none() {
+        if self.menu_theme.uses_optical_glass() && self.backdrop.is_none() {
             self.backdrop =
                 crate::liquid_glass::ScreenBackdrop::capture_around(anchor_x, anchor_y, full);
         }
@@ -2368,11 +2399,12 @@ impl PopupCoordinator {
         if hwnd_raw == 0 {
             return;
         }
-        let is_liquid_glass = self.menu_theme == crate::config::MenuTheme::LiquidGlass;
-        let (x, y, width_px, height_px) = if is_liquid_glass {
-            let pad_x = (crate::liquid_glass::SHADOW_PAD_X * scale).round() as i32;
-            let pad_top = (crate::liquid_glass::SHADOW_PAD_TOP * scale).round() as i32;
-            let pad_bottom = (crate::liquid_glass::SHADOW_PAD_BOTTOM * scale).round() as i32;
+        let glass_style = crate::liquid_glass::GlassStyle::from_menu_theme(self.menu_theme);
+        let is_optical_glass = glass_style.is_some();
+        let (x, y, width_px, height_px) = if let Some(style) = glass_style {
+            let pad_x = (style.pad_x() * scale).round() as i32;
+            let pad_top = (style.pad_top() * scale).round() as i32;
+            let pad_bottom = (style.pad_bottom() * scale).round() as i32;
             (
                 x - pad_x,
                 y - pad_top,
@@ -2418,7 +2450,7 @@ impl PopupCoordinator {
                     // Cloak while moving/resizing/painting so DWM never flashes the previous menu's frame.
                     set_cloaked(hwnd, true);
                 }
-                if !is_liquid_glass {
+                if !is_optical_glass {
                     // Flip to active *before* showing; flipping after makes DWM crossfade grey -> Acrylic.
                     keep_backdrop_active(hwnd);
                 }
@@ -2443,7 +2475,7 @@ impl PopupCoordinator {
                         if activate {
                             activate_hwnd(hwnd);
                         }
-                        if !is_liquid_glass {
+                        if !is_optical_glass {
                             keep_backdrop_active(hwnd);
                         }
                         set_cloaked(hwnd, false);
@@ -2455,7 +2487,7 @@ impl PopupCoordinator {
                     if activate {
                         activate_hwnd(hwnd);
                     }
-                    if !is_liquid_glass {
+                    if !is_optical_glass {
                         keep_backdrop_active(hwnd);
                     }
                 }
@@ -3019,6 +3051,16 @@ fn render_menu_separator(
                 .bg(divider_bg)
                 .into_any_element()
         }
+        crate::config::MenuTheme::SpatialUi => {
+            // Wide-inset floating hairline matching visionOS spatial depth.
+            div()
+                .mx(px(18.))
+                .h(px(1.))
+                .my(my)
+                .rounded_full()
+                .bg(divider_bg)
+                .into_any_element()
+        }
     }
 }
 
@@ -3039,7 +3081,7 @@ fn render_hotkey_keycap(
                 .opacity(if disabled { hero.disabled_opacity } else { 1.0 }),
             hero.radius.md,
         ),
-        crate::config::MenuTheme::LiquidGlass => (
+        crate::config::MenuTheme::LiquidGlass | crate::config::MenuTheme::SpatialUi => (
             hsla(
                 0.0,
                 0.0,
@@ -3256,6 +3298,20 @@ impl MenuPanelView {
                 px(9999.),
                 px(12.),
             ),
+            crate::config::MenuTheme::SpatialUi => (
+                if theme.is_dark() {
+                    hsla(0.0, 0.0, 1.0, 0.14)
+                } else {
+                    hsla(0.61, 0.12, 0.18, 0.10)
+                },
+                if theme.is_dark() {
+                    hsla(0.0, 0.0, 1.0, 0.14)
+                } else {
+                    hsla(0.0, 0.0, 1.0, 0.62)
+                },
+                px(9999.),
+                px(14.),
+            ),
             crate::config::MenuTheme::Windows11 => (
                 theme
                     .foreground
@@ -3439,7 +3495,9 @@ impl Render for MenuPanelView {
                 theme.primary
             }
         });
-        let is_liquid_glass = menu_theme == crate::config::MenuTheme::LiquidGlass;
+        let glass_style = crate::liquid_glass::GlassStyle::from_menu_theme(menu_theme);
+        let is_optical_glass = glass_style.is_some();
+        let is_spatial = menu_theme == crate::config::MenuTheme::SpatialUi;
         let is_modern = menu_theme != crate::config::MenuTheme::Windows11;
         let hero = crate::heroui::HeroTokens::for_theme(theme);
         let metrics = MenuMetrics::for_style(compact, menu_theme);
@@ -3530,6 +3588,67 @@ impl Render for MenuPanelView {
                         hsla(0.0, 0.0, 1.0, 0.14)
                     } else {
                         hsla(0.0, 0.0, 0.0, 0.10)
+                    },
+                )
+            }
+            crate::config::MenuTheme::SpatialUi => {
+                // visionOS-inspired luminous frosted spatial glass palette with subtle gaze rim highlight.
+                let fg = if is_dark {
+                    hsla(0.0, 0.0, 1.0, 0.96)
+                } else {
+                    hsla(0.61, 0.16, 0.08, 0.94)
+                };
+                (
+                    fg,
+                    if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.34)
+                    } else {
+                        hsla(0.61, 0.12, 0.12, 0.30)
+                    },
+                    if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.58)
+                    } else {
+                        hsla(0.61, 0.12, 0.16, 0.56)
+                    },
+                    if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.92)
+                    } else {
+                        hsla(0.61, 0.14, 0.12, 0.86)
+                    },
+                    if is_dark {
+                        hsla(0.58, 0.95, 0.72, 1.0)
+                    } else {
+                        hero.accent_soft_foreground
+                    },
+                    if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.16)
+                    } else {
+                        hsla(0.0, 0.0, 1.0, 0.56)
+                    },
+                    Some(if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.26)
+                    } else {
+                        hsla(0.0, 0.0, 1.0, 0.88)
+                    }),
+                    if is_dark {
+                        hsla(0.985, 0.92, 0.68, 1.0)
+                    } else {
+                        hero.danger
+                    },
+                    if is_dark {
+                        hsla(0.985, 0.86, 0.58, 0.24)
+                    } else {
+                        hero.danger.opacity(0.14)
+                    },
+                    Some(if is_dark {
+                        hsla(0.985, 0.92, 0.72, 0.36)
+                    } else {
+                        hero.danger.opacity(0.28)
+                    }),
+                    if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.14)
+                    } else {
+                        hsla(0.61, 0.12, 0.18, 0.10)
                     },
                 )
             }
@@ -3778,8 +3897,16 @@ impl Render for MenuPanelView {
                 let leading_layout = panel_leading_layout(&items);
                 let separate_check_gutter = leading_layout == LeadingLayout::CheckAndIcon;
                 let row_px = if leading_layout == LeadingLayout::None {
-                    if is_liquid_glass { px(14.) } else { px(12.) }
-                } else if is_liquid_glass {
+                    if is_spatial {
+                        px(16.)
+                    } else if is_optical_glass {
+                        px(14.)
+                    } else {
+                        px(12.)
+                    }
+                } else if is_spatial {
+                    px(14.)
+                } else if is_optical_glass {
                     px(12.)
                 } else if is_modern {
                     px(10.)
@@ -4148,7 +4275,7 @@ impl Render for MenuPanelView {
                 let hwnd_raw = self.hwnd_raw;
                 let win_gen = Arc::clone(&self.win_gen);
                 let activate = self.pending_activate.load(Ordering::Acquire);
-                let restore_acrylic = !is_liquid_glass;
+                let restore_acrylic = !is_optical_glass;
                 cx.foreground_executor()
                     .spawn(async move {
                         if win_gen.load(Ordering::Acquire) == pending_gen {
@@ -4213,11 +4340,11 @@ impl Render for MenuPanelView {
             body
         };
 
-        if is_liquid_glass {
+        if let Some(style) = glass_style {
             let inner = div()
                 .id(("lynxmenu-glass-inner", level))
                 .size_full()
-                .rounded(px(crate::liquid_glass::GLASS_CORNER_RADIUS))
+                .rounded(px(style.corner_radius()))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 });
@@ -4250,10 +4377,10 @@ impl Render for MenuPanelView {
                 .child(
                     div()
                         .size_full()
-                        .pl(px(crate::liquid_glass::SHADOW_PAD_X))
-                        .pr(px(crate::liquid_glass::SHADOW_PAD_X))
-                        .pt(px(crate::liquid_glass::SHADOW_PAD_TOP))
-                        .pb(px(crate::liquid_glass::SHADOW_PAD_BOTTOM))
+                        .pl(px(style.pad_x()))
+                        .pr(px(style.pad_x()))
+                        .pt(px(style.pad_top()))
+                        .pb(px(style.pad_bottom()))
                         .child(inner.child(body)),
                 )
                 .into_any_element();
