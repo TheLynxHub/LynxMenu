@@ -71,14 +71,14 @@ impl HeroButtonVariant {
                 border: None,
             },
             Self::Outline => ButtonColors {
-                bg: gpui_kit::transparent_black(),
+                bg: tokens.default.opacity(0.0),
                 bg_hover: tokens.default.opacity(0.60),
                 bg_pressed: tokens.default,
                 fg: tokens.default_foreground,
                 border: Some(tokens.border),
             },
             Self::Ghost => ButtonColors {
-                bg: gpui_kit::transparent_black(),
+                bg: tokens.default.opacity(0.0),
                 bg_hover: tokens.default,
                 bg_pressed: tokens.default,
                 fg: tokens.default_foreground,

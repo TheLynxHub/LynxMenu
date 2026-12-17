@@ -415,7 +415,7 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
         );
 
         let hover_bg = if has_sliding_indicator && self.selected {
-            gpui_kit::transparent_black()
+            tokens.default.opacity(0.0)
         } else if is_danger {
             tokens.danger_soft
         } else if has_sliding_indicator {
@@ -426,7 +426,8 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
         let idle_bg = if self.selected && !has_sliding_indicator {
             tokens.default
         } else {
-            gpui_kit::transparent_black()
+            // Keep hover_bg's hue/lightness at 0 alpha so Hsla transitions fade cleanly instead of flashing black.
+            hover_bg.opacity(0.0)
         };
 
         let hovered_state =

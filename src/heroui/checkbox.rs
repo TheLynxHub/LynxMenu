@@ -204,7 +204,7 @@ impl gpui_kit::RenderOnce for HeroCheckbox {
             } else if is_hovered && !filled {
                 tokens.field_border_hover
             } else {
-                gpui_kit::transparent_black()
+                tokens.field_border_hover.opacity(0.0)
             },
             HeroMotion::color_smooth(180),
             window,
