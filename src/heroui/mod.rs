@@ -9,6 +9,7 @@ pub mod checkbox;
 pub mod chip;
 pub mod kbd;
 pub mod list_box;
+pub mod scroll_shadow;
 pub mod select;
 pub mod slider;
 pub mod switch;
@@ -25,6 +26,8 @@ pub use checkbox::HeroCheckbox;
 pub use chip::{HeroChip, HeroChipColor, HeroChipVariant};
 pub use kbd::HeroKbd;
 pub use list_box::{HeroListBox, HeroListBoxItem, HeroListBoxSection};
+#[allow(unused_imports)]
+pub use scroll_shadow::HeroScrollShadow;
 pub use select::{HeroSelect, HeroSelectEvent, HeroSelectState};
 pub use slider::HeroSlider;
 pub use switch::HeroSwitch;

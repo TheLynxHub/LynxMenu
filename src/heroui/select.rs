@@ -1,8 +1,9 @@
 use std::time::Duration;
 
 use gpui_kit::base::{
-    Align, DeferredPopover, ElementExt as _, GlobalState, LogicalStyledExt as _, POPUP_PRIORITY,
-    Placement, Positioner, Select as BaseSelect,
+    Align, DeferredPopover, ElementExt as _, GlobalState, LayoutDirection, LogicalStyledExt as _,
+    POPUP_PRIORITY, Placement, Positioner, Scrollbar, ScrollbarMode, ScrollbarPlacement,
+    Select as BaseSelect,
     actions::{SelectDown, SelectUp},
     motion::transition,
 };
@@ -16,6 +17,7 @@ use gpui_kit::{
     StyleRefinement, Styled, Window, deferred, div, prelude::FluentBuilder as _, px, radians,
 };
 
+use super::scroll_shadow::HeroScrollShadow;
 use super::tokens::{HeroMotion, HeroTokens};
 
 /// Events emitted by [`HeroSelectState`].
@@ -386,13 +388,27 @@ impl RenderOnce for HeroSelect {
         let popover_width = trigger_bounds.size.width.max(px(160.));
         let popover_id = (self.id.clone(), "popover");
         let list_id = (self.id.clone(), "list-box");
+        let scrollbar_id = (self.id.clone(), "scrollbar");
         let state_for_out = self.state.clone();
+        let rtl = LayoutDirection::global(cx).is_rtl();
+
+        // Clamp list height to the space available above or below the trigger so long menus
+        // scroll cleanly inside the window instead of clipping against the window frame.
+        let effective_max_h = if trigger_bounds.size.height > px(0.) {
+            let viewport_h = window.viewport_size().height;
+            let avail_below = viewport_h - trigger_bounds.bottom() - px(28.);
+            let avail_above = trigger_bounds.top() - px(28.);
+            let avail = avail_below.max(avail_above).max(px(120.));
+            self.menu_max_h.min(avail)
+        } else {
+            self.menu_max_h
+        };
 
         let popover = open.then(|| {
             let mut list = v_flex()
                 .id(list_id)
                 .w_full()
-                .max_h(self.menu_max_h)
+                .max_h(effective_max_h)
                 .overflow_y_scroll()
                 .track_scroll(&scroll_handle)
                 .gap_1();
@@ -457,6 +473,42 @@ impl RenderOnce for HeroSelect {
                 );
             }
 
+            let scrollbar = Scrollbar::vertical(&scroll_handle)
+                .id(scrollbar_id)
+                .mode(ScrollbarMode::Always)
+                .placement(if rtl {
+                    ScrollbarPlacement::BottomLeft
+                } else {
+                    ScrollbarPlacement::BottomRight
+                })
+                .styles(|s| {
+                    let clear = gpui_kit::transparent_black();
+                    s.track(|t| t.bg(clear).border_color(clear).width(px(8.)))
+                        .track_hover(|t| t.bg(clear).border_color(clear).width(px(8.)))
+                        .track_active(|t| t.bg(clear).border_color(clear).width(px(8.)))
+                        .thumb(|t| {
+                            t.bg(tokens.muted.opacity(0.32))
+                                .width(px(3.5))
+                                .inset(px(1.5))
+                                .radius(px(999.))
+                                .min_length(px(28.))
+                        })
+                        .thumb_hover(|t| {
+                            t.bg(tokens.muted.opacity(0.56))
+                                .width(px(4.5))
+                                .inset(px(1.5))
+                                .radius(px(999.))
+                                .min_length(px(28.))
+                        })
+                        .thumb_active(|t| {
+                            t.bg(tokens.muted.opacity(0.76))
+                                .width(px(4.5))
+                                .inset(px(1.5))
+                                .radius(px(999.))
+                                .min_length(px(28.))
+                        })
+                });
+
             let surface = div()
                 .id(popover_id.clone())
                 .track_focus(&content_focus_handle)
@@ -476,7 +528,16 @@ impl RenderOnce for HeroSelect {
                 .on_mouse_down_out(move |_, window, cx| {
                     state_for_out.update(cx, |s, cx| s.set_open(false, window, cx));
                 })
-                .child(list);
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .child(list)
+                        .child(
+                            HeroScrollShadow::vertical(&scroll_handle).fade_color(tokens.overlay),
+                        )
+                        .child(scrollbar),
+                );
 
             let animated_surface = if !cx.reduce_motion() {
                 surface
