@@ -61,7 +61,7 @@ impl GlassStyle {
     pub const fn corner_radius(self) -> f32 {
         match self {
             Self::LiquidGlass => 20.0,
-            Self::Spatial => 26.0,
+            Self::Spatial => 24.0,
         }
     }
 }

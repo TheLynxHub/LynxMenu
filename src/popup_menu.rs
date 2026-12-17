@@ -9,8 +9,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Background, Bounds, Context,
-    Entity, FocusHandle, FontWeight, HighlightStyle, Hsla, Image, ImageFormat,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Background, Bounds, BoxShadow,
+    Context, Entity, FocusHandle, FontWeight, HighlightStyle, Hsla, Image, ImageFormat,
     InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, MouseButton, ObjectFit,
     ParentElement as _, Render, RenderImage, Rgba, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, Subscription, Task,
@@ -154,27 +154,53 @@ impl MenuMetrics {
     };
 
     const SPATIAL_UI_STANDARD: Self = Self {
-        top_bar_height: 62.0,
-        row_height: 38.0,
-        sep_height: 11.0,
-        row_gap: 3.0,
-        menu_pad_y: 10.0,
-        row_margin_x: 10.0,
-        font_size: 14.0,
+        top_bar_height: 58.0,
+        row_height: 35.0,
+        sep_height: 9.0,
+        row_gap: 2.0,
+        menu_pad_y: 8.0,
+        row_margin_x: 8.0,
+        font_size: 13.5,
         item_radius: 9999.0,
-        tile_radius: 16.0,
+        tile_radius: 15.0,
         submenu_overlap: -7.0,
     };
 
     const SPATIAL_UI_COMPACT: Self = Self {
-        top_bar_height: 52.0,
-        row_height: 30.0,
-        sep_height: 8.0,
-        row_gap: 2.0,
-        menu_pad_y: 7.0,
-        row_margin_x: 8.0,
-        font_size: 13.0,
+        top_bar_height: 48.0,
+        row_height: 29.0,
+        sep_height: 7.0,
+        row_gap: 1.0,
+        menu_pad_y: 6.0,
+        row_margin_x: 6.0,
+        font_size: 12.5,
         item_radius: 9999.0,
+        tile_radius: 12.0,
+        submenu_overlap: -6.0,
+    };
+
+    const M3_EXPRESSIVE_STANDARD: Self = Self {
+        top_bar_height: 60.0,
+        row_height: 35.0,
+        sep_height: 10.0,
+        row_gap: 2.0,
+        menu_pad_y: 8.0,
+        row_margin_x: 8.0,
+        font_size: 14.0,
+        item_radius: 18.0,
+        tile_radius: 16.0,
+        submenu_overlap: -7.0,
+    };
+
+    const M3_EXPRESSIVE_COMPACT: Self = Self {
+        top_bar_height: 50.0,
+        row_height: 29.0,
+        sep_height: 8.0,
+        row_gap: 1.0,
+        menu_pad_y: 6.0,
+        row_margin_x: 6.0,
+        font_size: 13.0,
+        item_radius: 15.0,
         tile_radius: 13.0,
         submenu_overlap: -6.0,
     };
@@ -189,6 +215,8 @@ impl MenuMetrics {
             (crate::config::MenuTheme::LiquidGlass, true) => Self::LIQUID_GLASS_COMPACT,
             (crate::config::MenuTheme::SpatialUi, false) => Self::SPATIAL_UI_STANDARD,
             (crate::config::MenuTheme::SpatialUi, true) => Self::SPATIAL_UI_COMPACT,
+            (crate::config::MenuTheme::Material3Expressive, false) => Self::M3_EXPRESSIVE_STANDARD,
+            (crate::config::MenuTheme::Material3Expressive, true) => Self::M3_EXPRESSIVE_COMPACT,
         }
     }
 }
@@ -588,18 +616,18 @@ fn hsla_to_colorref(color: Hsla) -> u32 {
 /// Applies DWM dark/light mode, backdrop material, corner rounding, and border color for the active theme.
 fn apply_dwm_theme(hwnd: HWND, is_dark: bool, menu_theme: crate::config::MenuTheme) {
     let use_dark = BOOL::from(is_dark);
-    let is_optical_glass = menu_theme.uses_optical_glass();
-    let backdrop: DWM_SYSTEMBACKDROP_TYPE = if is_optical_glass {
+    let is_transparent = menu_theme.uses_transparent_canvas();
+    let backdrop: DWM_SYSTEMBACKDROP_TYPE = if is_transparent {
         DWMSBT_AUTO
     } else {
         DWMSBT_TRANSIENTWINDOW
     };
-    let corner: DWM_WINDOW_CORNER_PREFERENCE = if is_optical_glass {
+    let corner: DWM_WINDOW_CORNER_PREFERENCE = if is_transparent {
         DWM_WINDOW_CORNER_PREFERENCE(DWMWCP_DONOTROUND.0)
     } else {
         crate::ui_tweaks::POPUP_WINDOW_ROUNDING.dwm_preference()
     };
-    let nc_policy: u32 = if is_optical_glass {
+    let nc_policy: u32 = if is_transparent {
         DWMNCRP_DISABLED.0 as u32
     } else {
         DWMNCRP_USEWINDOWSTYLE.0 as u32
@@ -614,12 +642,12 @@ fn apply_dwm_theme(hwnd: HWND, is_dark: bool, menu_theme: crate::config::MenuThe
             };
             hsla_to_colorref(hero.border)
         }
-        crate::config::MenuTheme::LiquidGlass | crate::config::MenuTheme::SpatialUi => {
-            DWMWA_COLOR_NONE
-        }
+        crate::config::MenuTheme::LiquidGlass
+        | crate::config::MenuTheme::SpatialUi
+        | crate::config::MenuTheme::Material3Expressive => DWMWA_COLOR_NONE,
     };
 
-    if is_optical_glass {
+    if is_transparent {
         set_accent_policy(hwnd, 2, 2);
     } else {
         set_accent_policy(hwnd, 0, 0);
@@ -657,7 +685,7 @@ fn apply_dwm_theme(hwnd: HWND, is_dark: bool, menu_theme: crate::config::MenuThe
             size_of::<u32>() as u32,
         );
     }
-    if !is_optical_glass {
+    if !is_transparent {
         keep_backdrop_active(hwnd);
     }
 }
@@ -712,6 +740,112 @@ fn panel_leading_layout(entries: &[MenuEntry]) -> LeadingLayout {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct M3ExpressivePalette {
+    hue: f32,
+    is_dark: bool,
+    surface: Hsla,
+    surface_high: Hsla,
+    outline: Hsla,
+    fg: Hsla,
+    disabled_fg: Hsla,
+    secondary_fg: Hsla,
+    icon_fg: Hsla,
+    check_fg: Hsla,
+    hover_bg: Hsla,
+    hover_rim: Hsla,
+    danger_fg: Hsla,
+    danger_hover_bg: Hsla,
+    danger_hover_rim: Hsla,
+    divider_bg: Hsla,
+}
+
+impl M3ExpressivePalette {
+    fn resolve(
+        is_dark: bool,
+        adapt_accent: bool,
+        accent_palette: Option<crate::registry::WindowsAccentPalette>,
+        menu_opacity: u8,
+    ) -> Self {
+        // Default Material 3 Expressive Electric Iris seed hue, or dynamic Windows accent hue.
+        let hue = if adapt_accent
+            && let Some(palette) = accent_palette
+        {
+            let (r, g, b) = if is_dark { palette.light } else { palette.dark };
+            let accent_hsla = Hsla::from(Rgba {
+                r: f32::from(r) / 255.0,
+                g: f32::from(g) / 255.0,
+                b: f32::from(b) / 255.0,
+                a: 1.0,
+            });
+            if accent_hsla.s > 0.08 {
+                accent_hsla.h
+            } else {
+                0.725
+            }
+        } else {
+            0.725
+        };
+
+        let surf_a = (0.84 + 0.16 * (f32::from(menu_opacity.min(100)) / 100.0)).clamp(0.84, 1.0);
+        if is_dark {
+            Self {
+                hue,
+                is_dark: true,
+                surface: hsla(hue, 0.24, 0.13, surf_a),
+                surface_high: hsla(hue, 0.26, 0.19, 1.0),
+                outline: hsla(hue, 0.28, 0.34, 0.65),
+                fg: hsla(hue, 0.14, 0.95, 1.0),
+                disabled_fg: hsla(hue, 0.10, 0.90, 0.36),
+                secondary_fg: hsla(hue, 0.22, 0.76, 1.0),
+                icon_fg: hsla(hue, 0.36, 0.84, 1.0),
+                check_fg: hsla(hue, 0.92, 0.80, 1.0),
+                hover_bg: hsla(hue, 0.48, 0.30, 1.0),
+                hover_rim: hsla(hue, 0.65, 0.72, 0.32),
+                danger_fg: hsla(0.985, 0.94, 0.78, 1.0),
+                danger_hover_bg: hsla(0.985, 0.56, 0.26, 1.0),
+                danger_hover_rim: hsla(0.985, 0.85, 0.68, 0.38),
+                divider_bg: hsla(hue, 0.28, 0.34, 0.65),
+            }
+        } else {
+            Self {
+                hue,
+                is_dark: false,
+                surface: hsla(hue, 0.44, 0.96, surf_a),
+                surface_high: hsla(hue, 0.42, 0.91, 1.0),
+                outline: hsla(hue, 0.30, 0.78, 0.85),
+                fg: hsla(hue, 0.28, 0.12, 1.0),
+                disabled_fg: hsla(hue, 0.14, 0.16, 0.36),
+                secondary_fg: hsla(hue, 0.22, 0.36, 1.0),
+                icon_fg: hsla(hue, 0.42, 0.34, 1.0),
+                check_fg: hsla(hue, 0.68, 0.44, 1.0),
+                hover_bg: hsla(hue, 0.72, 0.85, 1.0),
+                hover_rim: hsla(hue, 0.58, 0.62, 0.30),
+                danger_fg: hsla(0.985, 0.74, 0.42, 1.0),
+                danger_hover_bg: hsla(0.985, 0.88, 0.90, 1.0),
+                danger_hover_rim: hsla(0.985, 0.70, 0.62, 0.36),
+                divider_bg: hsla(hue, 0.28, 0.80, 0.80),
+            }
+        }
+    }
+
+    fn shadow(&self) -> Vec<BoxShadow> {
+        if self.is_dark {
+            vec![
+                BoxShadow::new(px(0.), px(9.), hsla(0., 0., 0., 0.44)).blur_radius(px(14.)),
+                BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., 0.32)).blur_radius(px(4.)),
+            ]
+        } else {
+            vec![
+                BoxShadow::new(px(0.), px(9.), hsla(self.hue, 0.35, 0.18, 0.18))
+                    .blur_radius(px(14.)),
+                BoxShadow::new(px(0.), px(2.), hsla(self.hue, 0.30, 0.18, 0.10))
+                    .blur_radius(px(4.)),
+            ]
+        }
+    }
+}
+
 fn compute_surface_bg(
     is_dark: bool,
     menu_theme: crate::config::MenuTheme,
@@ -720,8 +854,8 @@ fn compute_surface_bg(
     menu_opacity: u8,
     theme: &gpui_kit::component::Theme,
 ) -> Background {
-    if menu_theme.uses_optical_glass() {
-        // Real optical glass themes render via a GPU `RenderImage` on a transparent canvas.
+    if menu_theme.uses_transparent_canvas() {
+        // Transparent-canvas themes paint their rounded surface & elevation shadow inside the inner frame.
         return transparent_black().into();
     }
 
@@ -785,11 +919,12 @@ fn estimate_width(
         w = w.max(top_actions.len() as f32 * 64.0 + 8.0);
     }
 
-    let theme_extra_x = match menu_theme {
-        crate::config::MenuTheme::Windows11 => 0.0,
-        crate::config::MenuTheme::Lynx => 8.0,
-        crate::config::MenuTheme::LiquidGlass => 20.0,
-        crate::config::MenuTheme::SpatialUi => 26.0,
+    let (theme_extra_x, char_w) = match menu_theme {
+        crate::config::MenuTheme::Windows11 => (0.0, 6.6),
+        crate::config::MenuTheme::Lynx => (8.0, 6.6),
+        crate::config::MenuTheme::LiquidGlass => (20.0, 6.6),
+        crate::config::MenuTheme::SpatialUi => (24.0, 6.7),
+        crate::config::MenuTheme::Material3Expressive => (28.0, 7.3),
     };
     let leading_chrome = theme_extra_x
         + match panel_leading_layout(entries) {
@@ -814,7 +949,7 @@ fn estimate_width(
                 } else {
                     0.0
                 };
-                leading_chrome + label.chars().count() as f32 * 6.6 + sc_w + cap_w
+                leading_chrome + label.chars().count() as f32 * char_w + sc_w + cap_w
             }
             MenuEntry::Submenu {
                 label, mnemonic, ..
@@ -825,7 +960,7 @@ fn estimate_width(
                 } else {
                     0.0
                 };
-                leading_chrome + 20.0 + label.chars().count() as f32 * 6.6 + cap_w
+                leading_chrome + 20.0 + label.chars().count() as f32 * char_w + cap_w
             }
             MenuEntry::Separator => 0.0,
         };
@@ -837,6 +972,7 @@ fn estimate_width(
     let max_w = match menu_theme {
         crate::config::MenuTheme::LiquidGlass => MAX_MENU_WIDTH + 16.0,
         crate::config::MenuTheme::SpatialUi => MAX_MENU_WIDTH + 24.0,
+        crate::config::MenuTheme::Material3Expressive => MAX_MENU_WIDTH + 40.0,
         _ => MAX_MENU_WIDTH,
     };
     w.clamp(MIN_SUBMENU_WIDTH, max_w).ceil()
@@ -2399,12 +2535,12 @@ impl PopupCoordinator {
         if hwnd_raw == 0 {
             return;
         }
-        let glass_style = crate::liquid_glass::GlassStyle::from_menu_theme(self.menu_theme);
-        let is_optical_glass = glass_style.is_some();
-        let (x, y, width_px, height_px) = if let Some(style) = glass_style {
-            let pad_x = (style.pad_x() * scale).round() as i32;
-            let pad_top = (style.pad_top() * scale).round() as i32;
-            let pad_bottom = (style.pad_bottom() * scale).round() as i32;
+        let shadow_pad = self.menu_theme.shadow_padding();
+        let is_transparent = shadow_pad.is_some();
+        let (x, y, width_px, height_px) = if let Some((px_pad, pt_pad, pb_pad)) = shadow_pad {
+            let pad_x = (px_pad * scale).round() as i32;
+            let pad_top = (pt_pad * scale).round() as i32;
+            let pad_bottom = (pb_pad * scale).round() as i32;
             (
                 x - pad_x,
                 y - pad_top,
@@ -2450,7 +2586,7 @@ impl PopupCoordinator {
                     // Cloak while moving/resizing/painting so DWM never flashes the previous menu's frame.
                     set_cloaked(hwnd, true);
                 }
-                if !is_optical_glass {
+                if !is_transparent {
                     // Flip to active *before* showing; flipping after makes DWM crossfade grey -> Acrylic.
                     keep_backdrop_active(hwnd);
                 }
@@ -2475,7 +2611,7 @@ impl PopupCoordinator {
                         if activate {
                             activate_hwnd(hwnd);
                         }
-                        if !is_optical_glass {
+                        if !is_transparent {
                             keep_backdrop_active(hwnd);
                         }
                         set_cloaked(hwnd, false);
@@ -2487,7 +2623,7 @@ impl PopupCoordinator {
                     if activate {
                         activate_hwnd(hwnd);
                     }
-                    if !is_optical_glass {
+                    if !is_transparent {
                         keep_backdrop_active(hwnd);
                     }
                 }
@@ -3061,6 +3197,17 @@ fn render_menu_separator(
                 .bg(divider_bg)
                 .into_any_element()
         }
+        crate::config::MenuTheme::Material3Expressive => {
+            // Bold, friendly 2px pill divider matching Material 3 Expressive geometry.
+            let my = px(((metrics.sep_height - 2.0) * 0.5).max(1.0));
+            div()
+                .mx(px(20.))
+                .h(px(2.))
+                .my(my)
+                .rounded_full()
+                .bg(divider_bg)
+                .into_any_element()
+        }
     }
 }
 
@@ -3107,6 +3254,22 @@ fn render_hotkey_keycap(
                 },
             ),
             fg.opacity(if disabled { 0.35 } else { 0.74 }),
+            px(9999.),
+        ),
+        crate::config::MenuTheme::Material3Expressive => (
+            hsla(
+                0.725,
+                if is_dark { 0.30 } else { 0.45 },
+                if is_dark { 0.24 } else { 0.88 },
+                if disabled { 0.40 } else { 1.0 },
+            ),
+            hsla(
+                0.725,
+                if is_dark { 0.34 } else { 0.36 },
+                if is_dark { 0.42 } else { 0.72 },
+                if disabled { 0.25 } else { 0.75 },
+            ),
+            fg.opacity(if disabled { 0.35 } else { 0.82 }),
             px(9999.),
         ),
         crate::config::MenuTheme::Windows11 => (
@@ -3312,6 +3475,20 @@ impl MenuPanelView {
                 px(9999.),
                 px(14.),
             ),
+            crate::config::MenuTheme::Material3Expressive => (
+                if theme.is_dark() {
+                    hsla(0.725, 0.28, 0.34, 0.65)
+                } else {
+                    hsla(0.725, 0.28, 0.80, 0.80)
+                },
+                if theme.is_dark() {
+                    hsla(0.725, 0.28, 0.24, 1.0)
+                } else {
+                    hsla(0.725, 0.45, 0.88, 1.0)
+                },
+                px(9999.),
+                px(16.),
+            ),
             crate::config::MenuTheme::Windows11 => (
                 theme
                     .foreground
@@ -3496,11 +3673,14 @@ impl Render for MenuPanelView {
             }
         });
         let glass_style = crate::liquid_glass::GlassStyle::from_menu_theme(menu_theme);
-        let is_optical_glass = glass_style.is_some();
-        let is_spatial = menu_theme == crate::config::MenuTheme::SpatialUi;
+        let is_m3_expressive = menu_theme == crate::config::MenuTheme::Material3Expressive;
+        let is_transparent_canvas = menu_theme.uses_transparent_canvas();
         let is_modern = menu_theme != crate::config::MenuTheme::Windows11;
+        let m3 = M3ExpressivePalette::resolve(is_dark, adapt_accent, accent_palette, menu_opacity);
         let hero = crate::heroui::HeroTokens::for_theme(theme);
         let metrics = MenuMetrics::for_style(compact, menu_theme);
+        let row_morph = is_m3_expressive.then_some((9.0_f32, metrics.item_radius));
+        let tile_morph = is_m3_expressive.then_some((9.0_f32, metrics.tile_radius));
         let surface_bg = compute_surface_bg(
             is_dark,
             menu_theme,
@@ -3652,6 +3832,19 @@ impl Render for MenuPanelView {
                     },
                 )
             }
+            crate::config::MenuTheme::Material3Expressive => (
+                m3.fg,
+                m3.disabled_fg,
+                m3.secondary_fg,
+                m3.icon_fg,
+                m3.check_fg,
+                m3.hover_bg,
+                Some(m3.hover_rim),
+                m3.danger_fg,
+                m3.danger_hover_bg,
+                Some(m3.danger_hover_rim),
+                m3.divider_bg,
+            ),
             crate::config::MenuTheme::Windows11 => {
                 let fg = theme.foreground;
                 let hover = fg.opacity(if is_dark {
@@ -3765,14 +3958,28 @@ impl Render for MenuPanelView {
                 // Placed at the top when opening below the cursor, or at the bottom when opening above.
                 let quick_bar = if !top_actions.is_empty() {
                     let count = top_actions.len();
-                    let mut bar = h_flex()
-                        .w_full()
-                        .h(px(metrics.top_bar_height))
-                        .px(px(metrics.row_margin_x))
-                        .py(px(3.))
-                        .when(is_modern, |this| this.gap(px(4.)))
-                        .items_center()
-                        .when(rtl, |this| this.flex_row_reverse());
+                    let mut bar = if is_m3_expressive {
+                        h_flex()
+                            .mx(px(metrics.row_margin_x))
+                            .my(px(3.))
+                            .h(px(metrics.top_bar_height - 6.0))
+                            .px(px(5.))
+                            .py(px(4.))
+                            .gap(px(4.))
+                            .rounded(px(20.))
+                            .bg(m3.surface_high)
+                            .items_center()
+                            .when(rtl, |this| this.flex_row_reverse())
+                    } else {
+                        h_flex()
+                            .w_full()
+                            .h(px(metrics.top_bar_height))
+                            .px(px(metrics.row_margin_x))
+                            .py(px(3.))
+                            .when(is_modern, |this| this.gap(px(4.)))
+                            .items_center()
+                            .when(rtl, |this| this.flex_row_reverse())
+                    };
 
                     for (idx, action) in top_actions.into_iter().enumerate() {
                         let cached_img = top_images.get(idx).and_then(|i| i.as_ref());
@@ -3818,9 +4025,10 @@ impl Render for MenuPanelView {
                             .child(icon_el)
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(if is_m3_expressive { px(11.5) } else { px(11.) })
                                     .line_height(px(13.))
-                                    .when(is_modern, |this| this.font_medium())
+                                    .when(is_m3_expressive, |this| this.font_semibold())
+                                    .when(is_modern && !is_m3_expressive, |this| this.font_medium())
                                     .text_color(btn_text_color)
                                     .child(SharedString::from(action.label)),
                             );
@@ -3842,6 +4050,7 @@ impl Render for MenuPanelView {
                                 ("top-action-hover", (idx as u64) << 32 | u64::from(action_id)),
                                 btn_hover_bg,
                                 btn_hover_rim,
+                                tile_morph,
                                 false,
                                 window,
                                 cx,
@@ -3897,16 +4106,12 @@ impl Render for MenuPanelView {
                 let leading_layout = panel_leading_layout(&items);
                 let separate_check_gutter = leading_layout == LeadingLayout::CheckAndIcon;
                 let row_px = if leading_layout == LeadingLayout::None {
-                    if is_spatial {
-                        px(16.)
-                    } else if is_optical_glass {
+                    if is_transparent_canvas {
                         px(14.)
                     } else {
                         px(12.)
                     }
-                } else if is_spatial {
-                    px(14.)
-                } else if is_optical_glass {
+                } else if is_transparent_canvas {
                     px(12.)
                 } else if is_modern {
                     px(10.)
@@ -3962,7 +4167,8 @@ impl Render for MenuPanelView {
                                 .when(rtl, |this| this.flex_row_reverse())
                                 .rounded(px(metrics.item_radius))
                                 .text_size(px(metrics.font_size))
-                                .when(is_modern, |this| this.font_medium())
+                                .when(is_m3_expressive, |this| this.font_semibold())
+                                .when(is_modern && !is_m3_expressive, |this| this.font_medium())
                                 .text_color(row_text_color);
 
                             let row = if !disabled {
@@ -4070,6 +4276,7 @@ impl Render for MenuPanelView {
                                     ("menu-item-hover", (idx as u64) << 32 | u64::from(id)),
                                     row_hover_bg,
                                     row_hover_rim,
+                                    row_morph,
                                     is_highlighted,
                                     window,
                                     cx,
@@ -4115,7 +4322,8 @@ impl Render for MenuPanelView {
                                 .when(rtl, |this| this.flex_row_reverse())
                                 .rounded(px(metrics.item_radius))
                                 .text_size(px(metrics.font_size))
-                                .when(is_modern, |this| this.font_medium())
+                                .when(is_m3_expressive, |this| this.font_semibold())
+                                .when(is_modern && !is_m3_expressive, |this| this.font_medium())
                                 .text_color(if !can_open { disabled_fg } else { fg });
 
                             let row = if can_open {
@@ -4215,6 +4423,7 @@ impl Render for MenuPanelView {
                                     ("menu-sub-hover", idx),
                                     hover_bg,
                                     hover_rim,
+                                    row_morph,
                                     is_highlighted,
                                     window,
                                     cx,
@@ -4275,7 +4484,7 @@ impl Render for MenuPanelView {
                 let hwnd_raw = self.hwnd_raw;
                 let win_gen = Arc::clone(&self.win_gen);
                 let activate = self.pending_activate.load(Ordering::Acquire);
-                let restore_acrylic = !is_optical_glass;
+                let restore_acrylic = !is_transparent_canvas;
                 cx.foreground_executor()
                     .spawn(async move {
                         if win_gen.load(Ordering::Acquire) == pending_gen {
@@ -4340,11 +4549,20 @@ impl Render for MenuPanelView {
             body
         };
 
-        if let Some(style) = glass_style {
+        if let Some((pad_x, pad_top, pad_bottom)) = menu_theme.shadow_padding() {
+            let corner_radius = glass_style
+                .map(crate::liquid_glass::GlassStyle::corner_radius)
+                .unwrap_or(crate::ui_tweaks::M3_EXPRESSIVE_PANEL_RADIUS_PX);
             let inner = div()
-                .id(("lynxmenu-glass-inner", level))
+                .id(("lynxmenu-floating-inner", level))
                 .size_full()
-                .rounded(px(style.corner_radius()))
+                .rounded(px(corner_radius))
+                .when(is_m3_expressive, |this| {
+                    this.bg(m3.surface)
+                        .border_1()
+                        .border_color(m3.outline)
+                        .shadow(m3.shadow())
+                })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 });
@@ -4377,10 +4595,10 @@ impl Render for MenuPanelView {
                 .child(
                     div()
                         .size_full()
-                        .pl(px(style.pad_x()))
-                        .pr(px(style.pad_x()))
-                        .pt(px(style.pad_top()))
-                        .pb(px(style.pad_bottom()))
+                        .pl(px(pad_x))
+                        .pr(px(pad_x))
+                        .pt(px(pad_top))
+                        .pb(px(pad_bottom))
                         .child(inner.child(body)),
                 )
                 .into_any_element();
@@ -4445,6 +4663,24 @@ mod tests {
 
         let (x2, y2, _) = place_rect(500, 950, 272, 120, work, 0, Some(flip));
         assert_eq!((x2, y2), (500, 830));
+    }
+
+    #[test]
+    fn m3_expressive_palette_uses_iris_default_and_adapts_windows_accent() {
+        let default_dark = M3ExpressivePalette::resolve(true, false, None, 65);
+        let default_light = M3ExpressivePalette::resolve(false, false, None, 65);
+        assert!((default_dark.hue - 0.725).abs() < 1e-4);
+        assert!(default_dark.surface.l < 0.25 && default_dark.fg.l > 0.85);
+        assert!(default_light.surface.l > 0.90 && default_light.fg.l < 0.25);
+
+        let green_accent = crate::registry::WindowsAccentPalette {
+            dark: (20, 140, 60),
+            light: (60, 200, 100),
+            hint_dark: (110, 230, 150),
+            hint_light: (15, 110, 45),
+        };
+        let adapted = M3ExpressivePalette::resolve(true, true, Some(green_accent), 80);
+        assert!((adapted.hue - 0.725).abs() > 0.15);
     }
 
     #[test]

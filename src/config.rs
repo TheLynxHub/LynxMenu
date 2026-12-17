@@ -35,14 +35,16 @@ pub enum MenuTheme {
     Lynx,
     LiquidGlass,
     SpatialUi,
+    Material3Expressive,
 }
 
 impl MenuTheme {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Windows11,
         Self::Lynx,
         Self::LiquidGlass,
         Self::SpatialUi,
+        Self::Material3Expressive,
     ];
 
     pub const fn display_label(self, s: &'static crate::i18n::Strings) -> &'static str {
@@ -51,12 +53,33 @@ impl MenuTheme {
             Self::Lynx => s.menu_theme_lynx,
             Self::LiquidGlass => s.menu_theme_liquid_glass,
             Self::SpatialUi => s.menu_theme_spatial_ui,
+            Self::Material3Expressive => s.menu_theme_material3_expressive,
         }
     }
 
-    /// Whether this theme renders via the custom pure-alpha optical glass surface instead of DWM Acrylic.
+    /// Whether this theme renders via the custom optical glass pixel shader (`src/liquid_glass.rs`).
     pub const fn uses_optical_glass(self) -> bool {
         matches!(self, Self::LiquidGlass | Self::SpatialUi)
+    }
+
+    /// Whether this theme uses a pure-alpha transparent HWND canvas (custom corners & drop shadow)
+    /// instead of Windows 11 DWM Acrylic.
+    pub const fn uses_transparent_canvas(self) -> bool {
+        matches!(
+            self,
+            Self::LiquidGlass | Self::SpatialUi | Self::Material3Expressive
+        )
+    }
+
+    /// Transparent outer padding `(pad_x, pad_top, pad_bottom)` in logical px reserved for custom
+    /// elevation shadows on transparent-canvas themes.
+    pub const fn shadow_padding(self) -> Option<(f32, f32, f32)> {
+        match self {
+            Self::LiquidGlass => Some((20.0, 14.0, 28.0)),
+            Self::SpatialUi => Some((22.0, 16.0, 34.0)),
+            Self::Material3Expressive => Some((18.0, 12.0, 28.0)),
+            Self::Windows11 | Self::Lynx => None,
+        }
     }
 }
 

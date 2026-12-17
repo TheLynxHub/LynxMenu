@@ -34,6 +34,14 @@ pub const LYNX_POPUP_ITEM_RADIUS_PX: f32 = 11.0;
 /// Corner radius (px) for Lynx (HeroUI-inspired) context menu items in Compact density.
 pub const LYNX_POPUP_ITEM_RADIUS_COMPACT_PX: f32 = 9.0;
 
+/// Corner radius (px) for Material 3 Expressive popup menu container (concentric with 8px inset + pill rows).
+pub const M3_EXPRESSIVE_PANEL_RADIUS_PX: f32 = 24.0;
+
+/// Underdamped Material 3 Expressive fast spatial spring (`zeta ~ 0.50`) for pill shape morphing.
+pub fn m3_expressive_spring() -> SpringConfig {
+    SpringConfig::new(480.0, 22.0, 1.0)
+}
+
 /// Windows 11 DWM corner style for the context menu popup window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -137,12 +145,15 @@ fn spring_for_ms(ms: u64) -> SpringConfig {
     SpringConfig::new(omega * omega, 2.0 * omega, 1.0)
 }
 
-/// Animates both `hover_bg` and an optional specular 1px `hover_rim` border color cleanly on hover.
+/// Animates `hover_bg`, an optional 1px `hover_rim`, and an optional `(rest_radius, hover_radius)`
+/// shape morph (using Material 3 Expressive's underdamped spring when morphing) cleanly on hover.
+#[allow(clippy::too_many_arguments)]
 pub fn animated_hover_surface(
     el: Stateful<Div>,
     id: impl Into<ElementId>,
     hover_bg: Hsla,
     hover_rim: Option<Hsla>,
+    morph_radius: Option<(f32, f32)>,
     force_active: bool,
     window: &mut Window,
     cx: &mut App,
@@ -152,7 +163,7 @@ pub fn animated_hover_surface(
     } else {
         el
     };
-    if HOVER_IN_MS == 0 && HOVER_OUT_MS == 0 {
+    if HOVER_IN_MS == 0 && HOVER_OUT_MS == 0 && morph_radius.is_none() {
         let el = el
             .bg(if force_active {
                 hover_bg
@@ -179,13 +190,18 @@ pub fn animated_hover_surface(
     let id = id.into();
     let hover_state = window.use_keyed_state(id.clone(), cx, |_, _| false);
     let is_hovered = *hover_state.read(cx) || force_active;
-    let duration_ms = if is_hovered {
-        HOVER_IN_MS
+    let spring_cfg = if morph_radius.is_some() {
+        m3_expressive_spring()
     } else {
-        HOVER_OUT_MS
+        let duration_ms = if is_hovered {
+            HOVER_IN_MS
+        } else {
+            HOVER_OUT_MS
+        };
+        spring_for_ms(duration_ms)
     };
     let target = if is_hovered { 1.0_f32 } else { 0.0_f32 };
-    let spring = SpringAnimation::new(spring_for_ms(duration_ms)).to(target);
+    let spring = SpringAnimation::new(spring_cfg).to(target);
 
     el.on_hover(move |hovered, _, cx| {
         hover_state.update(cx, |state, cx| {
@@ -195,11 +211,17 @@ pub fn animated_hover_surface(
             }
         });
     })
-    .with_spring(id, spring, move |this, t| {
-        let t = t.clamp(0.0, 1.0);
-        let this = this.bg(hover_bg.opacity(t));
-        if let Some(rim) = hover_rim {
-            this.border_color(rim.opacity(t))
+    .with_spring(id, spring, move |this, raw_t| {
+        let color_t = raw_t.clamp(0.0, 1.0);
+        let this = this.bg(hover_bg.opacity(color_t));
+        let this = if let Some(rim) = hover_rim {
+            this.border_color(rim.opacity(color_t))
+        } else {
+            this
+        };
+        if let Some((r0, r1)) = morph_radius {
+            let r = (r0 + (r1 - r0) * raw_t).clamp(r0.min(r1), r0.max(r1) + 4.0);
+            this.rounded(px(r))
         } else {
             this
         }
