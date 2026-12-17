@@ -641,7 +641,9 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                 setting_row(
                     s.menu_theme_title,
                     s.menu_theme_desc,
-                    HeroSelect::new(&app.menu_theme_select).w(rems(13.5)),
+                    HeroSelect::new(&app.menu_theme_select)
+                        .w(rems(13.5))
+                        .menu_max_h(px(350.)),
                     theme,
                     rtl,
                 )

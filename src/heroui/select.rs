@@ -395,7 +395,6 @@ impl RenderOnce for HeroSelect {
                 .max_h(self.menu_max_h)
                 .overflow_y_scroll()
                 .track_scroll(&scroll_handle)
-                .p(px(6.)) // p-1.5
                 .gap_1();
 
             for (ix, label) in items.into_iter().enumerate() {
@@ -468,6 +467,7 @@ impl RenderOnce for HeroSelect {
                     state_for_down.update(cx, |s, cx| s.move_highlight(1, cx));
                 })
                 .w(popover_width)
+                .p(px(6.)) // p-1.5 outside scroll viewport so scrolled items clip inside the rounded frame
                 .rounded(popover_radius)
                 .bg(tokens.overlay)
                 .text_color(tokens.overlay_foreground)

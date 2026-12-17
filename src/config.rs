@@ -43,12 +43,12 @@ pub enum MenuTheme {
 
 impl MenuTheme {
     pub const ALL: [Self; 8] = [
-        Self::Windows11,
         Self::Lynx,
+        Self::Windows11,
         Self::LiquidGlass,
         Self::SpatialUi,
-        Self::Material3Expressive,
         Self::BentoGrid,
+        Self::Material3Expressive,
         Self::Minimalist,
         Self::TerminalMono,
     ];
