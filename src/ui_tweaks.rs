@@ -43,6 +43,9 @@ pub const BENTO_TRAY_RADIUS_PX: f32 = 18.0;
 /// Corner radius (px) for each Bento Grid section card & quick-action tile module.
 pub const BENTO_CARD_RADIUS_PX: f32 = 11.0;
 
+/// Corner radius (px) for Minimalist / Calm UI popup frame (crisp, quiet architectural corners).
+pub const MINIMALIST_PANEL_RADIUS_PX: f32 = 6.0;
+
 /// Underdamped Material 3 Expressive fast spatial spring (`zeta ~ 0.50`) for pill shape morphing.
 pub fn m3_expressive_spring() -> SpringConfig {
     SpringConfig::new(480.0, 22.0, 1.0)
