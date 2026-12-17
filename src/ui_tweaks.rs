@@ -27,7 +27,7 @@ pub const SETTINGS_CARD_RADIUS_PX: f32 = 16.0;
 pub const CORNER_RADIUS_LG_PX: f32 = 12.0;
 
 /// Corner radius (px) for context menu items, submenu items, top-bar buttons, and keycaps.
-pub const POPUP_ITEM_RADIUS_PX: f32 = 10.0;
+pub const POPUP_ITEM_RADIUS_PX: f32 = 8.0;
 
 /// Windows 11 DWM corner style for the context menu popup window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
