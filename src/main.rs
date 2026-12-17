@@ -10,6 +10,7 @@ mod shell_menu;
 mod taskbar_menu;
 mod tray;
 mod ui;
+mod ui_tweaks;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -90,6 +91,7 @@ fn apply_theme_preference(
     }
     Theme::update(cx, |theme| {
         theme.tokens.background = theme.transparent.into();
+        ui_tweaks::apply_theme(theme);
     });
 }
 

@@ -1,0 +1,184 @@
+//! Global UI tweaks — edit the constants below and rebuild to tune LynxMenu's look and feel.
+//!
+//! These are developer/owner constants (not exposed in the end-user settings UI).
+
+use gpui_kit::component::Theme;
+use gpui_kit::{
+    AnimationExt as _, AnyElement, App, Div, ElementId, Hsla, InteractiveElement as _,
+    IntoElement as _, SpringAnimation, SpringConfig, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, px, transparent_black,
+};
+use windows::Win32::Graphics::Dwm::{
+    DWM_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
+};
+
+// ---------------------------------------------------------------------------
+// Corner radius & rounding
+// ---------------------------------------------------------------------------
+
+/// Global corner radius (px) for `Button`, `Select`, `SidebarMenuItem`, etc.
+/// (`key_cap` uses half of this value.)
+pub const CORNER_RADIUS_PX: f32 = 10.0;
+
+/// Corner radius (px) for the grouped settings card containers in the Settings window.
+pub const SETTINGS_CARD_RADIUS_PX: f32 = 16.0;
+
+/// Global large corner radius (px) for dialogs, notifications, and large overlays.
+pub const CORNER_RADIUS_LG_PX: f32 = 12.0;
+
+/// Corner radius (px) for context menu items, submenu items, top-bar buttons, and keycaps.
+pub const POPUP_ITEM_RADIUS_PX: f32 = 10.0;
+
+/// Windows 11 DWM corner style for the context menu popup window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum PopupWindowRounding {
+    /// Standard Windows 11 8px rounded corners (`DWMWCP_ROUND`).
+    Round,
+    /// Subtle 4px rounded corners (`DWMWCP_ROUNDSMALL`).
+    RoundSmall,
+    /// Square corners (`DWMWCP_DONOTROUND`).
+    DoNotRound,
+}
+
+impl PopupWindowRounding {
+    pub const fn dwm_preference(self) -> DWM_WINDOW_CORNER_PREFERENCE {
+        match self {
+            Self::Round => DWM_WINDOW_CORNER_PREFERENCE(DWMWCP_ROUND.0),
+            Self::RoundSmall => DWM_WINDOW_CORNER_PREFERENCE(DWMWCP_ROUNDSMALL.0),
+            Self::DoNotRound => DWM_WINDOW_CORNER_PREFERENCE(DWMWCP_DONOTROUND.0),
+        }
+    }
+}
+
+pub const POPUP_WINDOW_ROUNDING: PopupWindowRounding = PopupWindowRounding::Round;
+
+// ---------------------------------------------------------------------------
+// Hover background animation (in & out speeds) & highlight opacity
+// ---------------------------------------------------------------------------
+
+/// Duration (ms) for hover background color to animate IN (`0` = instant).
+pub const HOVER_IN_MS: u64 = 25;
+
+/// Duration (ms) for hover background color to animate OUT (`0` = instant).
+pub const HOVER_OUT_MS: u64 = 50;
+
+/// Context menu item hover highlight opacity in dark mode (`0.0`..`1.0`).
+pub const POPUP_HOVER_OPACITY_DARK: f32 = 0.08;
+
+/// Context menu item hover highlight opacity in light mode (`0.0`..`1.0`).
+pub const POPUP_HOVER_OPACITY_LIGHT: f32 = 0.05;
+
+// ---------------------------------------------------------------------------
+// Useful global UI tweaks
+// ---------------------------------------------------------------------------
+
+/// Base font size (px) for the Settings window.
+pub const BASE_FONT_SIZE_PX: f32 = 16.0;
+
+/// Whether keyboard-focused controls draw an outer focus ring.
+pub const FOCUS_RING_ENABLED: bool = true;
+
+/// Hover delay (ms) before opening a cascading submenu.
+pub const POPUP_SUBMENU_OPEN_DELAY_MS: u64 = 75;
+
+/// Hover delay (ms) before closing an open submenu when moving off its parent row.
+pub const POPUP_SUBMENU_CLOSE_DELAY_MS: u64 = 160;
+
+/// Context menu separator line opacity in dark mode.
+pub const POPUP_DIVIDER_OPACITY_DARK: f32 = 0.09;
+
+/// Context menu separator line opacity in light mode.
+pub const POPUP_DIVIDER_OPACITY_LIGHT: f32 = 0.08;
+
+/// Settings card surface opacity in dark mode (scaled by user Window Opacity).
+pub const SETTINGS_CARD_OPACITY_DARK: f32 = 0.45;
+
+/// Settings card surface opacity in light mode (scaled by user Window Opacity).
+pub const SETTINGS_CARD_OPACITY_LIGHT: f32 = 0.75;
+
+/// Settings card border opacity.
+pub const SETTINGS_BORDER_OPACITY: f32 = 0.65;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// Applies global theme tokens (`radius`, `radius_lg`, `font_size`, `focus_ring`).
+pub fn apply_theme(theme: &mut Theme) {
+    theme.radius = px(CORNER_RADIUS_PX);
+    theme.radius_lg = px(CORNER_RADIUS_LG_PX);
+    theme.font_size = px(BASE_FONT_SIZE_PX);
+    theme.focus_ring = FOCUS_RING_ENABLED;
+}
+
+/// Critically damped spring tuned to settle in approximately `ms` milliseconds.
+fn spring_for_ms(ms: u64) -> SpringConfig {
+    let secs = (ms.max(1) as f32) / 1000.0;
+    let omega = 8.5 / secs;
+    SpringConfig::new(omega * omega, 2.0 * omega, 1.0)
+}
+
+/// Animates `hover_bg` in over `HOVER_IN_MS` and out over `HOVER_OUT_MS` on hover or `force_active`.
+pub fn animated_hover_bg(
+    el: Stateful<Div>,
+    id: impl Into<ElementId>,
+    hover_bg: Hsla,
+    force_active: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    if HOVER_IN_MS == 0 && HOVER_OUT_MS == 0 {
+        return el
+            .bg(if force_active {
+                hover_bg
+            } else {
+                transparent_black()
+            })
+            .hover(move |s| s.bg(hover_bg))
+            .into_any_element();
+    }
+
+    let id = id.into();
+    let hover_state = window.use_keyed_state(id.clone(), cx, |_, _| false);
+    let is_hovered = *hover_state.read(cx) || force_active;
+    let duration_ms = if is_hovered {
+        HOVER_IN_MS
+    } else {
+        HOVER_OUT_MS
+    };
+    let target = if is_hovered { 1.0_f32 } else { 0.0_f32 };
+    let spring = SpringAnimation::new(spring_for_ms(duration_ms)).to(target);
+
+    el.on_hover(move |hovered, _, cx| {
+        hover_state.update(cx, |state, cx| {
+            if *state != *hovered {
+                *state = *hovered;
+                cx.notify();
+            }
+        });
+    })
+    .with_spring(id, spring, move |this, t| {
+        this.bg(hover_bg.opacity(t.clamp(0.0, 1.0)))
+    })
+    .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spring_for_ms_is_critically_damped_and_finite() {
+        for ms in [0, 1, 75, 150, 300] {
+            let cfg = spring_for_ms(ms);
+            assert!(cfg.stiffness.is_finite() && cfg.stiffness > 0.0);
+            assert!(cfg.damping.is_finite() && cfg.damping > 0.0);
+            let (_, zeta) = cfg.canonical();
+            assert!(
+                (zeta - 1.0).abs() < 1e-4,
+                "expected critical damping, got {zeta}"
+            );
+        }
+    }
+}

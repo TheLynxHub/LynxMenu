@@ -1207,19 +1207,21 @@ fn settings_card(
     rtl: bool,
     window_opacity: u8,
 ) -> impl IntoElement {
-    let border = theme.border.opacity(0.85);
+    let border = theme.border.opacity(crate::ui_tweaks::SETTINGS_BORDER_OPACITY);
     let card_bg = if theme.is_dark() {
-        theme
-            .secondary
-            .opacity(scaled_surface_opacity(window_opacity, 0.55))
+        theme.secondary.opacity(scaled_surface_opacity(
+            window_opacity,
+            crate::ui_tweaks::SETTINGS_CARD_OPACITY_DARK,
+        ))
     } else {
-        theme
-            .popover
-            .opacity(scaled_surface_opacity(window_opacity, 0.92))
+        theme.popover.opacity(scaled_surface_opacity(
+            window_opacity,
+            crate::ui_tweaks::SETTINGS_CARD_OPACITY_LIGHT,
+        ))
     };
     let card = v_flex()
         .w_full()
-        .rounded(theme.radius)
+        .rounded(px(crate::ui_tweaks::SETTINGS_CARD_RADIUS_PX))
         .bg(card_bg)
         .text_color(theme.foreground)
         .border_1()

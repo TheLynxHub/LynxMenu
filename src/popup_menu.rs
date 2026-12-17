@@ -27,7 +27,7 @@ use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_TRANSIENTWINDOW,
     DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_COLOR_DEFAULT, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_ROUND, DwmSetWindowAttribute,
+    DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, RDW_INVALIDATE,
@@ -94,8 +94,8 @@ impl MenuMetrics {
 }
 const SUBMENU_OVERLAP: f32 = 2.0;
 const PRESHOW_WATCHDOG_MS: u64 = 900;
-const SUBMENU_OPEN_DELAY_MS: u64 = 120;
-const SUBMENU_CLOSE_DELAY_MS: u64 = 160;
+const SUBMENU_OPEN_DELAY_MS: u64 = crate::ui_tweaks::POPUP_SUBMENU_OPEN_DELAY_MS;
+const SUBMENU_CLOSE_DELAY_MS: u64 = crate::ui_tweaks::POPUP_SUBMENU_CLOSE_DELAY_MS;
 const MAX_ICON_CACHE: usize = 256;
 
 /// Handle to the pre-warmed cascading popup window pool (root + up to 3 nested submenu levels).
@@ -354,7 +354,7 @@ fn extract_hwnd_raw(window: &Window) -> isize {
 /// swaps GPUI's plain accent blur for the real Win11 menu material (`DWMSBT_TRANSIENTWINDOW`):
 /// only it has Acrylic's luminosity/saturation layer, which `SrcOver` tints can't reproduce.
 fn configure_persistent_dwm(hwnd: HWND) {
-    let corner = DWM_WINDOW_CORNER_PREFERENCE(DWMWCP_ROUND.0);
+    let corner = crate::ui_tweaks::POPUP_WINDOW_ROUNDING.dwm_preference();
     let disable_transitions = BOOL(1);
     let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW;
     disable_accent_blur(hwnd);
@@ -2628,7 +2628,7 @@ fn render_hotkey_keycap(mnemonic: char, disabled: bool, fg: Hsla, is_dark: bool)
         .px(px(5.))
         .items_center()
         .justify_center()
-        .rounded(px(4.))
+        .rounded(px(crate::ui_tweaks::POPUP_ITEM_RADIUS_PX))
         .bg(bg)
         .border_1()
         .border_color(border)
@@ -2795,8 +2795,21 @@ impl MenuPanelView {
                             .px(px(8.))
                             .gap(px(12.))
                             .items_center()
-                            .child(div().w(px(16.)).h(px(16.)).rounded(px(4.)).bg(skel).flex_shrink_0())
-                            .child(div().w(px(*w)).h(px(10.)).rounded(px(4.)).bg(skel)),
+                            .child(
+                                div()
+                                    .w(px(16.))
+                                    .h(px(16.))
+                                    .rounded(px(crate::ui_tweaks::POPUP_ITEM_RADIUS_PX))
+                                    .bg(skel)
+                                    .flex_shrink_0(),
+                            )
+                            .child(
+                                div()
+                                    .w(px(*w))
+                                    .h(px(10.))
+                                    .rounded(px(crate::ui_tweaks::POPUP_ITEM_RADIUS_PX))
+                                    .bg(skel),
+                            ),
                     );
                 }
             }
@@ -2839,7 +2852,7 @@ fn wrap_staggered(
 }
 
 impl Render for MenuPanelView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let is_dark = theme.is_dark();
         let level = self.level;
@@ -2930,8 +2943,16 @@ impl Render for MenuPanelView {
         let disabled_fg = fg.opacity(0.38);
         let secondary_fg = fg.opacity(0.62);
         let icon_fg = fg.opacity(0.90);
-        let hover_bg = fg.opacity(if is_dark { 0.08 } else { 0.05 });
-        let divider_bg = fg.opacity(if is_dark { 0.09 } else { 0.08 });
+        let hover_bg = fg.opacity(if is_dark {
+            crate::ui_tweaks::POPUP_HOVER_OPACITY_DARK
+        } else {
+            crate::ui_tweaks::POPUP_HOVER_OPACITY_LIGHT
+        });
+        let divider_bg = fg.opacity(if is_dark {
+            crate::ui_tweaks::POPUP_DIVIDER_OPACITY_DARK
+        } else {
+            crate::ui_tweaks::POPUP_DIVIDER_OPACITY_LIGHT
+        });
 
         enum PanelSnapshot {
             Hidden,
@@ -3028,14 +3049,15 @@ impl Render for MenuPanelView {
                             btn_icon_color,
                         );
 
+                        let top_id = ("top-action", (idx as u64) << 32 | u64::from(action_id));
                         let btn = v_flex()
-                            .id(("top-action", (idx as u64) << 32 | u64::from(action_id)))
+                            .id(top_id)
                             .flex_1()
                             .h_full()
                             .items_center()
                             .justify_center()
                             .gap(px(4.))
-                            .rounded(px(4.))
+                            .rounded(px(crate::ui_tweaks::POPUP_ITEM_RADIUS_PX))
                             .bg(transparent_black())
                             .child(icon_el)
                             .child(
@@ -3047,7 +3069,7 @@ impl Render for MenuPanelView {
                             );
 
                         let btn = if !action.disabled {
-                            btn.hover(move |s| s.bg(hover_bg))
+                            let btn = btn
                                 .on_mouse_move(cx.listener(|this, _, _, cx| {
                                     this.coordinator.update(cx, |coord, cx| {
                                         coord.on_hover_top_bar(cx);
@@ -3057,9 +3079,17 @@ impl Render for MenuPanelView {
                                     this.coordinator.update(cx, |coord, cx| {
                                         coord.activate_item(action_id, cx);
                                     });
-                                }))
+                                }));
+                            crate::ui_tweaks::animated_hover_bg(
+                                btn,
+                                ("top-action-hover", (idx as u64) << 32 | u64::from(action_id)),
+                                hover_bg,
+                                false,
+                                window,
+                                cx,
+                            )
                         } else {
-                            btn
+                            btn.into_any_element()
                         };
 
                         bar = bar.child(btn);
@@ -3130,29 +3160,23 @@ impl Render for MenuPanelView {
                                 .items_center()
                                 .justify_between()
                                 .when(rtl, |this| this.flex_row_reverse())
-                                .rounded(px(4.))
+                                .rounded(px(crate::ui_tweaks::POPUP_ITEM_RADIUS_PX))
                                 .text_size(px(metrics.font_size))
-                                .text_color(if disabled { disabled_fg } else { fg })
-                                .bg(if is_highlighted && !disabled {
-                                    hover_bg
-                                } else {
-                                    transparent_black()
-                                });
+                                .text_color(if disabled { disabled_fg } else { fg });
 
                             let row = if !disabled {
-                                row.hover(move |s| s.bg(hover_bg))
-                                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                                        this.coordinator.update(cx, |coord, cx| {
-                                            coord.on_hover_row(level, idx, cx);
-                                        });
-                                    }))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.coordinator.update(cx, |coord, cx| {
-                                            coord.activate_item(id, cx);
-                                        });
-                                    }))
+                                row.on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                    this.coordinator.update(cx, |coord, cx| {
+                                        coord.on_hover_row(level, idx, cx);
+                                    });
+                                }))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.coordinator.update(cx, |coord, cx| {
+                                        coord.activate_item(id, cx);
+                                    });
+                                }))
                             } else {
-                                row
+                                row.bg(transparent_black())
                             };
 
                             let display_mnemonic = (show_underline || show_accent).then_some(mnemonic).flatten();
@@ -3234,7 +3258,18 @@ impl Render for MenuPanelView {
                             } else {
                                 row
                             };
-                            let row = row.into_any_element();
+                            let row = if !disabled {
+                                crate::ui_tweaks::animated_hover_bg(
+                                    row,
+                                    ("menu-item-hover", (idx as u64) << 32 | u64::from(id)),
+                                    hover_bg,
+                                    is_highlighted,
+                                    window,
+                                    cx,
+                                )
+                            } else {
+                                row.into_any_element()
+                            };
                             list = list.child(if stagger {
                                 let el = wrap_staggered(
                                     row,
@@ -3271,29 +3306,23 @@ impl Render for MenuPanelView {
                                 .items_center()
                                 .justify_between()
                                 .when(rtl, |this| this.flex_row_reverse())
-                                .rounded(px(4.))
+                                .rounded(px(crate::ui_tweaks::POPUP_ITEM_RADIUS_PX))
                                 .text_size(px(metrics.font_size))
-                                .text_color(if !can_open { disabled_fg } else { fg })
-                                .bg(if is_highlighted && can_open {
-                                    hover_bg
-                                } else {
-                                    transparent_black()
-                                });
+                                .text_color(if !can_open { disabled_fg } else { fg });
 
                             let row = if can_open {
-                                row.hover(move |s| s.bg(hover_bg))
-                                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                                        this.coordinator.update(cx, |coord, cx| {
-                                            coord.on_hover_row(level, idx, cx);
-                                        });
-                                    }))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.coordinator.update(cx, |coord, cx| {
-                                            coord.open_submenu_at(level, idx, false, cx);
-                                        });
-                                    }))
+                                row.on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                    this.coordinator.update(cx, |coord, cx| {
+                                        coord.on_hover_row(level, idx, cx);
+                                    });
+                                }))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.coordinator.update(cx, |coord, cx| {
+                                        coord.open_submenu_at(level, idx, false, cx);
+                                    });
+                                }))
                             } else {
-                                row
+                                row.bg(transparent_black())
                             };
 
                             let display_mnemonic = (show_underline || show_accent).then_some(mnemonic).flatten();
@@ -3371,7 +3400,19 @@ impl Render for MenuPanelView {
                                 .size(px(12.))
                                 .text_color(if !can_open { disabled_fg } else { secondary_fg }),
                             );
-                            let row = row.child(sub_left).child(sub_right).into_any_element();
+                            let row = row.child(sub_left).child(sub_right);
+                            let row = if can_open {
+                                crate::ui_tweaks::animated_hover_bg(
+                                    row,
+                                    ("menu-sub-hover", idx),
+                                    hover_bg,
+                                    is_highlighted,
+                                    window,
+                                    cx,
+                                )
+                            } else {
+                                row.into_any_element()
+                            };
                             list = list.child(if stagger {
                                 let el = wrap_staggered(
                                     row,
