@@ -1,23 +1,26 @@
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{LogicalStyledExt as _, StyledExt as _, motion::transition};
+use gpui_kit::base::{
+    InteractiveElementExt as _, LogicalStyledExt as _, Scrollbar, ScrollbarPlacement,
+    StyledExt as _, motion::transition,
+};
 use gpui_kit::component::{
     ActiveTheme as _, Theme, TitleBar, WindowExt as _, button::ButtonVariant, h_flex,
-    notification::Notification, scroll::ScrollableElement as _, slider::SliderState,
-    status_bar::StatusBar, tooltip::Tooltip, v_flex,
+    notification::Notification, slider::SliderState, status_bar::StatusBar, tooltip::Tooltip,
+    v_flex,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, Context, ElementId, Entity, Hsla,
-    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Rgba, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Rgba, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
     prelude::FluentBuilder as _, px, rems,
 };
 
 use crate::heroui::{
     HeroAlert, HeroButton, HeroCard, HeroChip, HeroChipColor, HeroChipVariant,
     HeroDescriptionList, HeroKbd, HeroListBox, HeroListBoxItem, HeroListBoxSection, HeroMotion,
-    HeroSelect, HeroSlider, HeroSwitch, HeroTabItem, HeroTabs, HeroTokens,
+    HeroScrollShadow, HeroSelect, HeroSlider, HeroSwitch, HeroTabItem, HeroTabs, HeroTokens,
 };
 use crate::{
     LynxMenuApp, NavAppearance, NavGeneral, NavShortcuts, NavSystem, QuitApp, i18n::Strings,
@@ -276,9 +279,17 @@ fn render_main_pane(
             current.1
         }
     };
+    let page_scroll = window
+        .use_keyed_state(("lynx-page-scroll", page as usize), cx, |_, _| {
+            ScrollHandle::new()
+        })
+        .read(cx)
+        .clone();
     let theme = cx.theme();
     let hero = HeroTokens::for_theme(theme);
     let pane_bg = window_surface_bg(theme, app.window_opacity, 0.84);
+    // Keep edge fade strong enough to dissolve clipped cards while respecting Acrylic opacity.
+    let scroll_fade_bg = hero.background.opacity(1.0 - (1.0 - pane_bg.a) * 0.35);
     v_flex()
         .flex_1()
         .min_w_0()
@@ -325,31 +336,55 @@ fn render_main_pane(
         )
         .child(
             v_flex()
+                .relative()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scrollbar()
-                .id(("page-scroll", page as usize))
-                .child(h_flex().w_full().justify_center().child({
-                    let page_container = v_flex()
+                .w_full()
+                .child(
+                    v_flex()
+                        .id(("page-scroll", page as usize))
+                        .flex_1()
+                        .min_h_0()
                         .w_full()
-                        .max_w(rems(46.))
-                        .px_6()
-                        .py_5()
-                        .gap_6()
-                        .child(page_body);
-                    if !reduce_motion {
-                        page_container
-                            .with_animation(
-                                ElementId::NamedInteger("lynx-page-enter".into(), anim_epoch),
-                                Animation::new(Duration::from_millis(200))
-                                    .with_easing(HeroMotion::ease_out_fluid_fn()),
-                                |this, delta| this.opacity(delta).mt(px(6.0 * (1.0 - delta))),
-                            )
-                            .into_any_element()
-                    } else {
-                        page_container.into_any_element()
-                    }
-                })),
+                        .overflow_y_scroll()
+                        .lock_scroll_axis()
+                        .track_scroll(&page_scroll)
+                        .child(h_flex().w_full().justify_center().child({
+                            let page_container = v_flex()
+                                .w_full()
+                                .max_w(rems(46.))
+                                .px_6()
+                                .py_5()
+                                .gap_6()
+                                .child(page_body);
+                            if !reduce_motion {
+                                page_container
+                                    .with_animation(
+                                        ElementId::NamedInteger("lynx-page-enter".into(), anim_epoch),
+                                        Animation::new(Duration::from_millis(200))
+                                            .with_easing(HeroMotion::ease_out_fluid_fn()),
+                                        |this, delta| this.opacity(delta).mt(px(6.0 * (1.0 - delta))),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                page_container.into_any_element()
+                            }
+                        })),
+                )
+                .child(
+                    HeroScrollShadow::vertical(&page_scroll)
+                        .size(px(48.))
+                        .fade_color(scroll_fade_bg),
+                )
+                .child(
+                    Scrollbar::vertical(&page_scroll)
+                        .id(("page-scrollbar", page as usize))
+                        .placement(if rtl {
+                            ScrollbarPlacement::BottomLeft
+                        } else {
+                            ScrollbarPlacement::BottomRight
+                        }),
+                ),
         )
 }
 
