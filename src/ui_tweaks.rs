@@ -28,6 +28,12 @@ pub const CORNER_RADIUS_LG_PX: f32 = 24.0;
 /// Corner radius (px) for context menu items, submenu items, top-bar buttons, and keycaps.
 pub const POPUP_ITEM_RADIUS_PX: f32 = 8.0;
 
+/// Corner radius (px) for Lynx (HeroUI-inspired) context menu items in Standard density.
+pub const LYNX_POPUP_ITEM_RADIUS_PX: f32 = 11.0;
+
+/// Corner radius (px) for Lynx (HeroUI-inspired) context menu items in Compact density.
+pub const LYNX_POPUP_ITEM_RADIUS_COMPACT_PX: f32 = 9.0;
+
 /// Windows 11 DWM corner style for the context menu popup window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -68,6 +74,12 @@ pub const POPUP_HOVER_OPACITY_DARK: f32 = 0.08;
 /// Context menu item hover highlight opacity in light mode (`0.0`..`1.0`).
 pub const POPUP_HOVER_OPACITY_LIGHT: f32 = 0.05;
 
+/// Lynx theme menu item hover pill opacity (`--default` over Acrylic) in dark mode.
+pub const LYNX_POPUP_HOVER_OPACITY_DARK: f32 = 0.72;
+
+/// Lynx theme menu item hover pill opacity (`--default` over Acrylic) in light mode.
+pub const LYNX_POPUP_HOVER_OPACITY_LIGHT: f32 = 0.84;
+
 // ---------------------------------------------------------------------------
 // Useful global UI tweaks
 // ---------------------------------------------------------------------------
@@ -89,6 +101,12 @@ pub const POPUP_DIVIDER_OPACITY_DARK: f32 = 0.09;
 
 /// Context menu separator line opacity in light mode.
 pub const POPUP_DIVIDER_OPACITY_LIGHT: f32 = 0.08;
+
+/// Lynx theme inset separator opacity (`--separator`) in dark mode.
+pub const LYNX_POPUP_SEPARATOR_OPACITY_DARK: f32 = 0.85;
+
+/// Lynx theme inset separator opacity (`--separator`) in light mode.
+pub const LYNX_POPUP_SEPARATOR_OPACITY_LIGHT: f32 = 0.90;
 
 /// Settings card surface opacity in dark mode (scaled by user Window Opacity).
 pub const SETTINGS_CARD_OPACITY_DARK: f32 = 0.72;

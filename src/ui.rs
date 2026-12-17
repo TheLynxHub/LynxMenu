@@ -639,6 +639,31 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                 )
                 .into_any_element(),
                 setting_row(
+                    s.menu_theme_title,
+                    s.menu_theme_desc,
+                    HeroTabs::new("menu-theme")
+                        .compact(true)
+                        .child(
+                            HeroTabItem::new("menu-theme-win11", s.menu_theme_windows11)
+                                .selected(app.menu_theme == crate::config::MenuTheme::Windows11),
+                        )
+                        .child(
+                            HeroTabItem::new("menu-theme-lynx", s.menu_theme_lynx)
+                                .selected(app.menu_theme == crate::config::MenuTheme::Lynx),
+                        )
+                        .on_select(cx.listener(|this, idx, _, cx| {
+                            let menu_theme = match idx {
+                                0 => crate::config::MenuTheme::Windows11,
+                                1 => crate::config::MenuTheme::Lynx,
+                                _ => return,
+                            };
+                            this.set_menu_theme(menu_theme, cx);
+                        })),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
+                setting_row(
                     s.adapt_accent_title,
                     s.adapt_accent_desc,
                     h_flex()

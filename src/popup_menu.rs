@@ -62,33 +62,70 @@ const DEFAULT_LOADING_HEIGHT: f32 = 280.0;
 struct MenuMetrics {
     top_bar_height: f32,
     row_height: f32,
+    sep_height: f32,
     row_gap: f32,
     menu_pad_y: f32,
+    row_margin_x: f32,
     font_size: f32,
+    item_radius: f32,
+    submenu_overlap: f32,
 }
 
 impl MenuMetrics {
     const STANDARD: Self = Self {
         top_bar_height: TOP_BAR_HEIGHT,
         row_height: ROW_HEIGHT,
+        sep_height: SEP_HEIGHT,
         row_gap: ROW_GAP,
         menu_pad_y: MENU_PAD_Y,
+        row_margin_x: ROW_MARGIN_X,
         font_size: 14.0,
+        item_radius: crate::ui_tweaks::POPUP_ITEM_RADIUS_PX,
+        submenu_overlap: SUBMENU_OVERLAP,
     };
 
     const COMPACT: Self = Self {
         top_bar_height: 46.0,
         row_height: 25.0,
+        sep_height: SEP_HEIGHT,
         row_gap: 1.0,
         menu_pad_y: 3.0,
+        row_margin_x: ROW_MARGIN_X,
         font_size: 13.0,
+        item_radius: crate::ui_tweaks::POPUP_ITEM_RADIUS_PX,
+        submenu_overlap: SUBMENU_OVERLAP,
     };
 
-    const fn for_density(compact: bool) -> Self {
-        if compact {
-            Self::COMPACT
-        } else {
-            Self::STANDARD
+    const LYNX_STANDARD: Self = Self {
+        top_bar_height: 56.0,
+        row_height: 34.0,
+        sep_height: 9.0,
+        row_gap: 2.0,
+        menu_pad_y: 6.0,
+        row_margin_x: 6.0,
+        font_size: 13.5,
+        item_radius: crate::ui_tweaks::LYNX_POPUP_ITEM_RADIUS_PX,
+        submenu_overlap: -4.0,
+    };
+
+    const LYNX_COMPACT: Self = Self {
+        top_bar_height: 48.0,
+        row_height: 28.0,
+        sep_height: 7.0,
+        row_gap: 1.0,
+        menu_pad_y: 4.0,
+        row_margin_x: 4.0,
+        font_size: 12.5,
+        item_radius: crate::ui_tweaks::LYNX_POPUP_ITEM_RADIUS_COMPACT_PX,
+        submenu_overlap: -4.0,
+    };
+
+    const fn for_style(compact: bool, menu_theme: crate::config::MenuTheme) -> Self {
+        match (menu_theme, compact) {
+            (crate::config::MenuTheme::Windows11, false) => Self::STANDARD,
+            (crate::config::MenuTheme::Windows11, true) => Self::COMPACT,
+            (crate::config::MenuTheme::Lynx, false) => Self::LYNX_STANDARD,
+            (crate::config::MenuTheme::Lynx, true) => Self::LYNX_COMPACT,
         }
     }
 }
@@ -136,7 +173,7 @@ pub fn warm_up_popup(
             if hwnd_raw != 0 {
                 let hwnd = HWND(hwnd_raw as *mut _);
                 configure_persistent_dwm(hwnd);
-                apply_dwm_theme(hwnd, cx.theme().is_dark());
+                apply_dwm_theme(hwnd, cx.theme().is_dark(), crate::config::MenuTheme::Windows11);
             }
             cx.new(|cx| MenuPanelView::new(level, hwnd_raw, coord_for_view, weak_coord, window, cx))
         });
@@ -238,17 +275,32 @@ pub fn apply_shell_update(
     });
 }
 
-/// Updates DWM dark-mode Acrylic tint and native Windows 11 border on all pre-warmed popup windows.
+/// Updates DWM dark-mode Acrylic tint and popup border on all pre-warmed popup windows.
 pub fn sync_popup_theme(handle: &PopupWindow, cx: &mut App) {
     let is_dark = cx.theme().is_dark();
     let accent_palette = crate::registry::windows_accent_palette();
-    handle.update(cx, |coord, cx| {
+    let menu_theme = handle.update(cx, |coord, cx| {
         coord.accent_palette = accent_palette;
+        cx.notify();
+        coord.menu_theme
+    });
+    for slot in handle.read(cx).panels.iter().flatten() {
+        if slot.hwnd_raw != 0 {
+            apply_dwm_theme(HWND(slot.hwnd_raw as *mut _), is_dark, menu_theme);
+        }
+    }
+}
+
+/// Switches the popup context menu visual theme (`Windows11` or `Lynx`).
+pub fn set_menu_theme(handle: &PopupWindow, menu_theme: crate::config::MenuTheme, cx: &mut App) {
+    let is_dark = cx.theme().is_dark();
+    handle.update(cx, |coord, cx| {
+        coord.menu_theme = menu_theme;
         cx.notify();
     });
     for slot in handle.read(cx).panels.iter().flatten() {
         if slot.hwnd_raw != 0 {
-            apply_dwm_theme(HWND(slot.hwnd_raw as *mut _), is_dark);
+            apply_dwm_theme(HWND(slot.hwnd_raw as *mut _), is_dark, menu_theme);
         }
     }
 }
@@ -451,10 +503,28 @@ fn activate_hwnd(hwnd: HWND) {
     }
 }
 
-/// Applies DWM dark/light mode to Acrylic and restores Windows 11's native 1px flyout border.
-fn apply_dwm_theme(hwnd: HWND, is_dark: bool) {
+fn hsla_to_colorref(color: Hsla) -> u32 {
+    let rgba: Rgba = color.into();
+    let r = (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let g = (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let b = (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u32;
+    r | (g << 8) | (b << 16)
+}
+
+/// Applies DWM dark/light mode to Acrylic and sets the popup's 1px DWM border color.
+fn apply_dwm_theme(hwnd: HWND, is_dark: bool, menu_theme: crate::config::MenuTheme) {
     let use_dark = BOOL::from(is_dark);
-    let default_border: u32 = DWMWA_COLOR_DEFAULT;
+    let border_color: u32 = match menu_theme {
+        crate::config::MenuTheme::Windows11 => DWMWA_COLOR_DEFAULT,
+        crate::config::MenuTheme::Lynx => {
+            let hero = if is_dark {
+                crate::heroui::HeroTokens::dark()
+            } else {
+                crate::heroui::HeroTokens::light()
+            };
+            hsla_to_colorref(hero.border)
+        }
+    };
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -465,7 +535,7 @@ fn apply_dwm_theme(hwnd: HWND, is_dark: bool) {
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_BORDER_COLOR,
-            (&raw const default_border).cast(),
+            (&raw const border_color).cast(),
             size_of::<u32>() as u32,
         );
     }
@@ -523,6 +593,7 @@ fn panel_leading_layout(entries: &[MenuEntry]) -> LeadingLayout {
 
 fn compute_surface_tint(
     is_dark: bool,
+    menu_theme: crate::config::MenuTheme,
     adapt_accent: bool,
     accent_palette: Option<crate::registry::WindowsAccentPalette>,
     menu_opacity: u8,
@@ -557,6 +628,12 @@ fn compute_surface_tint(
         return transparent_black();
     }
 
+    if menu_theme == crate::config::MenuTheme::Lynx {
+        return crate::heroui::HeroTokens::for_theme(theme)
+            .overlay
+            .opacity(alpha);
+    }
+
     if is_dark {
         theme.group_box.opacity(alpha)
     } else {
@@ -569,6 +646,7 @@ fn estimate_width(
     entries: &[MenuEntry],
     is_root: bool,
     show_keycaps: bool,
+    menu_theme: crate::config::MenuTheme,
 ) -> f32 {
     let mut w = if is_root {
         BASE_MENU_WIDTH
@@ -580,11 +658,16 @@ fn estimate_width(
         w = w.max(top_actions.len() as f32 * 64.0 + 8.0);
     }
 
-    let leading_chrome = match panel_leading_layout(entries) {
-        LeadingLayout::None => 32.0,
-        LeadingLayout::Single => 56.0,
-        LeadingLayout::CheckAndIcon => 82.0,
+    let theme_extra_x = match menu_theme {
+        crate::config::MenuTheme::Windows11 => 0.0,
+        crate::config::MenuTheme::Lynx => 8.0,
     };
+    let leading_chrome = theme_extra_x
+        + match panel_leading_layout(entries) {
+            LeadingLayout::None => 32.0,
+            LeadingLayout::Single => 56.0,
+            LeadingLayout::CheckAndIcon => 82.0,
+        };
 
     for entry in entries {
         let needed = match entry {
@@ -629,7 +712,7 @@ fn top_bar_total_height(top_actions: &[TopAction], metrics: MenuMetrics) -> f32 
     if top_actions.is_empty() {
         0.0
     } else {
-        metrics.top_bar_height + SEP_HEIGHT
+        metrics.top_bar_height + metrics.sep_height
     }
 }
 
@@ -637,7 +720,7 @@ fn content_height(top_actions: &[TopAction], entries: &[MenuEntry], metrics: Men
     let inner: f32 = entries
         .iter()
         .map(|e| match e {
-            MenuEntry::Separator => SEP_HEIGHT,
+            MenuEntry::Separator => metrics.sep_height,
             MenuEntry::Item { .. } | MenuEntry::Submenu { .. } => metrics.row_height,
         })
         .sum();
@@ -682,7 +765,7 @@ fn row_logical_y(
             break;
         }
         y += match entry {
-            MenuEntry::Separator => SEP_HEIGHT,
+            MenuEntry::Separator => metrics.sep_height,
             MenuEntry::Item { .. } | MenuEntry::Submenu { .. } => metrics.row_height,
         };
         y += metrics.row_gap;
@@ -1150,6 +1233,7 @@ pub struct PopupCoordinator {
     next_version: u64,
     icon_cache: HashMap<u64, Arc<RenderImage>>,
     adapt_accent: bool,
+    menu_theme: crate::config::MenuTheme,
     menu_opacity: u8,
     compact: bool,
     rtl: bool,
@@ -1182,6 +1266,7 @@ impl PopupCoordinator {
             next_version: 1,
             icon_cache: HashMap::new(),
             adapt_accent: false,
+            menu_theme: crate::config::MenuTheme::Windows11,
             menu_opacity: 65,
             compact: false,
             rtl: false,
@@ -1333,7 +1418,7 @@ impl PopupCoordinator {
             _ => (req.x, req.y, None),
         };
 
-        let metrics = MenuMetrics::for_density(self.compact);
+        let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
         let (mut work, full, scale) = monitor_bounds_and_scale(anchor_x, anchor_y);
         // Allow menus anchored inside the taskbar (e.g. tray icon right-click) to place their
         // bottom edge at the cursor instead of clamping up to the taskbar's top edge.
@@ -1341,7 +1426,8 @@ impl PopupCoordinator {
             work.bottom = full.bottom;
         }
         let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
-        let logical_width = estimate_width(&req.top_actions, &req.items, true, show_keycaps);
+        let logical_width =
+            estimate_width(&req.top_actions, &req.items, true, show_keycaps, self.menu_theme);
         let logical_height = estimate_height(
             &req.top_actions,
             &req.items,
@@ -1404,7 +1490,8 @@ impl PopupCoordinator {
         let mut reposition_level1: Option<(i32, i32, i32, i32)> = None;
         let mut hide_from: Option<usize> = None;
 
-        let metrics = MenuMetrics::for_density(self.compact);
+        let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
+        let menu_theme = self.menu_theme;
         let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
         {
             let Self {
@@ -1440,8 +1527,9 @@ impl PopupCoordinator {
                 .and_then(entry_label)
                 .map(str::to_owned);
 
-            let new_w = (estimate_width(&top_actions, &items, true, show_keycaps) * root.scale)
-                .ceil() as i32;
+            let new_w =
+                (estimate_width(&top_actions, &items, true, show_keycaps, menu_theme) * root.scale)
+                    .ceil() as i32;
             let new_h = (estimate_height(
                 &top_actions,
                 &items,
@@ -1502,9 +1590,10 @@ impl PopupCoordinator {
                         ) + scroll_y)
                             .max(0.0);
                         let row_top_px = parent_rect.1 + (row_y * parent_scale).round() as i32;
-                        let child_w = (estimate_width(&[], &children, false, show_keycaps)
-                            * parent_scale)
-                            .ceil() as i32;
+                        let child_w =
+                            (estimate_width(&[], &children, false, show_keycaps, menu_theme)
+                                * parent_scale)
+                                .ceil() as i32;
                         let child_h = (estimate_height(
                             &[],
                             &children,
@@ -1512,7 +1601,8 @@ impl PopupCoordinator {
                             metrics,
                         ) * parent_scale)
                             .ceil() as i32;
-                        let overlap_px = (SUBMENU_OVERLAP * parent_scale).round() as i32;
+                        let overlap_px =
+                            (metrics.submenu_overlap * parent_scale).round() as i32;
                         let pad_top_px = (metrics.menu_pad_y * parent_scale).round() as i32;
                         let (cx_pos, cy_pos) = place_submenu_rect(
                             parent_rect,
@@ -1590,9 +1680,10 @@ impl PopupCoordinator {
             };
             let scale = root.scale;
             let work = root.work;
-            let metrics = MenuMetrics::for_density(self.compact);
+            let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
             let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
-            let w_px = (estimate_width(&[], &classic, true, show_keycaps) * scale).ceil() as i32;
+            let w_px = (estimate_width(&[], &classic, true, show_keycaps, self.menu_theme) * scale)
+                .ceil() as i32;
             let h_px =
                 (estimate_height(&[], &classic, max_menu_height(work, scale), metrics) * scale)
                     .ceil() as i32;
@@ -1821,7 +1912,7 @@ impl PopupCoordinator {
                 return;
             }
 
-            let metrics = MenuMetrics::for_density(self.compact);
+            let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
             let parent_rect = parent.rect;
             let parent_scale = parent.scale;
             let parent_work = parent.work;
@@ -1838,7 +1929,9 @@ impl PopupCoordinator {
 
             let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
             let child_w =
-                (estimate_width(&[], &children, false, show_keycaps) * parent_scale).ceil() as i32;
+                (estimate_width(&[], &children, false, show_keycaps, self.menu_theme)
+                    * parent_scale)
+                    .ceil() as i32;
             let child_h = (estimate_height(
                 &[],
                 &children,
@@ -1846,7 +1939,7 @@ impl PopupCoordinator {
                 metrics,
             ) * parent_scale)
                 .ceil() as i32;
-            let overlap_px = (SUBMENU_OVERLAP * parent_scale).round() as i32;
+            let overlap_px = (metrics.submenu_overlap * parent_scale).round() as i32;
             let pad_top_px = (metrics.menu_pad_y * parent_scale).round() as i32;
             let (x, y) = place_submenu_rect(
                 parent_rect,
@@ -2613,23 +2706,74 @@ fn match_shortcut_action(
     None
 }
 
-fn render_hotkey_keycap(mnemonic: char, disabled: bool, fg: Hsla, is_dark: bool) -> AnyElement {
+fn is_danger_menu_label(label: &str) -> bool {
+    let lower = label.trim().to_ascii_lowercase();
+    let base = lower.trim_end_matches("...").trim_end_matches('…').trim();
+    matches!(
+        base,
+        "delete" | "permanently delete" | "empty recycle bin" | "uninstall"
+    )
+}
+
+fn render_menu_separator(metrics: MenuMetrics, divider_bg: Hsla, is_lynx: bool) -> AnyElement {
+    let my = px(((metrics.sep_height - 1.0) * 0.5).max(1.0));
+    if is_lynx {
+        // HeroUI Dropdown inset separator (`ms-[3%] w-[94%] rounded-sm bg-separator`).
+        div()
+            .mx(px(10.))
+            .h(px(1.))
+            .my(my)
+            .rounded_full()
+            .bg(divider_bg)
+            .into_any_element()
+    } else {
+        // Full-bleed edge-to-edge separator matching Windows 11 MenuFlyout.
+        div()
+            .w_full()
+            .h(px(1.))
+            .my(my)
+            .bg(divider_bg)
+            .into_any_element()
+    }
+}
+
+fn render_hotkey_keycap(
+    mnemonic: char,
+    disabled: bool,
+    fg: Hsla,
+    is_dark: bool,
+    is_lynx: bool,
+    hero: &crate::heroui::HeroTokens,
+) -> AnyElement {
     let label: String = mnemonic.to_uppercase().collect();
-    let bg = fg.opacity(if disabled {
-        0.04
-    } else if is_dark {
-        0.09
+    let (bg, border, text_color, radius) = if is_lynx {
+        (
+            hero.default.opacity(if disabled { 0.40 } else { 0.85 }),
+            hero.border.opacity(if disabled { 0.35 } else { 0.75 }),
+            hero.muted
+                .opacity(if disabled { hero.disabled_opacity } else { 1.0 }),
+            hero.radius.md,
+        )
     } else {
-        0.06
-    });
-    let border = fg.opacity(if disabled {
-        0.07
-    } else if is_dark {
-        0.15
-    } else {
-        0.12
-    });
-    let text_color = fg.opacity(if disabled { 0.32 } else { 0.68 });
+        (
+            fg.opacity(if disabled {
+                0.04
+            } else if is_dark {
+                0.09
+            } else {
+                0.06
+            }),
+            fg.opacity(if disabled {
+                0.07
+            } else if is_dark {
+                0.15
+            } else {
+                0.12
+            }),
+            fg.opacity(if disabled { 0.32 } else { 0.68 }),
+            px(crate::ui_tweaks::POPUP_ITEM_RADIUS_PX),
+        )
+    };
     h_flex()
         .flex_shrink_0()
         .min_w(px(18.))
@@ -2637,7 +2781,7 @@ fn render_hotkey_keycap(mnemonic: char, disabled: bool, fg: Hsla, is_dark: bool)
         .px(px(5.))
         .items_center()
         .justify_center()
-        .rounded(px(crate::ui_tweaks::POPUP_ITEM_RADIUS_PX))
+        .rounded(radius)
         .bg(bg)
         .border_1()
         .border_color(border)
@@ -2767,14 +2911,38 @@ impl MenuPanelView {
         });
     }
 
-    fn render_loading(&self, metrics: MenuMetrics, cx: &Context<Self>) -> impl IntoElement {
+    fn render_loading(
+        &self,
+        metrics: MenuMetrics,
+        is_lynx: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
-        let divider = theme
-            .foreground
-            .opacity(if theme.is_dark() { 0.09 } else { 0.08 });
-        let skel = theme
-            .foreground
-            .opacity(if theme.is_dark() { 0.12 } else { 0.10 });
+        let hero = crate::heroui::HeroTokens::for_theme(theme);
+        let divider = if is_lynx {
+            hero.separator.opacity(if theme.is_dark() {
+                crate::ui_tweaks::LYNX_POPUP_SEPARATOR_OPACITY_DARK
+            } else {
+                crate::ui_tweaks::LYNX_POPUP_SEPARATOR_OPACITY_LIGHT
+            })
+        } else {
+            theme
+                .foreground
+                .opacity(if theme.is_dark() { 0.09 } else { 0.08 })
+        };
+        let skel = if is_lynx {
+            hero.default.opacity(0.75)
+        } else {
+            theme
+                .foreground
+                .opacity(if theme.is_dark() { 0.12 } else { 0.10 })
+        };
+        let skel_radius = if is_lynx {
+            hero.radius.md
+        } else {
+            px(metrics.item_radius)
+        };
+        let row_px = if is_lynx { px(10.) } else { px(8.) };
         let widths: &[Option<f32>] = &[
             Some(96.0),
             Some(142.0),
@@ -2793,22 +2961,22 @@ impl MenuPanelView {
         for (i, width) in widths.iter().enumerate() {
             match width {
                 None => {
-                    list = list.child(div().w_full().h(px(1.)).my(px(3.)).bg(divider));
+                    list = list.child(render_menu_separator(metrics, divider, is_lynx));
                 }
                 Some(w) => {
                     list = list.child(
                         h_flex()
                             .id(("skel-row", i))
-                            .mx(px(ROW_MARGIN_X))
+                            .mx(px(metrics.row_margin_x))
                             .h(px(metrics.row_height))
-                            .px(px(8.))
+                            .px(row_px)
                             .gap(px(12.))
                             .items_center()
                             .child(
                                 div()
                                     .w(px(16.))
                                     .h(px(16.))
-                                    .rounded(px(crate::ui_tweaks::POPUP_ITEM_RADIUS_PX))
+                                    .rounded(skel_radius)
                                     .bg(skel)
                                     .flex_shrink_0(),
                             )
@@ -2816,7 +2984,7 @@ impl MenuPanelView {
                                 div()
                                     .w(px(*w))
                                     .h(px(10.))
-                                    .rounded(px(crate::ui_tweaks::POPUP_ITEM_RADIUS_PX))
+                                    .rounded(skel_radius)
                                     .bg(skel),
                             ),
                     );
@@ -2869,6 +3037,7 @@ impl Render for MenuPanelView {
         // Windows 11 WinUI 3 Acrylic tint & subtle surface tokens from `cx.theme()` semantic colors.
         let (
             adapt_accent,
+            menu_theme,
             menu_opacity,
             compact,
             rtl,
@@ -2908,6 +3077,7 @@ impl Render for MenuPanelView {
             };
             (
                 coord.adapt_accent,
+                coord.menu_theme,
                 coord.menu_opacity,
                 coord.compact,
                 coord.rtl,
@@ -2945,23 +3115,71 @@ impl Render for MenuPanelView {
                 theme.primary
             }
         });
-        let metrics = MenuMetrics::for_density(compact);
-        let surface_tint =
-            compute_surface_tint(is_dark, adapt_accent, accent_palette, menu_opacity, theme);
-        let fg = theme.foreground;
-        let disabled_fg = fg.opacity(0.38);
-        let secondary_fg = fg.opacity(0.62);
-        let icon_fg = fg.opacity(0.90);
-        let hover_bg = fg.opacity(if is_dark {
-            crate::ui_tweaks::POPUP_HOVER_OPACITY_DARK
+        let is_lynx = menu_theme == crate::config::MenuTheme::Lynx;
+        let hero = crate::heroui::HeroTokens::for_theme(theme);
+        let metrics = MenuMetrics::for_style(compact, menu_theme);
+        let surface_tint = compute_surface_tint(
+            is_dark,
+            menu_theme,
+            adapt_accent,
+            accent_palette,
+            menu_opacity,
+            theme,
+        );
+        let (
+            fg,
+            disabled_fg,
+            secondary_fg,
+            icon_fg,
+            check_fg,
+            hover_bg,
+            danger_fg,
+            danger_hover_bg,
+            divider_bg,
+        ) = if is_lynx {
+            let fg = hero.overlay_foreground;
+            (
+                fg,
+                fg.opacity(hero.disabled_opacity),
+                hero.muted,
+                hero.muted,
+                hero.accent_soft_foreground,
+                hero.default.opacity(if is_dark {
+                    crate::ui_tweaks::LYNX_POPUP_HOVER_OPACITY_DARK
+                } else {
+                    crate::ui_tweaks::LYNX_POPUP_HOVER_OPACITY_LIGHT
+                }),
+                hero.danger,
+                hero.danger_soft,
+                hero.separator.opacity(if is_dark {
+                    crate::ui_tweaks::LYNX_POPUP_SEPARATOR_OPACITY_DARK
+                } else {
+                    crate::ui_tweaks::LYNX_POPUP_SEPARATOR_OPACITY_LIGHT
+                }),
+            )
         } else {
-            crate::ui_tweaks::POPUP_HOVER_OPACITY_LIGHT
-        });
-        let divider_bg = fg.opacity(if is_dark {
-            crate::ui_tweaks::POPUP_DIVIDER_OPACITY_DARK
-        } else {
-            crate::ui_tweaks::POPUP_DIVIDER_OPACITY_LIGHT
-        });
+            let fg = theme.foreground;
+            let hover = fg.opacity(if is_dark {
+                crate::ui_tweaks::POPUP_HOVER_OPACITY_DARK
+            } else {
+                crate::ui_tweaks::POPUP_HOVER_OPACITY_LIGHT
+            });
+            (
+                fg,
+                fg.opacity(0.38),
+                fg.opacity(0.62),
+                fg.opacity(0.90),
+                fg.opacity(0.90),
+                hover,
+                fg,
+                hover,
+                fg.opacity(if is_dark {
+                    crate::ui_tweaks::POPUP_DIVIDER_OPACITY_DARK
+                } else {
+                    crate::ui_tweaks::POPUP_DIVIDER_OPACITY_LIGHT
+                }),
+            )
+        };
 
         enum PanelSnapshot {
             Hidden,
@@ -3003,7 +3221,7 @@ impl Render for MenuPanelView {
 
         let body = match snapshot {
             PanelSnapshot::Hidden => div().size_full().into_any_element(),
-            PanelSnapshot::Loading => self.render_loading(metrics, cx).into_any_element(),
+            PanelSnapshot::Loading => self.render_loading(metrics, is_lynx, cx).into_any_element(),
             PanelSnapshot::Ready {
                 top_actions,
                 top_images,
@@ -3037,19 +3255,30 @@ impl Render for MenuPanelView {
                     let mut bar = h_flex()
                         .w_full()
                         .h(px(metrics.top_bar_height))
-                        .px(px(ROW_MARGIN_X))
+                        .px(px(metrics.row_margin_x))
                         .py(px(3.))
+                        .when(is_lynx, |this| this.gap(px(4.)))
                         .items_center()
                         .when(rtl, |this| this.flex_row_reverse());
 
                     for (idx, action) in top_actions.into_iter().enumerate() {
                         let cached_img = top_images.get(idx).and_then(|i| i.as_ref());
+                        let is_danger = is_lynx && is_danger_menu_label(&action.label);
                         let btn_icon_color = if action.disabled {
                             disabled_fg
+                        } else if is_danger {
+                            danger_fg
                         } else {
                             icon_fg
                         };
-                        let btn_text_color = if action.disabled { disabled_fg } else { fg };
+                        let btn_text_color = if action.disabled {
+                            disabled_fg
+                        } else if is_danger {
+                            danger_fg
+                        } else {
+                            fg
+                        };
+                        let btn_hover_bg = if is_danger { danger_hover_bg } else { hover_bg };
                         let action_id = action.id;
                         let icon_el = render_icon_slot(
                             action.icon.as_ref(),
@@ -3070,13 +3299,14 @@ impl Render for MenuPanelView {
                             .items_center()
                             .justify_center()
                             .gap(px(4.))
-                            .rounded(px(crate::ui_tweaks::POPUP_ITEM_RADIUS_PX))
+                            .rounded(px(metrics.item_radius))
                             .bg(transparent_black())
                             .child(icon_el)
                             .child(
                                 div()
                                     .text_size(px(11.))
                                     .line_height(px(13.))
+                                    .when(is_lynx, |this| this.font_medium())
                                     .text_color(btn_text_color)
                                     .child(SharedString::from(action.label)),
                             );
@@ -3096,7 +3326,7 @@ impl Render for MenuPanelView {
                             crate::ui_tweaks::animated_hover_bg(
                                 btn,
                                 ("top-action-hover", (idx as u64) << 32 | u64::from(action_id)),
-                                hover_bg,
+                                btn_hover_bg,
                                 false,
                                 window,
                                 cx,
@@ -3106,7 +3336,7 @@ impl Render for MenuPanelView {
                         };
 
                         bar = bar.child(btn);
-                        if idx + 1 < count {
+                        if !is_lynx && idx + 1 < count {
                             bar = bar.child(
                                 div()
                                     .w(px(1.))
@@ -3141,7 +3371,7 @@ impl Render for MenuPanelView {
                             bar
                         });
                         if has_items {
-                            list = list.child(div().w_full().h(px(1.)).my(px(3.)).bg(divider_bg));
+                            list = list.child(render_menu_separator(metrics, divider_bg, is_lynx));
                         }
                     }
                     None
@@ -3153,6 +3383,8 @@ impl Render for MenuPanelView {
                 let separate_check_gutter = leading_layout == LeadingLayout::CheckAndIcon;
                 let row_px = if leading_layout == LeadingLayout::None {
                     px(12.)
+                } else if is_lynx {
+                    px(10.)
                 } else {
                     px(8.)
                 };
@@ -3161,8 +3393,7 @@ impl Render for MenuPanelView {
                     let cached_image = images.get(idx).and_then(|img| img.as_ref());
                     match entry {
                         MenuEntry::Separator => {
-                            // Full-bleed edge-to-edge separator matching Windows 11 MenuFlyout.
-                            list = list.child(div().w_full().h(px(1.)).my(px(3.)).bg(divider_bg));
+                            list = list.child(render_menu_separator(metrics, divider_bg, is_lynx));
                         }
                         MenuEntry::Item {
                             id,
@@ -3175,19 +3406,38 @@ impl Render for MenuPanelView {
                             mnemonic,
                         } => {
                             let is_highlighted = highlighted == Some(idx);
-                            let icon_color = if disabled { disabled_fg } else { icon_fg };
+                            let is_danger = is_lynx && is_danger_menu_label(&label);
+                            let icon_color = if disabled {
+                                disabled_fg
+                            } else if is_danger {
+                                danger_fg
+                            } else if !separate_check_gutter && checked {
+                                check_fg
+                            } else {
+                                icon_fg
+                            };
+                            let row_check_color = if disabled { disabled_fg } else { check_fg };
+                            let row_text_color = if disabled {
+                                disabled_fg
+                            } else if is_danger {
+                                danger_fg
+                            } else {
+                                fg
+                            };
+                            let row_hover_bg = if is_danger { danger_hover_bg } else { hover_bg };
                             let row = h_flex()
                                 .id(("menu-item", (idx as u64) << 32 | u64::from(id)))
-                                .mx(px(ROW_MARGIN_X))
+                                .mx(px(metrics.row_margin_x))
                                 .h(px(metrics.row_height))
                                 .px(row_px)
                                 .gap(px(12.))
                                 .items_center()
                                 .justify_between()
                                 .when(rtl, |this| this.flex_row_reverse())
-                                .rounded(px(crate::ui_tweaks::POPUP_ITEM_RADIUS_PX))
+                                .rounded(px(metrics.item_radius))
                                 .text_size(px(metrics.font_size))
-                                .text_color(if disabled { disabled_fg } else { fg });
+                                .when(is_lynx, |this| this.font_medium())
+                                .text_color(row_text_color);
 
                             let row = if !disabled {
                                 row.on_mouse_move(cx.listener(move |this, _, _, cx| {
@@ -3251,7 +3501,9 @@ impl Render for MenuPanelView {
                                                 .when(rtl, |this| this.flex_row_reverse().ml(px(12.)))
                                                 .when(!rtl, |this| this.mr(px(12.)))
                                                 .child(render_check_indicator(
-                                                    checked, radio, icon_color,
+                                                    checked,
+                                                    radio,
+                                                    row_check_color,
                                                 ))
                                                 .child(icon_el),
                                         )
@@ -3271,13 +3523,16 @@ impl Render for MenuPanelView {
                                     right = right.child(
                                         div()
                                             .flex_shrink_0()
-                                            .text_size(px(12.))
+                                            .text_size(if is_lynx { px(11.5) } else { px(12.) })
+                                            .when(is_lynx, |this| this.font_medium())
                                             .text_color(if disabled { disabled_fg } else { secondary_fg })
                                             .child(shortcut),
                                     );
                                 }
                                 if let Some(m) = keycap_mnemonic {
-                                    right = right.child(render_hotkey_keycap(m, disabled, fg, is_dark));
+                                    right = right.child(render_hotkey_keycap(
+                                        m, disabled, fg, is_dark, is_lynx, &hero,
+                                    ));
                                 }
                                 row.child(right)
                             } else {
@@ -3287,7 +3542,7 @@ impl Render for MenuPanelView {
                                 crate::ui_tweaks::animated_hover_bg(
                                     row,
                                     ("menu-item-hover", (idx as u64) << 32 | u64::from(id)),
-                                    hover_bg,
+                                    row_hover_bg,
                                     is_highlighted,
                                     window,
                                     cx,
@@ -3324,15 +3579,16 @@ impl Render for MenuPanelView {
 
                             let row = h_flex()
                                 .id(("menu-sub", idx))
-                                .mx(px(ROW_MARGIN_X))
+                                .mx(px(metrics.row_margin_x))
                                 .h(px(metrics.row_height))
                                 .px(row_px)
                                 .gap(px(12.))
                                 .items_center()
                                 .justify_between()
                                 .when(rtl, |this| this.flex_row_reverse())
-                                .rounded(px(crate::ui_tweaks::POPUP_ITEM_RADIUS_PX))
+                                .rounded(px(metrics.item_radius))
                                 .text_size(px(metrics.font_size))
+                                .when(is_lynx, |this| this.font_medium())
                                 .text_color(if !can_open { disabled_fg } else { fg });
 
                             let row = if can_open {
@@ -3413,7 +3669,7 @@ impl Render for MenuPanelView {
                                 .when(rtl, |this| this.flex_row_reverse());
                             if let Some(m) = keycap_mnemonic {
                                 sub_right = sub_right.child(render_hotkey_keycap(
-                                    m, !can_open, fg, is_dark,
+                                    m, !can_open, fg, is_dark, is_lynx, &hero,
                                 ));
                             }
                             sub_right = sub_right.child(
@@ -3422,7 +3678,7 @@ impl Render for MenuPanelView {
                                 } else {
                                     IconName::ChevronRight
                                 })
-                                .size(px(12.))
+                                .size(if is_lynx { px(13.) } else { px(12.) })
                                 .text_color(if !can_open { disabled_fg } else { secondary_fg }),
                             );
                             let row = row.child(sub_left).child(sub_right);
@@ -3457,7 +3713,7 @@ impl Render for MenuPanelView {
                 }
                 if let Some(bar) = quick_bar.take() {
                     if has_items {
-                        list = list.child(div().w_full().h(px(1.)).my(px(3.)).bg(divider_bg));
+                        list = list.child(render_menu_separator(metrics, divider_bg, is_lynx));
                     }
                     list = list.child(if stagger {
                         wrap_staggered(
@@ -3572,7 +3828,7 @@ mod tests {
 
     #[test]
     fn row_logical_y_accounts_for_bottom_quick_bar() {
-        let metrics = MenuMetrics::for_density(false);
+        let metrics = MenuMetrics::for_style(false, crate::config::MenuTheme::Windows11);
         let top_actions = vec![TopAction {
             id: 1,
             label: "Cut".into(),
@@ -3694,7 +3950,10 @@ mod tests {
             icon: None,
             mnemonic: None,
         }];
-        assert_eq!(estimate_width(&actions, &items, true, false), 328.0);
+        assert_eq!(
+            estimate_width(&actions, &items, true, false, crate::config::MenuTheme::Windows11),
+            328.0
+        );
         assert_eq!(
             row_logical_y(&actions, &items, 0, MenuMetrics::STANDARD, false),
             MENU_PAD_Y + TOP_BAR_HEIGHT + SEP_HEIGHT + ROW_GAP
@@ -3736,7 +3995,7 @@ mod tests {
             panel_leading_layout(&view_items),
             LeadingLayout::CheckAndIcon
         );
-        let w = estimate_width(&[], &view_items, false, false);
+        let w = estimate_width(&[], &view_items, false, false, crate::config::MenuTheme::Windows11);
         assert!(w >= 260.0 && w <= MAX_MENU_WIDTH, "unexpected width {w}");
 
         let explorer_sort_items = vec![MenuEntry::Item {
@@ -3790,7 +4049,16 @@ mod tests {
             panel_leading_layout(&desktop_sort_items),
             LeadingLayout::None
         );
-        assert_eq!(estimate_width(&[], &desktop_sort_items, false, false), 120.0);
+        assert_eq!(
+            estimate_width(
+                &[],
+                &desktop_sort_items,
+                false,
+                false,
+                crate::config::MenuTheme::Windows11
+            ),
+            120.0
+        );
 
         let single_submenu = vec![MenuEntry::Item {
             id: 7,
@@ -3810,6 +4078,38 @@ mod tests {
             estimate_height(&[], &single_submenu, 500.0, MenuMetrics::COMPACT),
             31.0
         );
+        assert_eq!(
+            estimate_height(&[], &single_submenu, 500.0, MenuMetrics::LYNX_STANDARD),
+            46.0
+        );
+        assert_eq!(
+            estimate_height(&[], &single_submenu, 500.0, MenuMetrics::LYNX_COMPACT),
+            36.0
+        );
+    }
+
+    #[test]
+    fn lynx_menu_theme_helpers_classify_danger_and_colorref() {
+        assert!(is_danger_menu_label("Delete"));
+        assert!(is_danger_menu_label("Empty Recycle Bin..."));
+        assert!(is_danger_menu_label("Permanently delete"));
+        assert!(!is_danger_menu_label("Open"));
+        assert!(!is_danger_menu_label("Rename"));
+
+        let red = Rgba {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
+        assert_eq!(hsla_to_colorref(red.into()), 0x0000_00FF);
+        let blue = Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 1.0,
+            a: 1.0,
+        };
+        assert_eq!(hsla_to_colorref(blue.into()), 0x00FF_0000);
     }
 
     #[test]

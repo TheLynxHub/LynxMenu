@@ -29,6 +29,14 @@ impl ThemePreference {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum MenuTheme {
+    #[default]
+    Windows11,
+    Lynx,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MenuDensity {
     #[default]
     Standard,
@@ -125,6 +133,7 @@ pub struct Config {
     pub language: crate::i18n::LanguagePreference,
     pub rtl_layout: bool,
     pub theme: ThemePreference,
+    pub menu_theme: MenuTheme,
     pub adapt_accent: bool,
     pub window_opacity: u8,
     pub menu_opacity: u8,
@@ -149,6 +158,7 @@ impl Default for Config {
             language: crate::i18n::LanguagePreference::System,
             rtl_layout: true,
             theme: ThemePreference::System,
+            menu_theme: MenuTheme::Windows11,
             adapt_accent: false,
             window_opacity: 84,
             menu_opacity: 65,
@@ -251,6 +261,7 @@ impl Config {
         self.language = defaults.language;
         self.rtl_layout = defaults.rtl_layout;
         self.theme = defaults.theme;
+        self.menu_theme = defaults.menu_theme;
         self.adapt_accent = defaults.adapt_accent;
         self.window_opacity = defaults.window_opacity;
         self.menu_opacity = defaults.menu_opacity;
@@ -339,6 +350,7 @@ mod tests {
         let path = temp_config_path("roundtrip");
         let mut cfg = Config {
             theme: ThemePreference::Dark,
+            menu_theme: MenuTheme::Lynx,
             adapt_accent: true,
             menu_density: MenuDensity::Compact,
             menu_animation: MenuAnimation::Windows,

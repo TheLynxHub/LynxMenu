@@ -238,6 +238,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) rtl_layout: bool,
     pub(crate) language_select: Entity<HeroSelectState>,
     pub(crate) theme_pref: registry::ThemePreference,
+    pub(crate) menu_theme: config::MenuTheme,
     pub(crate) adapt_accent: bool,
     pub(crate) window_opacity: u8,
     pub(crate) menu_opacity: u8,
@@ -301,6 +302,7 @@ impl LynxMenuApp {
         let close_to_tray = config.close_to_tray;
         let debug_logging = config.debug_logging;
         let theme_pref = config.theme;
+        let menu_theme = config.menu_theme;
         let diagnostics = registry::collect_diagnostics();
         let brand_icon = decode_brand_icon(cx);
         let focus_handle = cx.focus_handle();
@@ -360,6 +362,7 @@ impl LynxMenuApp {
         let initial_font = resolve_language_font(language, cx);
         popup_menu::warm_up_popup(
             move |handle, cx| {
+                popup_menu::set_menu_theme(&handle, menu_theme, cx);
                 popup_menu::set_adapt_accent(&handle, adapt_accent, cx);
                 popup_menu::set_menu_opacity(&handle, menu_opacity, cx);
                 popup_menu::set_compact(&handle, initial_compact, cx);
@@ -521,6 +524,7 @@ impl LynxMenuApp {
             rtl_layout,
             language_select,
             theme_pref,
+            menu_theme,
             adapt_accent,
             window_opacity,
             menu_opacity,
@@ -823,6 +827,16 @@ impl LynxMenuApp {
         cx.notify();
     }
 
+    pub(crate) fn set_menu_theme(&mut self, menu_theme: config::MenuTheme, cx: &mut Context<Self>) {
+        self.menu_theme = menu_theme;
+        self.config.menu_theme = menu_theme;
+        let _ = self.config.save();
+        if let Some(handle) = self.popup_window.as_ref() {
+            popup_menu::set_menu_theme(handle, menu_theme, cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn set_menu_density(
         &mut self,
         density: registry::MenuDensity,
@@ -1068,6 +1082,7 @@ impl LynxMenuApp {
             select.set_selected_index(Some(0), cx);
         });
         self.theme_pref = self.config.theme;
+        self.menu_theme = self.config.menu_theme;
         apply_theme_preference(self.theme_pref, Some(window), cx);
         let popup = self.popup_window.clone();
         apply_language_font(self.language, popup.as_ref(), cx);
@@ -1094,6 +1109,7 @@ impl LynxMenuApp {
         self.tray.update_status(self.installed, self.enabled);
         taskbar_menu::set_active(self.installed && self.enabled);
         if let Some(handle) = self.popup_window.as_ref() {
+            popup_menu::set_menu_theme(handle, self.menu_theme, cx);
             popup_menu::set_adapt_accent(handle, false, cx);
             popup_menu::set_menu_opacity(handle, self.menu_opacity, cx);
             popup_menu::set_compact(handle, false, cx);
