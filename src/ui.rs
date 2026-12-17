@@ -693,9 +693,11 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                     v_flex()
                         .w_full()
                         .gap_2p5()
+                        .when(!rtl, |this| this.items_start())
                         .when(rtl, |this| this.items_end())
                         .child(
                             v_flex()
+                                .w_full()
                                 .gap_0p5()
                                 .when(rtl, |this| this.items_end().text_right())
                                 .child(

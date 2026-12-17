@@ -1,6 +1,6 @@
 use gpui_kit::base::{
-    LogicalStyledExt as _, Slider as BaseSlider, SliderIndicator, SliderThumb, SliderTrack,
-    slider::SliderState,
+    LayoutDirection, LogicalStyledExt as _, Slider as BaseSlider, SliderIndicator, SliderThumb,
+    SliderTrack, slider::SliderState,
 };
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex};
 use gpui_kit::{
@@ -88,6 +88,7 @@ impl gpui_kit::RenderOnce for HeroSlider {
         let is_dragging = *dragging_state.read(cx);
 
         // HeroUI `slider.css`: track h-5 (20px), rounded-xl (12px), thumb sleeve 28×20, inner pill 24×16 rounded-lg (8px).
+        let rtl = LayoutDirection::global(cx).is_rtl();
         let track_h = px(20.);
         let sleeve_w = px(28.);
         let half_sleeve = px(14.);
@@ -125,20 +126,24 @@ impl gpui_kit::RenderOnce for HeroSlider {
                     .bg(tokens.default)
                     .overflow_hidden()
                     .flex_shrink_0()
-                    .child(
-                        // Leading cap (mirrors HeroUI's `border-s-accent` when fill starts at 0)
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .inset_s(px(0.), cx)
-                            .w(half_sleeve)
-                            .bg(if pct > 0.001 {
-                                tokens.accent
-                            } else {
-                                tokens.default
-                            }),
-                    )
+                    .when(pct > 0.001, |this| {
+                        // Leading cap with rounded start corners (`overflow_hidden` clips bounds only).
+                        this.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .inset_s(px(0.), cx)
+                                .w(half_sleeve)
+                                .when(!rtl, |d| {
+                                    d.rounded_tl(tokens.radius.xl).rounded_bl(tokens.radius.xl)
+                                })
+                                .when(rtl, |d| {
+                                    d.rounded_tr(tokens.radius.xl).rounded_br(tokens.radius.xl)
+                                })
+                                .bg(tokens.accent),
+                        )
+                    })
                     .child(
                         h_flex()
                             .size_full()

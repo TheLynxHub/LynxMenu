@@ -65,6 +65,7 @@ pub struct HeroTabs {
     variant: HeroTabsVariant,
     items: Vec<HeroTabItem>,
     compact: bool,
+    full_width: bool,
     on_select: Option<Rc<dyn Fn(&usize, &mut Window, &mut App)>>,
 }
 
@@ -77,6 +78,7 @@ impl HeroTabs {
             variant: HeroTabsVariant::Default,
             items: Vec::new(),
             compact: false,
+            full_width: false,
             on_select: None,
         }
     }
@@ -88,6 +90,11 @@ impl HeroTabs {
 
     pub fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
+        self
+    }
+
+    pub fn full_width(mut self, full_width: bool) -> Self {
+        self.full_width = full_width;
         self
     }
 
@@ -132,6 +139,7 @@ impl gpui_kit::RenderOnce for HeroTabs {
             .flex()
             .flex_row_dir(cx)
             .items_center()
+            .when(self.full_width, |this| this.w_full())
             .when(!is_secondary, |this| {
                 this.bg(tokens.fill).rounded(list_radius).p_1()
             })
@@ -160,6 +168,7 @@ impl gpui_kit::RenderOnce for HeroTabs {
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .line_height(relative(1.1))
                 .whitespace_nowrap()
+                .when(self.full_width, |this| this.flex_1())
                 .when(!disabled, |this| this.cursor_pointer())
                 .when(disabled, |this| {
                     this.cursor_not_allowed().opacity(tokens.disabled_opacity)
@@ -218,6 +227,10 @@ impl gpui_kit::RenderOnce for HeroTabs {
             list = list.child(tab);
         }
 
-        div().refine_style(&self.style).child(list)
+        h_flex()
+            .flex_shrink_0()
+            .when(self.full_width, |this| this.w_full())
+            .refine_style(&self.style)
+            .child(list)
     }
 }
