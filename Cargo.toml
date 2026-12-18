@@ -1,7 +1,14 @@
 [workspace]
 members = [".", "crates/protocol", "crates/hook"]
 default-members = [".", "crates/hook"]
+exclude = ["vendor/gpui_platform_windows", "vendor/gpui_renderer_d3d11"]
 resolver = "2"
+
+# Local Windows text-rendering patches (see vendor/README.md) so blurred/Acrylic
+# windows get 3x ClearType-filtered glyph rasterization and balanced edge contrast.
+[patch.crates-io]
+gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
 
 [package]
 name = "lynx-menu"
