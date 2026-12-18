@@ -640,6 +640,16 @@ pub struct Strings {
     pub sound_settings: &'static str,
     pub sound_mixer: &'static str,
     pub show_desktop: &'static str,
+    pub menu_edit_mode: &'static str,
+    pub menu_edit_done: &'static str,
+    pub menu_edit_reset: &'static str,
+    pub show_edit_button_title: &'static str,
+    pub show_edit_button_desc: &'static str,
+    pub menu_edit_new_submenu: &'static str,
+    pub menu_edit_submenu_placeholder: &'static str,
+    pub menu_edit_drop_into: &'static str,
+    pub menu_edit_empty_submenu: &'static str,
+    pub menu_edit_create: &'static str,
 }
 
 const EN: Strings = Strings {
@@ -874,6 +884,16 @@ const EN: Strings = Strings {
     sound_settings: "&Sound settings",
     sound_mixer: "&Open volume mixer",
     show_desktop: "Show &desktop",
+    menu_edit_mode: "Edit menu",
+    menu_edit_done: "Done",
+    menu_edit_reset: "Reset",
+    show_edit_button_title: "Show edit menu button",
+    show_edit_button_desc: "Display the Edit menu button at the bottom of menus (Ctrl+E always works)",
+    menu_edit_new_submenu: "New submenu",
+    menu_edit_submenu_placeholder: "Submenu name...",
+    menu_edit_drop_into: "Drop inside",
+    menu_edit_empty_submenu: "Empty — drag items here",
+    menu_edit_create: "Create",
 };
 
 const FA: Strings = Strings {
@@ -1108,6 +1128,16 @@ const FA: Strings = Strings {
     sound_settings: "تنظیمات صدا",
     sound_mixer: "باز کردن ترکیب‌کننده صدا",
     show_desktop: "نمایش دسکتاپ",
+    menu_edit_mode: "ویرایش منو",
+    menu_edit_done: "تایید",
+    menu_edit_reset: "بازنشانی",
+    show_edit_button_title: "نمایش دکمه ویرایش منو",
+    show_edit_button_desc: "نمایش دکمه ویرایش در پایین منوها (کلید Ctrl+E همیشه فعال است)",
+    menu_edit_new_submenu: "زیرمنوی جدید",
+    menu_edit_submenu_placeholder: "نام زیرمنو...",
+    menu_edit_drop_into: "رها کردن در داخل",
+    menu_edit_empty_submenu: "خالی — موارد را اینجا بکشید",
+    menu_edit_create: "ایجاد",
 };
 
 const AR: Strings = Strings {
@@ -1342,6 +1372,16 @@ const AR: Strings = Strings {
     sound_settings: "إعدادات الصوت",
     sound_mixer: "فتح مازج الصوت",
     show_desktop: "إظهار سطح المكتب",
+    menu_edit_mode: "تعديل القائمة",
+    menu_edit_done: "تم",
+    menu_edit_reset: "إعادة تعيين",
+    show_edit_button_title: "إظهار زر تعديل القائمة",
+    show_edit_button_desc: "عرض زر تعديل القائمة أسفل القوائم (يعمل الاختصار Ctrl+E دائمًا)",
+    menu_edit_new_submenu: "قائمة فرعية جديدة",
+    menu_edit_submenu_placeholder: "اسم القائمة الفرعية...",
+    menu_edit_drop_into: "إفلات بالداخل",
+    menu_edit_empty_submenu: "فارغة — اسحب العناصر هنا",
+    menu_edit_create: "إنشاء",
 };
 
 const ZH_CN: Strings = Strings {
@@ -1576,6 +1616,16 @@ const ZH_CN: Strings = Strings {
     sound_settings: "声音设置(&S)",
     sound_mixer: "打开音量合成器(&O)",
     show_desktop: "显示桌面(&D)",
+    menu_edit_mode: "编辑菜单",
+    menu_edit_done: "完成",
+    menu_edit_reset: "重置",
+    show_edit_button_title: "显示编辑菜单按钮",
+    show_edit_button_desc: "在菜单底部显示编辑菜单按钮（Ctrl+E 始终可用）",
+    menu_edit_new_submenu: "新建子菜单",
+    menu_edit_submenu_placeholder: "子菜单名称...",
+    menu_edit_drop_into: "放入其中",
+    menu_edit_empty_submenu: "空 — 将项目拖到此处",
+    menu_edit_create: "创建",
 };
 
 const ZH_TW: Strings = Strings {
@@ -1810,6 +1860,16 @@ const ZH_TW: Strings = Strings {
     sound_settings: "音效設定(&S)",
     sound_mixer: "開啟音量混音程式(&O)",
     show_desktop: "顯示桌面(&D)",
+    menu_edit_mode: "編輯選單",
+    menu_edit_done: "完成",
+    menu_edit_reset: "重設",
+    show_edit_button_title: "顯示編輯選單按鈕",
+    show_edit_button_desc: "在選單底部顯示編輯選單按鈕（Ctrl+E 始終可用）",
+    menu_edit_new_submenu: "新增子選單",
+    menu_edit_submenu_placeholder: "子選單名稱...",
+    menu_edit_drop_into: "放入其中",
+    menu_edit_empty_submenu: "空 — 將項目拖曳至此",
+    menu_edit_create: "建立",
 };
 
 const ES: Strings = Strings {
@@ -2044,6 +2104,16 @@ const ES: Strings = Strings {
     sound_settings: "Configuración de &sonido",
     sound_mixer: "&Abrir mezclador de volumen",
     show_desktop: "Mostrar &escritorio",
+    menu_edit_mode: "Editar menú",
+    menu_edit_done: "Listo",
+    menu_edit_reset: "Restablecer",
+    show_edit_button_title: "Mostrar botón de editar menú",
+    show_edit_button_desc: "Muestra el botón Editar menú al final de los menús (Ctrl+E siempre funciona)",
+    menu_edit_new_submenu: "Nuevo submenú",
+    menu_edit_submenu_placeholder: "Nombre del submenú...",
+    menu_edit_drop_into: "Soltar dentro",
+    menu_edit_empty_submenu: "Vacío — arrastra elementos aquí",
+    menu_edit_create: "Crear",
 };
 
 const FR: Strings = Strings {
@@ -2278,6 +2348,16 @@ const FR: Strings = Strings {
     sound_settings: "Paramètres de &son",
     sound_mixer: "&Ouvrir le mélangeur de volume",
     show_desktop: "Afficher le &bureau",
+    menu_edit_mode: "Modifier le menu",
+    menu_edit_done: "Terminé",
+    menu_edit_reset: "Réinitialiser",
+    show_edit_button_title: "Afficher le bouton Modifier le menu",
+    show_edit_button_desc: "Affiche le bouton Modifier le menu en bas des menus (Ctrl+E reste toujours actif)",
+    menu_edit_new_submenu: "Nouveau sous-menu",
+    menu_edit_submenu_placeholder: "Nom du sous-menu...",
+    menu_edit_drop_into: "Déposer dedans",
+    menu_edit_empty_submenu: "Vide — glissez des éléments ici",
+    menu_edit_create: "Créer",
 };
 
 const DE: Strings = Strings {
@@ -2512,6 +2592,16 @@ const DE: Strings = Strings {
     sound_settings: "&Soundeinstellungen",
     sound_mixer: "&Lautstärkemixer öffnen",
     show_desktop: "&Desktop anzeigen",
+    menu_edit_mode: "Menü bearbeiten",
+    menu_edit_done: "Fertig",
+    menu_edit_reset: "Zurücksetzen",
+    show_edit_button_title: "Schaltfläche „Menü bearbeiten“ anzeigen",
+    show_edit_button_desc: "Zeigt die Schaltfläche unten in Menüs an (Strg+E funktioniert immer)",
+    menu_edit_new_submenu: "Neues Untermenü",
+    menu_edit_submenu_placeholder: "Untermenü-Name...",
+    menu_edit_drop_into: "Hier ablegen",
+    menu_edit_empty_submenu: "Leer — Elemente hierher ziehen",
+    menu_edit_create: "Erstellen",
 };
 
 const JA: Strings = Strings {
@@ -2746,6 +2836,16 @@ const JA: Strings = Strings {
     sound_settings: "サウンドの設定(&S)",
     sound_mixer: "音量ミキサーを開く(&O)",
     show_desktop: "デスクトップの表示(&D)",
+    menu_edit_mode: "メニューを編集",
+    menu_edit_done: "完了",
+    menu_edit_reset: "リセット",
+    show_edit_button_title: "メニュー編集ボタンを表示",
+    show_edit_button_desc: "メニュー下部に編集ボタンを表示します（Ctrl+E は常に使用できます）",
+    menu_edit_new_submenu: "新しいサブメニュー",
+    menu_edit_submenu_placeholder: "サブメニュー名...",
+    menu_edit_drop_into: "ここに入れる",
+    menu_edit_empty_submenu: "空 — ここに項目をドラッグ",
+    menu_edit_create: "作成",
 };
 
 const KO: Strings = Strings {
@@ -2980,6 +3080,16 @@ const KO: Strings = Strings {
     sound_settings: "소리 설정(&S)",
     sound_mixer: "볼륨 믹서 열기(&O)",
     show_desktop: "바탕 화면 보기(&D)",
+    menu_edit_mode: "메뉴 편집",
+    menu_edit_done: "완료",
+    menu_edit_reset: "초기화",
+    show_edit_button_title: "메뉴 편집 버튼 표시",
+    show_edit_button_desc: "메뉴 하단에 편집 버튼을 표시합니다(Ctrl+E는 항상 작동)",
+    menu_edit_new_submenu: "새 하위 메뉴",
+    menu_edit_submenu_placeholder: "하위 메뉴 이름...",
+    menu_edit_drop_into: "여기에 놓기",
+    menu_edit_empty_submenu: "비어 있음 — 항목을 여기로 드래그",
+    menu_edit_create: "만들기",
 };
 
 const PT: Strings = Strings {
@@ -3214,6 +3324,16 @@ const PT: Strings = Strings {
     sound_settings: "Configurações de &som",
     sound_mixer: "&Abrir mixer de volume",
     show_desktop: "Mostrar área de &trabalho",
+    menu_edit_mode: "Editar menu",
+    menu_edit_done: "Concluir",
+    menu_edit_reset: "Redefinir",
+    show_edit_button_title: "Mostrar botão Editar menu",
+    show_edit_button_desc: "Exibe o botão Editar menu na parte inferior dos menus (Ctrl+E sempre funciona)",
+    menu_edit_new_submenu: "Novo submenu",
+    menu_edit_submenu_placeholder: "Nome do submenu...",
+    menu_edit_drop_into: "Soltar dentro",
+    menu_edit_empty_submenu: "Vazio — arraste itens para cá",
+    menu_edit_create: "Criar",
 };
 
 const RU: Strings = Strings {
@@ -3448,6 +3568,16 @@ const RU: Strings = Strings {
     sound_settings: "Параметры &звука",
     sound_mixer: "&Открыть микшер громкости",
     show_desktop: "Показать &рабочий стол",
+    menu_edit_mode: "Изменить меню",
+    menu_edit_done: "Готово",
+    menu_edit_reset: "Сбросить",
+    show_edit_button_title: "Показывать кнопку «Изменить меню»",
+    show_edit_button_desc: "Отображать кнопку редактирования внизу меню (Ctrl+E работает всегда)",
+    menu_edit_new_submenu: "Новое подменю",
+    menu_edit_submenu_placeholder: "Имя подменю...",
+    menu_edit_drop_into: "Поместить внутрь",
+    menu_edit_empty_submenu: "Пусто — перетащите элементы сюда",
+    menu_edit_create: "Создать",
 };
 
 const TR: Strings = Strings {
@@ -3682,6 +3812,16 @@ const TR: Strings = Strings {
     sound_settings: "&Ses ayarları",
     sound_mixer: "&Ses düzey karıştırıcısını aç",
     show_desktop: "&Masaüstünü göster",
+    menu_edit_mode: "Menüyü düzenle",
+    menu_edit_done: "Bitti",
+    menu_edit_reset: "Sıfırla",
+    show_edit_button_title: "Menüyü düzenle düğmesini göster",
+    show_edit_button_desc: "Menülerin alt kısmında düzenle düğmesini gösterir (Ctrl+E her zaman çalışır)",
+    menu_edit_new_submenu: "Yeni alt menü",
+    menu_edit_submenu_placeholder: "Alt menü adı...",
+    menu_edit_drop_into: "İçine bırak",
+    menu_edit_empty_submenu: "Boş — öğeleri buraya sürükleyin",
+    menu_edit_create: "Oluştur",
 };
 
 #[cfg(test)]

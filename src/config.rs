@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use lynxmenu_protocol::{MenuEntry, tidy_entries};
 use serde::{Deserialize, Serialize};
 
 use crate::registry;
@@ -234,13 +235,51 @@ pub struct ExclusionRules {
     pub processes: Vec<String>,
 }
 
-/// Named menu customization profile (ordering, hidden entries, and custom shortcuts).
+/// User-created submenu folder inside a menu profile.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomSubmenu {
+    pub label: String,
+    /// Normalized parent submenu path (`""` for the root context menu).
+    pub parent: String,
+}
+
+/// Named menu customization profile (ordering, moved items, custom submenus, hidden entries, and shortcuts).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MenuProfile {
     pub hidden_items: Vec<String>,
     pub item_order: Vec<String>,
+    pub submenu_orders: BTreeMap<String, Vec<String>>,
+    /// Maps normalized item/submenu label -> target menu path (`""` = root, `"view"` = submenu).
+    pub item_moves: BTreeMap<String, String>,
+    /// User-created submenus for organizing items.
+    pub custom_submenus: Vec<CustomSubmenu>,
     pub shortcuts: BTreeMap<String, String>,
+}
+
+impl MenuProfile {
+    pub fn has_layout_customizations(&self) -> bool {
+        !self.item_order.is_empty()
+            || !self.submenu_orders.is_empty()
+            || !self.item_moves.is_empty()
+            || !self.custom_submenus.is_empty()
+    }
+
+    pub fn clear_layout(&mut self) {
+        self.item_order.clear();
+        self.submenu_orders.clear();
+        self.item_moves.clear();
+        self.custom_submenus.clear();
+    }
+
+    pub fn is_custom_submenu(&self, parent_path: &str, label: &str) -> bool {
+        let p = normalize_item_key(parent_path);
+        let l = normalize_item_key(label);
+        self.custom_submenus
+            .iter()
+            .any(|s| normalize_item_key(&s.parent) == p && normalize_item_key(&s.label) == l)
+    }
 }
 
 /// Partial values read from legacy `HKCU\Software\LynxMenu` DWORDs during first-run migration.
@@ -274,6 +313,7 @@ pub struct Config {
     pub hotkey_hint_style: HotkeyHintStyle,
     pub menu_animation: MenuAnimation,
     pub animation_speed: AnimationSpeed,
+    pub show_edit_button: bool,
     pub taskbar_menus: bool,
     pub auto_startup: bool,
     pub start_in_tray: bool,
@@ -302,6 +342,7 @@ impl Default for Config {
             hotkey_hint_style: HotkeyHintStyle::Underline,
             menu_animation: MenuAnimation::None,
             animation_speed: AnimationSpeed::Snappy,
+            show_edit_button: true,
             taskbar_menus: true,
             auto_startup: true,
             start_in_tray: true,
@@ -408,12 +449,339 @@ impl Config {
         self.hotkey_hint_style = defaults.hotkey_hint_style;
         self.menu_animation = defaults.menu_animation;
         self.animation_speed = defaults.animation_speed;
+        self.show_edit_button = defaults.show_edit_button;
         self.taskbar_menus = defaults.taskbar_menus;
         self.start_in_tray = defaults.start_in_tray;
         self.close_to_tray = defaults.close_to_tray;
         self.debug_logging = defaults.debug_logging;
         self.save()
     }
+
+    pub fn active_menu_profile(&self) -> MenuProfile {
+        self.profiles
+            .get(&self.active_profile)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn set_active_menu_profile(&mut self, profile: MenuProfile) -> Result<(), String> {
+        let key = if self.active_profile.is_empty() {
+            "default".to_string()
+        } else {
+            self.active_profile.clone()
+        };
+        self.profiles.insert(key, profile);
+        self.save()
+    }
+}
+
+/// Canonical comparison key for matching menu entries across sessions and file types.
+pub fn normalize_item_key(label: &str) -> String {
+    label.trim().to_lowercase()
+}
+
+/// Joins a parent submenu path (`""` for root) and a child label into a normalized path key.
+pub fn join_menu_path(parent: &str, label: &str) -> String {
+    let p = parent.trim();
+    let c = normalize_item_key(label);
+    if p.is_empty() {
+        c
+    } else if c.is_empty() {
+        p.to_string()
+    } else {
+        format!("{p} > {c}")
+    }
+}
+
+/// Returns true if `target_path` equals `submenu_path` or sits inside it.
+pub fn is_same_or_descendant_path(submenu_path: &str, target_path: &str) -> bool {
+    let s = submenu_path.trim();
+    let t = target_path.trim();
+    if s.is_empty() {
+        return false;
+    }
+    t == s || t.starts_with(&format!("{s} > "))
+}
+
+/// Checks whether a normalized item key can safely move into `target_path` without cycles.
+pub fn can_move_item(item_path: Option<&str>, target_path: &str) -> bool {
+    match item_path {
+        Some(sub_path) => !is_same_or_descendant_path(sub_path, target_path),
+        None => true,
+    }
+}
+
+/// Applies the full profile layout: custom submenus, cross-menu moves, and per-level ordering.
+/// When `include_empty_custom` is `false` (normal mode), empty custom submenus stay hidden.
+pub fn apply_menu_layout(
+    entries: Vec<MenuEntry>,
+    profile: &MenuProfile,
+    include_empty_custom: bool,
+) -> Vec<MenuEntry> {
+    if !profile.has_layout_customizations() {
+        return entries;
+    }
+
+    let mut moved_buckets: HashMap<String, Vec<MenuEntry>> = HashMap::new();
+
+    fn extract_moves(
+        entries: Vec<MenuEntry>,
+        current_path: &str,
+        item_moves: &BTreeMap<String, String>,
+        moved_buckets: &mut HashMap<String, Vec<MenuEntry>>,
+    ) -> Vec<MenuEntry> {
+        let mut out = Vec::with_capacity(entries.len());
+        for entry in entries {
+            match entry {
+                MenuEntry::Separator => out.push(MenuEntry::Separator),
+                MenuEntry::Item {
+                    id,
+                    label,
+                    shortcut,
+                    disabled,
+                    checked,
+                    radio,
+                    icon,
+                    mnemonic,
+                } => {
+                    let key = normalize_item_key(&label);
+                    let target = item_moves.get(&key).map(|s| s.trim());
+                    let entry_full = MenuEntry::Item {
+                        id,
+                        label,
+                        shortcut,
+                        disabled,
+                        checked,
+                        radio,
+                        icon,
+                        mnemonic,
+                    };
+                    if let Some(dest) = target
+                        && dest != current_path
+                    {
+                        moved_buckets
+                            .entry(dest.to_string())
+                            .or_default()
+                            .push(entry_full);
+                    } else {
+                        out.push(entry_full);
+                    }
+                }
+                MenuEntry::Submenu {
+                    label,
+                    disabled,
+                    children,
+                    icon,
+                    mnemonic,
+                } => {
+                    let sub_path = join_menu_path(current_path, &label);
+                    let new_children = extract_moves(children, &sub_path, item_moves, moved_buckets);
+                    let sub_key = normalize_item_key(&label);
+                    let sub_entry = MenuEntry::Submenu {
+                        label,
+                        disabled,
+                        children: new_children,
+                        icon,
+                        mnemonic,
+                    };
+                    if let Some(dest) = item_moves.get(&sub_key).map(|s| s.trim())
+                        && dest != current_path
+                        && can_move_item(Some(&sub_path), dest)
+                    {
+                        moved_buckets
+                            .entry(dest.to_string())
+                            .or_default()
+                            .push(sub_entry);
+                    } else {
+                        out.push(sub_entry);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    let root_entries = extract_moves(entries, "", &profile.item_moves, &mut moved_buckets);
+
+    fn finalize_level(
+        mut entries: Vec<MenuEntry>,
+        current_path: &str,
+        profile: &MenuProfile,
+        moved_buckets: &mut HashMap<String, Vec<MenuEntry>>,
+        include_empty_custom: bool,
+        depth: usize,
+    ) -> Vec<MenuEntry> {
+        // Attach custom submenus belonging to this level if not already present.
+        for custom in &profile.custom_submenus {
+            let parent = custom.parent.trim();
+            if normalize_item_key(parent) != current_path {
+                continue;
+            }
+            let c_norm = normalize_item_key(&custom.label);
+            if c_norm.is_empty() {
+                continue;
+            }
+            let exists = entries.iter().any(|e| {
+                matches!(e, MenuEntry::Submenu { label, .. } if normalize_item_key(label) == c_norm)
+            });
+            if !exists {
+                entries.push(MenuEntry::Submenu {
+                    label: custom.label.clone(),
+                    disabled: false,
+                    children: Vec::new(),
+                    icon: Some(lynxmenu_protocol::MenuIcon::Named("folder".into())),
+                    mnemonic: None,
+                });
+            }
+        }
+
+        // Attach items/submenus moved into this level (deduplicating against existing labels).
+        if let Some(arrived) = moved_buckets.remove(current_path) {
+            for item in arrived {
+                entries.push(item);
+            }
+        }
+
+        // Recurse into submenus (bounded depth prevents any malformed-config cycles).
+        if depth < 4 {
+            let mut processed = Vec::with_capacity(entries.len());
+            for entry in entries {
+                match entry {
+                    MenuEntry::Submenu {
+                        label,
+                        disabled,
+                        children,
+                        icon,
+                        mnemonic,
+                    } => {
+                        let sub_path = join_menu_path(current_path, &label);
+                        let is_custom = profile.is_custom_submenu(current_path, &label);
+                        let final_children = finalize_level(
+                            children,
+                            &sub_path,
+                            profile,
+                            moved_buckets,
+                            include_empty_custom,
+                            depth + 1,
+                        );
+                        if is_custom && !include_empty_custom && final_children.is_empty() {
+                            continue;
+                        }
+                        processed.push(MenuEntry::Submenu {
+                            label,
+                            disabled,
+                            children: final_children,
+                            icon,
+                            mnemonic,
+                        });
+                    }
+                    other => processed.push(other),
+                }
+            }
+            entries = processed;
+        }
+
+        let order: &[String] = if current_path.is_empty() {
+            profile.item_order.as_slice()
+        } else {
+            profile
+                .submenu_orders
+                .get(current_path)
+                .map_or(&[], Vec::as_slice)
+        };
+        apply_item_order(tidy_entries(entries), order)
+    }
+
+    finalize_level(
+        root_entries,
+        "",
+        profile,
+        &mut moved_buckets,
+        include_empty_custom,
+        0,
+    )
+}
+
+/// Replaces ordering for keys present in `menu_keys` while keeping unseen keys from `existing`.
+pub fn merge_item_order(existing: &[String], menu_keys: &[String]) -> Vec<String> {
+    let mut seen = HashSet::with_capacity(existing.len() + menu_keys.len());
+    let mut out = Vec::with_capacity(existing.len() + menu_keys.len());
+    for key in menu_keys {
+        let norm = normalize_item_key(key);
+        if !norm.is_empty() && seen.insert(norm.clone()) {
+            out.push(norm);
+        }
+    }
+    for key in existing {
+        let norm = normalize_item_key(key);
+        if !norm.is_empty() && seen.insert(norm.clone()) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+/// Applies saved `item_order` to a root menu while preserving clean group separators.
+pub fn apply_item_order(entries: Vec<MenuEntry>, order: &[String]) -> Vec<MenuEntry> {
+    if order.is_empty() {
+        return entries;
+    }
+    let mut rank: HashMap<String, usize> = HashMap::with_capacity(order.len());
+    for (i, key) in order.iter().enumerate() {
+        let norm = normalize_item_key(key);
+        if !norm.is_empty() {
+            rank.entry(norm).or_insert(i);
+        }
+    }
+
+    let mut items: Vec<(usize, bool, MenuEntry, Option<usize>)> = Vec::with_capacity(entries.len());
+    let mut had_sep_before = false;
+    let mut matched = 0usize;
+    for entry in entries {
+        match entry {
+            MenuEntry::Separator => {
+                had_sep_before = true;
+            }
+            item => {
+                let key = match &item {
+                    MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
+                        normalize_item_key(label)
+                    }
+                    MenuEntry::Separator => unreachable!(),
+                };
+                let r = rank.get(&key).copied();
+                if r.is_some() {
+                    matched += 1;
+                }
+                items.push((items.len(), had_sep_before, item, r));
+                had_sep_before = false;
+            }
+        }
+    }
+
+    // Require at least two matching items so an unrelated menu sharing one generic label
+    // (such as "Properties") never gets scrambled by another context's saved order.
+    if matched < 2 {
+        let mut rebuilt = Vec::with_capacity(items.len() * 2);
+        for (_, sep, item, _) in items {
+            if sep {
+                rebuilt.push(MenuEntry::Separator);
+            }
+            rebuilt.push(item);
+        }
+        return tidy_entries(rebuilt);
+    }
+
+    items.sort_by_key(|(orig_idx, _, _, r)| (r.unwrap_or(usize::MAX), *orig_idx));
+
+    let mut out = Vec::with_capacity(items.len() * 2);
+    for (_, sep, item, _) in items {
+        if sep && !out.is_empty() {
+            out.push(MenuEntry::Separator);
+        }
+        out.push(item);
+    }
+    tidy_entries(out)
 }
 
 fn apply_legacy_prefs(cfg: &mut Config, legacy: LegacyRegistryPrefs) {
@@ -510,6 +878,9 @@ mod tests {
         profile.hidden_items.push("Share".to_string());
         profile.item_order.push("Open".to_string());
         profile
+            .submenu_orders
+            .insert("view".to_string(), vec!["details".into(), "list".into()]);
+        profile
             .shortcuts
             .insert("Copy path".to_string(), "Ctrl+Shift+C".to_string());
         cfg.profiles.insert("work".to_string(), profile);
@@ -586,6 +957,7 @@ mod tests {
         assert_eq!(legacy.font, FontPreference::SystemUi);
         assert_eq!(legacy.icon_pack, IconPack::WindowsFluent);
         assert_eq!(legacy.solar_icon_style, SolarIconStyle::LineDuotone);
+        assert!(legacy.show_edit_button);
 
         for pref in [
             FontPreference::Default,
@@ -604,5 +976,142 @@ mod tests {
             let decoded: Config = serde_json::from_str(&raw).unwrap();
             assert_eq!(decoded.font, pref);
         }
+    }
+
+    #[test]
+    fn item_order_reorders_preserves_separators_and_keeps_new_items_last() {
+        fn item(id: u32, label: &str) -> MenuEntry {
+            MenuEntry::Item {
+                id,
+                label: label.into(),
+                shortcut: None,
+                disabled: false,
+                checked: false,
+                radio: false,
+                icon: None,
+                mnemonic: None,
+            }
+        }
+        fn labels(entries: &[MenuEntry]) -> Vec<&str> {
+            entries
+                .iter()
+                .map(|e| match e {
+                    MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
+                        label.as_str()
+                    }
+                    MenuEntry::Separator => "---",
+                })
+                .collect()
+        }
+
+        let raw = vec![
+            item(1, "Open"),
+            item(2, "Edit"),
+            MenuEntry::Separator,
+            item(3, "Copy"),
+            item(4, "Properties"),
+        ];
+
+        // Single match must not scramble an unrelated menu.
+        let one_match = apply_item_order(raw.clone(), &["properties".into()]);
+        assert_eq!(labels(&one_match), vec!["Open", "Edit", "---", "Copy", "Properties"]);
+
+        // Reorder Properties to top, keep new item ("Extra") after ordered ones.
+        let mut with_extra = raw.clone();
+        with_extra.push(item(5, "Extra"));
+        let ordered = apply_item_order(
+            with_extra,
+            &["properties".into(), "edit".into(), "open".into(), "copy".into()],
+        );
+        assert_eq!(labels(&ordered), vec!["Properties", "Edit", "Open", "---", "Copy", "Extra"]);
+
+        // Merging preserves unseen keys from other menu contexts.
+        let merged = merge_item_order(
+            &["view".into(), "copy".into(), "refresh".into()],
+            &["Properties".into(), "Copy".into()],
+        );
+        assert_eq!(merged, vec!["properties", "copy", "view", "refresh"]);
+    }
+
+    #[test]
+    fn menu_layout_moves_items_across_menus_and_creates_custom_submenus() {
+        fn item(id: u32, label: &str) -> MenuEntry {
+            MenuEntry::Item {
+                id,
+                label: label.into(),
+                shortcut: None,
+                disabled: false,
+                checked: false,
+                radio: false,
+                icon: None,
+                mnemonic: None,
+            }
+        }
+        let raw = vec![
+            item(1, "Open"),
+            MenuEntry::Submenu {
+                label: "App extensions".into(),
+                disabled: false,
+                children: vec![item(10, "7-Zip"), item(11, "VS Code")],
+                icon: None,
+                mnemonic: None,
+            },
+            item(2, "Properties"),
+        ];
+
+        let mut profile = MenuProfile::default();
+        // Move "7-Zip" from submenu -> root, "Properties" from root -> new custom submenu "Tools",
+        // and create an empty custom submenu "Empty".
+        profile.item_moves.insert("7-zip".into(), "".into());
+        profile
+            .item_moves
+            .insert("properties".into(), "tools".into());
+        profile.custom_submenus.push(CustomSubmenu {
+            label: "Tools".into(),
+            parent: "".into(),
+        });
+        profile.custom_submenus.push(CustomSubmenu {
+            label: "Empty".into(),
+            parent: "".into(),
+        });
+
+        let normal = apply_menu_layout(raw.clone(), &profile, false);
+        let root_labels: Vec<&str> = normal
+            .iter()
+            .filter_map(|e| match e {
+                MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
+                    Some(label.as_str())
+                }
+                MenuEntry::Separator => None,
+            })
+            .collect();
+        // "Empty" hidden in normal mode; "7-Zip" promoted to root; "Properties" moved into "Tools".
+        assert!(root_labels.contains(&"7-Zip"));
+        assert!(root_labels.contains(&"Tools"));
+        assert!(!root_labels.contains(&"Properties"));
+        assert!(!root_labels.contains(&"Empty"));
+
+        let tools = normal.iter().find_map(|e| match e {
+            MenuEntry::Submenu {
+                label, children, ..
+            } if label == "Tools" => Some(children),
+            _ => None,
+        });
+        assert!(matches!(
+            tools.and_then(|c| c.first()),
+            Some(MenuEntry::Item { id: 2, label, .. }) if label == "Properties"
+        ));
+
+        // In edit mode, empty custom submenu is visible so items can be dragged into it.
+        let editing = apply_menu_layout(raw, &profile, true);
+        assert!(editing.iter().any(|e| matches!(
+            e,
+            MenuEntry::Submenu { label, .. } if label == "Empty"
+        )));
+
+        // Cycle check blocks moving a submenu into itself or its descendant.
+        assert!(!can_move_item(Some("tools"), "tools"));
+        assert!(!can_move_item(Some("tools"), "tools > inner"));
+        assert!(can_move_item(Some("tools"), ""));
     }
 }

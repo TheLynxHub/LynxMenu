@@ -1105,6 +1105,18 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                     rtl,
                 )
                 .into_any_element(),
+                setting_row(
+                    s.show_edit_button_title,
+                    s.show_edit_button_desc,
+                    HeroSwitch::new("show-edit-button")
+                        .checked(app.show_edit_button)
+                        .on_change(cx.listener(|this, next, _, cx| {
+                            this.toggle_show_edit_button(*next, cx);
+                        })),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
             ],
             theme,
             rtl,
