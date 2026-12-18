@@ -5,9 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Background, Bounds, BoxShadow,
     Context, Entity, FocusHandle, FontWeight, HighlightStyle, Hsla, Image, ImageFormat,
@@ -567,6 +566,26 @@ pub fn set_animation_speed(
     });
 }
 
+/// Sets the icon pack used for built-in menu actions.
+pub fn set_icon_pack(handle: &PopupWindow, pack: crate::config::IconPack, cx: &mut App) {
+    handle.update(cx, |coord, cx| {
+        coord.icon_pack = pack;
+        cx.notify();
+    });
+}
+
+/// Sets the Solar Icons variant (`Bold`, `BoldDuotone`, `Linear`, `LineDuotone`).
+pub fn set_solar_icon_style(
+    handle: &PopupWindow,
+    style: crate::config::SolarIconStyle,
+    cx: &mut App,
+) {
+    handle.update(cx, |coord, cx| {
+        coord.solar_icon_style = style;
+        cx.notify();
+    });
+}
+
 fn extract_hwnd_raw(window: &Window) -> isize {
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return 0;
@@ -806,12 +825,14 @@ fn panel_leading_layout(entries: &[MenuEntry]) -> LeadingLayout {
                 if *radio {
                     has_radio = true;
                 }
-                if icon.is_some() || (!*radio && fallback_icon_for_label(label).is_some()) {
+                if icon.is_some()
+                    || (!*radio && crate::icons::MenuIconKind::from_label(label).is_some())
+                {
                     has_icon = true;
                 }
             }
             MenuEntry::Submenu { icon, label, .. } => {
-                if icon.is_some() || fallback_icon_for_label(label).is_some() {
+                if icon.is_some() || crate::icons::MenuIconKind::from_label(label).is_some() {
                     has_icon = true;
                 }
             }
@@ -1727,113 +1748,14 @@ fn build_level_images(
         .collect()
 }
 
-fn resolve_named_icon(name: &str) -> Option<IconName> {
-    Some(match name {
-        "layout-grid" => IconName::LayoutGrid,
-        "arrow-up-down" => IconName::ArrowUpDown,
-        "image-play" => IconName::ImagePlay,
-        "circle-plus" => IconName::CirclePlus,
-        "monitor-cog" => IconName::MonitorCog,
-        "paintbrush" => IconName::Paintbrush,
-        "blocks" => IconName::Blocks,
-        "square-arrow-out-up-right" => IconName::SquareArrowOutUpRight,
-        "text-cursor-input" => IconName::TextCursorInput,
-        "share" => IconName::Share,
-        "app-window" => IconName::AppWindow,
-        "forward" => IconName::Forward,
-        "folder-archive" => IconName::FolderArchive,
-        "file-archive" => IconName::FileArchive,
-        "pin" => IconName::Pin,
-        "star" => IconName::Star,
-        "wrench" => IconName::Wrench,
-        "folder-open" => IconName::FolderOpen,
-        "external-link" => IconName::ExternalLink,
-        "square-terminal" => IconName::SquareTerminal,
-        "scissors" => IconName::Scissors,
-        "copy" => IconName::Copy,
-        "link" => IconName::Link,
-        "clipboard-paste" => IconName::ClipboardPaste,
-        "undo-2" => IconName::Undo2,
-        "pencil" => IconName::Pencil,
-        "trash" => IconName::Trash,
-        "refresh-cw" => IconName::RefreshCw,
-        "sliders-horizontal" => IconName::SlidersHorizontal,
-        "plus" => IconName::Plus,
-        "folder-plus" => IconName::FolderPlus,
-        "file-text" => IconName::FileText,
-        "monitor" => IconName::Monitor,
-        "monitor-dot" => IconName::MonitorDot,
-        "tv-minimal" => IconName::TvMinimal,
-        "square" => IconName::Square,
-        "frame" => IconName::Frame,
-        "crop" => IconName::Crop,
-        "list" => IconName::List,
-        "table-properties" => IconName::TableProperties,
-        "layout-dashboard" => IconName::LayoutDashboard,
-        "rows-3" => IconName::Rows3,
-        "palette" => IconName::Palette,
-        "ellipsis" => IconName::Ellipsis,
-        "folder" => IconName::Folder,
-        "file" => IconName::File,
-        "settings" => IconName::Settings,
-        "clock" => IconName::Clock,
-        "bell" => IconName::Bell,
-        "wifi" => IconName::Wifi,
-        "volume-2" => IconName::Volume2,
-        _ => return None,
-    })
-}
-
-fn fallback_icon_for_label(label: &str) -> Option<IconName> {
-    let lower = label.trim().to_ascii_lowercase();
-    let base = lower.trim_end_matches("...").trim_end_matches('…').trim();
-    if base == "undo" || base.starts_with("undo ") {
-        return Some(IconName::Undo2);
-    }
-    Some(match base {
-        "view" => IconName::LayoutGrid,
-        "sort by" => IconName::ArrowUpDown,
-        "group by" => IconName::Rows3,
-        "select" => IconName::Check,
-        "next desktop background" => IconName::ImagePlay,
-        "open" | "open in new window" => IconName::ExternalLink,
-        "open in new tab" | "show more options" => IconName::SquareArrowOutUpRight,
-        "open with" => IconName::AppWindow,
-        "send to" => IconName::Forward,
-        "compress to" => IconName::FolderArchive,
-        "pin to quick access" | "unpin from quick access" | "pin to start" | "unpin from start" => {
-            IconName::Pin
-        }
-        "add to favorites" | "remove from favorites" => IconName::Star,
-        "share" => IconName::Share,
-        "edit" => IconName::Pencil,
-        "rename" => IconName::TextCursorInput,
-        "cut" => IconName::Scissors,
-        "copy" => IconName::Copy,
-        "copy as path" | "copy folder path" | "create shortcut" | "shortcut" => IconName::Link,
-        "paste" | "paste shortcut" => IconName::ClipboardPaste,
-        "delete" | "empty recycle bin" => IconName::Trash,
-        "refresh" => IconName::RefreshCw,
-        "properties" => IconName::Wrench,
-        "new" => IconName::CirclePlus,
-        "folder" => IconName::FolderPlus,
-        "text document" => IconName::FileText,
-        "display settings" => IconName::MonitorCog,
-        "personalize" => IconName::Paintbrush,
-        "app extensions" => IconName::Blocks,
-        "more options" => IconName::Ellipsis,
-        "open in terminal" => IconName::SquareTerminal,
-        "restore" => IconName::Minimize2,
-        "move" => IconName::Move,
-        "size" => IconName::Scaling,
-        "minimize" => IconName::Minus,
-        "maximize" => IconName::Square,
-        "close" => IconName::X,
-        _ => return None,
-    })
-}
-
-fn render_check_indicator(checked: bool, radio: bool, icon_color: gpui_kit::Hsla) -> AnyElement {
+fn render_check_indicator(
+    checked: bool,
+    radio: bool,
+    icon_color: gpui_kit::Hsla,
+    icon_pack: crate::config::IconPack,
+    solar_icon_style: crate::config::SolarIconStyle,
+    cx: &App,
+) -> AnyElement {
     let inner = if checked && radio {
         div()
             .size(px(5.))
@@ -1841,10 +1763,14 @@ fn render_check_indicator(checked: bool, radio: bool, icon_color: gpui_kit::Hsla
             .bg(icon_color)
             .into_any_element()
     } else if checked {
-        Icon::new(IconName::Check)
-            .size(px(13.))
-            .text_color(icon_color)
-            .into_any_element()
+        crate::icons::render_menu_icon(
+            crate::icons::MenuIconKind::Check,
+            icon_pack,
+            solar_icon_style,
+            px(13.),
+            icon_color,
+            cx,
+        )
     } else {
         div().size(px(16.)).into_any_element()
     };
@@ -1859,6 +1785,7 @@ fn render_check_indicator(checked: bool, radio: bool, icon_color: gpui_kit::Hsla
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_icon_slot(
     icon: Option<&MenuIcon>,
     cached_image: Option<&Arc<RenderImage>>,
@@ -1868,6 +1795,9 @@ fn render_icon_slot(
     separate_check_gutter: bool,
     disabled: bool,
     icon_color: gpui_kit::Hsla,
+    icon_pack: crate::config::IconPack,
+    solar_icon_style: crate::config::SolarIconStyle,
+    cx: &App,
 ) -> AnyElement {
     let inner = if let Some(image) = cached_image {
         let el = img(Arc::clone(image))
@@ -1880,19 +1810,13 @@ fn render_icon_slot(
             el.into_any_element()
         }
     } else if let Some(MenuIcon::Named(name)) = icon
-        && let Some(icon_name) = resolve_named_icon(name)
+        && let Some(kind) = crate::icons::MenuIconKind::from_named(name)
     {
-        Icon::new(icon_name)
-            .size(px(16.))
-            .text_color(icon_color)
-            .into_any_element()
+        crate::icons::render_menu_icon(kind, icon_pack, solar_icon_style, px(16.), icon_color, cx)
     } else if !separate_check_gutter && checked {
-        return render_check_indicator(checked, radio, icon_color);
-    } else if !radio && let Some(icon_name) = fallback_icon_for_label(label) {
-        Icon::new(icon_name)
-            .size(px(16.))
-            .text_color(icon_color)
-            .into_any_element()
+        return render_check_indicator(checked, radio, icon_color, icon_pack, solar_icon_style, cx);
+    } else if !radio && let Some(kind) = crate::icons::MenuIconKind::from_label(label) {
+        crate::icons::render_menu_icon(kind, icon_pack, solar_icon_style, px(16.), icon_color, cx)
     } else {
         div().size(px(16.)).into_any_element()
     };
@@ -1945,6 +1869,8 @@ pub struct PopupCoordinator {
     hotkey_hint_style: crate::config::HotkeyHintStyle,
     menu_animation: crate::config::MenuAnimation,
     animation_speed: crate::config::AnimationSpeed,
+    icon_pack: crate::config::IconPack,
+    solar_icon_style: crate::config::SolarIconStyle,
     open_seqs: [u64; MAX_LEVELS],
     accent_palette: Option<crate::registry::WindowsAccentPalette>,
     _watchdog: Option<Task<()>>,
@@ -1980,6 +1906,8 @@ impl PopupCoordinator {
             hotkey_hint_style: crate::config::HotkeyHintStyle::Underline,
             menu_animation: crate::config::MenuAnimation::None,
             animation_speed: crate::config::AnimationSpeed::Snappy,
+            icon_pack: crate::config::IconPack::Solar,
+            solar_icon_style: crate::config::SolarIconStyle::LineDuotone,
             open_seqs: [0; MAX_LEVELS],
             accent_palette: None,
             _watchdog: None,
@@ -4263,6 +4191,8 @@ impl Render for MenuPanelView {
             hotkey_hint_style,
             menu_animation,
             animation_speed,
+            icon_pack,
+            solar_icon_style,
             appear_seq,
             anim_dir,
             accent_palette,
@@ -4303,6 +4233,8 @@ impl Render for MenuPanelView {
                 coord.hotkey_hint_style,
                 coord.menu_animation,
                 coord.animation_speed,
+                coord.icon_pack,
+                coord.solar_icon_style,
                 coord.open_seqs.get(level).copied().unwrap_or(0),
                 anim_dir,
                 coord.accent_palette,
@@ -4542,6 +4474,9 @@ impl Render for MenuPanelView {
                             false,
                             action.disabled,
                             btn_icon_color,
+                            icon_pack,
+                            solar_icon_style,
+                            cx,
                         );
 
                         let top_id = ("top-action", (idx as u64) << 32 | u64::from(action_id));
@@ -4790,6 +4725,9 @@ impl Render for MenuPanelView {
                                         false,
                                         disabled,
                                         icon_color,
+                                        icon_pack,
+                                        solar_icon_style,
+                                        cx,
                                     );
                                     left = left
                                         .gap(px(12.))
@@ -4806,6 +4744,9 @@ impl Render for MenuPanelView {
                                         true,
                                         disabled,
                                         icon_color,
+                                        icon_pack,
+                                        solar_icon_style,
+                                        cx,
                                     );
                                     left = left
                                         .child(
@@ -4819,6 +4760,9 @@ impl Render for MenuPanelView {
                                                     checked,
                                                     radio,
                                                     row_check_color,
+                                                    icon_pack,
+                                                    solar_icon_style,
+                                                    cx,
                                                 ))
                                                 .child(icon_el),
                                         )
@@ -4971,6 +4915,9 @@ impl Render for MenuPanelView {
                                         false,
                                         !can_open,
                                         icon_color,
+                                        icon_pack,
+                                        solar_icon_style,
+                                        cx,
                                     );
                                     sub_left = sub_left
                                         .gap(px(12.))
@@ -4987,6 +4934,9 @@ impl Render for MenuPanelView {
                                         separate_check_gutter,
                                         !can_open,
                                         icon_color,
+                                        icon_pack,
+                                        solar_icon_style,
+                                        cx,
                                     );
                                     sub_left = sub_left
                                         .child(
@@ -4997,7 +4947,12 @@ impl Render for MenuPanelView {
                                                 .when(rtl, |this| this.flex_row_reverse().ml(px(12.)))
                                                 .when(!rtl, |this| this.mr(px(12.)))
                                                 .child(render_check_indicator(
-                                                    false, false, icon_color,
+                                                    false,
+                                                    false,
+                                                    icon_color,
+                                                    icon_pack,
+                                                    solar_icon_style,
+                                                    cx,
                                                 ))
                                                 .child(icon_el),
                                         )
@@ -5028,15 +4983,18 @@ impl Render for MenuPanelView {
                                         .child(if rtl { "«" } else { "»" }),
                                 )
                             } else {
-                                sub_right.child(
-                                    Icon::new(if rtl {
-                                        IconName::ChevronLeft
+                                sub_right.child(crate::icons::render_menu_icon(
+                                    if rtl {
+                                        crate::icons::MenuIconKind::ChevronLeft
                                     } else {
-                                        IconName::ChevronRight
-                                    })
-                                    .size(if is_modern { px(13.) } else { px(12.) })
-                                    .text_color(if !can_open { disabled_fg } else { secondary_fg }),
-                                )
+                                        crate::icons::MenuIconKind::ChevronRight
+                                    },
+                                    icon_pack,
+                                    solar_icon_style,
+                                    if is_modern { px(13.) } else { px(12.) },
+                                    if !can_open { disabled_fg } else { secondary_fg },
+                                    cx,
+                                ))
                             };
                             let row = row.child(sub_left).child(sub_right);
                             let row = if can_open {

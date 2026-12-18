@@ -814,6 +814,124 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
             rtl,
             app.window_opacity,
         ))
+        .child({
+            let mut icon_rows = vec![
+                setting_row(
+                    s.icon_pack_title,
+                    s.icon_pack_desc,
+                    HeroSelect::new(&app.icon_pack_select).w(rems(15.0)),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
+            ];
+
+            if app.icon_pack == crate::config::IconPack::Solar {
+                icon_rows.push(
+                    v_flex()
+                        .w_full()
+                        .gap_2p5()
+                        .when(!rtl, |this| this.items_start())
+                        .when(rtl, |this| this.items_end())
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .gap_0p5()
+                                .when(rtl, |this| this.items_end().text_right())
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .text_color(hero.foreground)
+                                        .child(s.solar_icon_style_title),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(hero.muted)
+                                        .child(s.solar_icon_style_desc),
+                                ),
+                        )
+                        .child(
+                            HeroTabs::new("solar-icon-style")
+                                .compact(true)
+                                .child(
+                                    HeroTabItem::new("solar-bold", s.solar_style_bold).selected(
+                                        app.solar_icon_style == crate::config::SolarIconStyle::Bold,
+                                    ),
+                                )
+                                .child(
+                                    HeroTabItem::new(
+                                        "solar-bold-duotone",
+                                        s.solar_style_bold_duotone,
+                                    )
+                                    .selected(
+                                        app.solar_icon_style
+                                            == crate::config::SolarIconStyle::BoldDuotone,
+                                    ),
+                                )
+                                .child(
+                                    HeroTabItem::new("solar-linear", s.solar_style_linear)
+                                        .selected(
+                                            app.solar_icon_style
+                                                == crate::config::SolarIconStyle::Linear,
+                                        ),
+                                )
+                                .child(
+                                    HeroTabItem::new(
+                                        "solar-line-duotone",
+                                        s.solar_style_line_duotone,
+                                    )
+                                    .selected(
+                                        app.solar_icon_style
+                                            == crate::config::SolarIconStyle::LineDuotone,
+                                    ),
+                                )
+                                .on_select(cx.listener(|this, idx, _, cx| {
+                                    if let Some(&style) = crate::config::SolarIconStyle::ALL.get(*idx)
+                                    {
+                                        this.set_solar_icon_style(style, cx);
+                                    }
+                                })),
+                        )
+                        .into_any_element(),
+                );
+            }
+
+            let preview_strip = h_flex()
+                .gap_2p5()
+                .px_3()
+                .py_2()
+                .rounded(hero.radius.xl)
+                .bg(hero.surface_secondary)
+                .border_1()
+                .border_color(hero.border)
+                .items_center()
+                .when(rtl, |this| this.flex_row_reverse())
+                .children(crate::icons::PREVIEW_ICONS.into_iter().map(|kind| {
+                    crate::icons::render_menu_icon(
+                        kind,
+                        app.icon_pack,
+                        app.solar_icon_style,
+                        px(16.),
+                        hero.foreground,
+                        cx,
+                    )
+                }));
+
+            icon_rows.push(
+                setting_row(
+                    s.icon_preview_title,
+                    s.icon_preview_desc,
+                    preview_strip,
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
+            );
+
+            settings_card(s.card_icons, icon_rows, theme, rtl, app.window_opacity)
+        })
         .child(settings_card(
             s.card_menu_layout,
             vec![

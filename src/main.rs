@@ -5,6 +5,7 @@ mod explorer_attach;
 mod fonts;
 mod heroui;
 mod i18n;
+mod icons;
 mod liquid_glass;
 mod pipe_server;
 mod popup_menu;
@@ -228,6 +229,14 @@ fn menu_theme_select_items(active: i18n::Language) -> Vec<&'static str> {
         .collect()
 }
 
+fn icon_pack_select_items(active: i18n::Language) -> Vec<&'static str> {
+    let s = active.strings();
+    config::IconPack::ALL
+        .iter()
+        .map(|pack| pack.display_label(s))
+        .collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum FontOption {
     Default,
@@ -318,6 +327,9 @@ pub(crate) struct LynxMenuApp {
     pub(crate) theme_pref: registry::ThemePreference,
     pub(crate) menu_theme: config::MenuTheme,
     pub(crate) menu_theme_select: Entity<HeroSelectState>,
+    pub(crate) icon_pack: config::IconPack,
+    pub(crate) solar_icon_style: config::SolarIconStyle,
+    pub(crate) icon_pack_select: Entity<HeroSelectState>,
     pub(crate) adapt_accent: bool,
     pub(crate) window_opacity: u8,
     pub(crate) menu_opacity: u8,
@@ -348,6 +360,7 @@ pub(crate) struct LynxMenuApp {
     _language_sub: Subscription,
     _font_sub: Subscription,
     _menu_theme_sub: Subscription,
+    _icon_pack_sub: Subscription,
     _window_opacity_sub: Subscription,
     _menu_opacity_sub: Subscription,
     _pipe_task: Task<()>,
@@ -386,6 +399,8 @@ impl LynxMenuApp {
         let debug_logging = config.debug_logging;
         let theme_pref = config.theme;
         let menu_theme = config.menu_theme;
+        let icon_pack = config.icon_pack;
+        let solar_icon_style = config.solar_icon_style;
         let diagnostics = registry::collect_diagnostics();
         let brand_icon = decode_brand_icon(cx);
         let focus_handle = cx.focus_handle();
@@ -454,6 +469,8 @@ impl LynxMenuApp {
                 popup_menu::set_hotkey_hint_style(&handle, hotkey_hint_style, cx);
                 popup_menu::set_menu_animation(&handle, menu_animation, cx);
                 popup_menu::set_animation_speed(&handle, animation_speed, cx);
+                popup_menu::set_icon_pack(&handle, icon_pack, cx);
+                popup_menu::set_solar_icon_style(&handle, solar_icon_style, cx);
                 popup_menu::sync_popup_theme(&handle, cx);
                 let _ = weak_warm.update(cx, |app, cx| {
                     app.popup_window = Some(handle);
@@ -598,6 +615,24 @@ impl LynxMenuApp {
             },
         );
 
+        let icon_pack_items = icon_pack_select_items(language);
+        let icon_pack_index = config::IconPack::ALL
+            .iter()
+            .position(|&p| p == icon_pack)
+            .unwrap_or(0);
+        let icon_pack_select =
+            cx.new(|cx| HeroSelectState::new(icon_pack_items, Some(icon_pack_index), cx));
+        let icon_pack_sub = cx.subscribe_in(
+            &icon_pack_select,
+            window,
+            |this, _, event: &HeroSelectEvent, _, cx| {
+                let HeroSelectEvent::Confirm(ix) = *event;
+                if let Some(&selected) = config::IconPack::ALL.get(ix) {
+                    this.set_icon_pack(selected, cx);
+                }
+            },
+        );
+
         let window_opacity_slider = cx.new(|_| {
             SliderState::new()
                 .min(0.0)
@@ -656,6 +691,9 @@ impl LynxMenuApp {
             theme_pref,
             menu_theme,
             menu_theme_select,
+            icon_pack,
+            solar_icon_style,
+            icon_pack_select,
             adapt_accent,
             window_opacity,
             menu_opacity,
@@ -686,6 +724,7 @@ impl LynxMenuApp {
             _language_sub: language_sub,
             _font_sub: font_sub,
             _menu_theme_sub: menu_theme_sub,
+            _icon_pack_sub: icon_pack_sub,
             _window_opacity_sub: window_opacity_sub,
             _menu_opacity_sub: menu_opacity_sub,
             _pipe_task: pipe_task,
@@ -971,6 +1010,30 @@ impl LynxMenuApp {
         cx.notify();
     }
 
+    pub(crate) fn set_icon_pack(&mut self, pack: config::IconPack, cx: &mut Context<Self>) {
+        self.icon_pack = pack;
+        self.config.icon_pack = pack;
+        let _ = self.config.save();
+        if let Some(handle) = self.popup_window.as_ref() {
+            popup_menu::set_icon_pack(handle, pack, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_solar_icon_style(
+        &mut self,
+        style: config::SolarIconStyle,
+        cx: &mut Context<Self>,
+    ) {
+        self.solar_icon_style = style;
+        self.config.solar_icon_style = style;
+        let _ = self.config.save();
+        if let Some(handle) = self.popup_window.as_ref() {
+            popup_menu::set_solar_icon_style(handle, style, cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn set_menu_density(
         &mut self,
         density: registry::MenuDensity,
@@ -1171,6 +1234,15 @@ impl LynxMenuApp {
             select.set_items(menu_theme_items, cx);
             select.set_selected_index(Some(menu_theme_index), cx);
         });
+        let icon_pack_items = icon_pack_select_items(self.language);
+        let icon_pack_index = config::IconPack::ALL
+            .iter()
+            .position(|&p| p == self.icon_pack)
+            .unwrap_or(0);
+        self.icon_pack_select.update(cx, |select, cx| {
+            select.set_items(icon_pack_items, cx);
+            select.set_selected_index(Some(icon_pack_index), cx);
+        });
         self.rebuild_font_select(cx);
         cx.notify();
     }
@@ -1318,6 +1390,17 @@ impl LynxMenuApp {
             select.set_items(menu_theme_items, cx);
             select.set_selected_index(Some(menu_theme_index), cx);
         });
+        self.icon_pack = self.config.icon_pack;
+        self.solar_icon_style = self.config.solar_icon_style;
+        let icon_pack_items = icon_pack_select_items(self.language);
+        let icon_pack_index = config::IconPack::ALL
+            .iter()
+            .position(|&p| p == self.icon_pack)
+            .unwrap_or(0);
+        self.icon_pack_select.update(cx, |select, cx| {
+            select.set_items(icon_pack_items, cx);
+            select.set_selected_index(Some(icon_pack_index), cx);
+        });
         apply_theme_preference(self.theme_pref, Some(window), cx);
         self.font_pref = self.config.font.clone();
         let popup = self.popup_window.clone();
@@ -1354,6 +1437,8 @@ impl LynxMenuApp {
             popup_menu::set_hotkey_hint_style(handle, self.hotkey_hint_style, cx);
             popup_menu::set_menu_animation(handle, self.menu_animation, cx);
             popup_menu::set_animation_speed(handle, self.animation_speed, cx);
+            popup_menu::set_icon_pack(handle, self.icon_pack, cx);
+            popup_menu::set_solar_icon_style(handle, self.solar_icon_style, cx);
             popup_menu::sync_popup_theme(handle, cx);
         }
         self.diagnostics = registry::collect_diagnostics();
@@ -1517,7 +1602,7 @@ fn main() {
     let pipe_rx = pipe_server::start();
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(icons::IconAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             apply_theme_preference(initial_theme, None, cx);

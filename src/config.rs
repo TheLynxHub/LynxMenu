@@ -102,6 +102,53 @@ impl MenuTheme {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum IconPack {
+    #[default]
+    Solar,
+    WindowsFluent,
+    Lucide,
+    Pixelarticons,
+}
+
+impl IconPack {
+    pub const ALL: [Self; 4] = [
+        Self::Solar,
+        Self::WindowsFluent,
+        Self::Lucide,
+        Self::Pixelarticons,
+    ];
+
+    pub const fn display_label(self, s: &'static crate::i18n::Strings) -> &'static str {
+        match self {
+            Self::Solar => s.icon_pack_solar,
+            Self::WindowsFluent => s.icon_pack_windows_fluent,
+            Self::Lucide => s.icon_pack_lucide,
+            Self::Pixelarticons => s.icon_pack_pixelarticons,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SolarIconStyle {
+    Bold,
+    BoldDuotone,
+    Linear,
+    #[default]
+    LineDuotone,
+}
+
+impl SolarIconStyle {
+    pub const ALL: [Self; 4] = [
+        Self::Bold,
+        Self::BoldDuotone,
+        Self::Linear,
+        Self::LineDuotone,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MenuDensity {
     #[default]
     Standard,
@@ -216,6 +263,8 @@ pub struct Config {
     pub language: crate::i18n::LanguagePreference,
     pub rtl_layout: bool,
     pub font: FontPreference,
+    pub icon_pack: IconPack,
+    pub solar_icon_style: SolarIconStyle,
     pub theme: ThemePreference,
     pub menu_theme: MenuTheme,
     pub adapt_accent: bool,
@@ -242,6 +291,8 @@ impl Default for Config {
             language: crate::i18n::LanguagePreference::System,
             rtl_layout: true,
             font: FontPreference::Default,
+            icon_pack: IconPack::Solar,
+            solar_icon_style: SolarIconStyle::LineDuotone,
             theme: ThemePreference::System,
             menu_theme: MenuTheme::Windows11,
             adapt_accent: false,
@@ -346,6 +397,8 @@ impl Config {
         self.language = defaults.language;
         self.rtl_layout = defaults.rtl_layout;
         self.font = defaults.font;
+        self.icon_pack = defaults.icon_pack;
+        self.solar_icon_style = defaults.solar_icon_style;
         self.theme = defaults.theme;
         self.menu_theme = defaults.menu_theme;
         self.adapt_accent = defaults.adapt_accent;
@@ -437,6 +490,8 @@ mod tests {
         let mut cfg = Config {
             theme: ThemePreference::Dark,
             menu_theme: MenuTheme::Lynx,
+            icon_pack: IconPack::WindowsFluent,
+            solar_icon_style: SolarIconStyle::Bold,
             adapt_accent: true,
             menu_density: MenuDensity::Compact,
             menu_animation: MenuAnimation::Windows,
@@ -529,6 +584,8 @@ mod tests {
     fn font_preference_roundtrips_and_defaults_on_older_config() {
         let legacy: Config = serde_json::from_str(r#"{"version": 1}"#).unwrap();
         assert_eq!(legacy.font, FontPreference::Default);
+        assert_eq!(legacy.icon_pack, IconPack::Solar);
+        assert_eq!(legacy.solar_icon_style, SolarIconStyle::LineDuotone);
 
         for pref in [
             FontPreference::Default,
