@@ -1,8 +1,8 @@
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    App, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
-    LayoutId, Pixels, Position, ScrollHandle, Style, Window, fill, linear_color_stop,
-    linear_gradient, point, px, relative, size,
+    App, Bounds, ContentMask, Corners, Element, ElementId, GlobalElementId, Hsla,
+    InspectorElementId, LayoutId, Pixels, Position, ScrollHandle, Style, Window, fill,
+    linear_color_stop, linear_gradient, point, px, relative, size,
 };
 
 use super::tokens::HeroTokens;
@@ -56,6 +56,7 @@ pub struct HeroScrollShadow {
     scroll_handle: ScrollHandle,
     fade_size: Pixels,
     fade_color: Option<Hsla>,
+    alpha_mask: bool,
 }
 
 #[allow(dead_code)]
@@ -65,6 +66,7 @@ impl HeroScrollShadow {
             scroll_handle: scroll_handle.clone(),
             fade_size: px(DEFAULT_SCROLL_SHADOW_SIZE_PX),
             fade_color: None,
+            alpha_mask: false,
         }
     }
 
@@ -77,6 +79,13 @@ impl HeroScrollShadow {
     /// Overrides the surface color that clipped edges dissolve into (defaults to `tokens.overlay`).
     pub fn fade_color(mut self, color: Hsla) -> Self {
         self.fade_color = Some(color);
+        self
+    }
+
+    /// Uses a GPU alpha fade mask in `vendor/gpui_renderer_d3d11` so scrolled content dissolves
+    /// directly into live Acrylic/translucent backgrounds with zero dark or white edge bar.
+    pub fn alpha_mask(mut self, enabled: bool) -> Self {
+        self.alpha_mask = enabled;
         self
     }
 }
@@ -162,11 +171,37 @@ impl Element for HeroScrollShadow {
             return;
         }
 
+        let viewport = prepaint.viewport;
+
+        if self.alpha_mask {
+            window.with_content_mask(Some(ContentMask { bounds: viewport }), |window| {
+                let mut marker = fill(
+                    Bounds {
+                        origin: viewport.origin,
+                        size: size(px(1.), px(1.)),
+                    },
+                    Hsla {
+                        h: 0.0,
+                        s: 1.0,
+                        l: 0.5,
+                        a: 0.002,
+                    },
+                );
+                marker.corner_radii = Corners {
+                    top_left: px(prepaint.top_fade_px),
+                    top_right: px(9999.),
+                    bottom_right: px(9999.),
+                    bottom_left: px(prepaint.bottom_fade_px),
+                };
+                window.paint_quad(marker);
+            });
+            return;
+        }
+
         let surface = self
             .fade_color
             .unwrap_or_else(|| HeroTokens::for_theme(cx.theme()).overlay);
         let clear = surface.opacity(0.0);
-        let viewport = prepaint.viewport;
 
         window.with_content_mask(Some(ContentMask { bounds: viewport }), |window| {
             if prepaint.top_fade_px > 0.5 {

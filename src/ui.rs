@@ -288,8 +288,6 @@ fn render_main_pane(
     let theme = cx.theme();
     let hero = HeroTokens::for_theme(theme);
     let pane_bg = window_surface_bg(theme, app.window_opacity, 0.84);
-    // Keep edge fade strong enough to dissolve clipped cards while respecting Acrylic opacity.
-    let scroll_fade_bg = hero.background.opacity(1.0 - (1.0 - pane_bg.a) * 0.35);
     v_flex()
         .flex_1()
         .min_w_0()
@@ -374,7 +372,7 @@ fn render_main_pane(
                 .child(
                     HeroScrollShadow::vertical(&page_scroll)
                         .size(px(48.))
-                        .fade_color(scroll_fade_bg),
+                        .alpha_mask(true),
                 )
                 .child(
                     Scrollbar::vertical(&page_scroll)

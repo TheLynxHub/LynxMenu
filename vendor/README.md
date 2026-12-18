@@ -21,3 +21,6 @@ wired via `[patch.crates-io]` in the workspace `Cargo.toml` (Apache-2.0 license 
      `subpixel_enhanced_contrast`, luminance-weighted to scalar alpha) for glyph tiles,
      and Skia/Chromium mask gamma (`skia_mask_gamma`) for dark non-glyph monochrome
      sprites on light backgrounds.
+4. **GPU alpha scroll-edge fade (`vendor/gpui_renderer_d3d11/src/directx_renderer.rs`, `src/shaders.hlsl`)**:
+   - Reads the invisible marker quad emitted by `HeroScrollShadow::alpha_mask(true)` into `GlobalParams` (`scroll_fade_rect`, `scroll_fade_extents`).
+   - Multiplies output alpha by a smoothstep vertical edge fade for quads, shadows, underlines, and monochrome/subpixel/polychrome sprites whose `content_mask` lies inside the scroll viewport, skipping the opaque-quad fast path inside that region so scrolled content dissolves directly into live Acrylic/translucent backgrounds without a dark or white bar.

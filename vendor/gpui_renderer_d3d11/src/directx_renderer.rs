@@ -243,7 +243,13 @@ impl D3D11Renderer {
         self.atlas.clone()
     }
 
-    fn pre_draw(&self, clear_color: &[f32; 4], depth_scale: f32) -> Result<()> {
+    fn pre_draw(
+        &self,
+        clear_color: &[f32; 4],
+        depth_scale: f32,
+        scroll_fade_rect: [f32; 4],
+        scroll_fade_extents: [f32; 4],
+    ) -> Result<()> {
         let resources = self.resources.as_ref().expect("resources missing");
         let device_context = &self
             .devices
@@ -267,6 +273,8 @@ impl D3D11Renderer {
                 is_bgr: is_bgr as u32,
                 depth_scale,
                 _pad: [0; 2],
+                scroll_fade_rect,
+                scroll_fade_extents,
             }],
         )?;
         unsafe {
@@ -421,12 +429,15 @@ impl D3D11Renderer {
         background_appearance: WindowBackgroundAppearance,
     ) -> Result<()> {
         let depth_scale = quad_depth_scale(scene.quads.len());
+        let (scroll_fade_rect, scroll_fade_extents) = extract_scroll_fade(&scene.quads);
         self.pre_draw(
             &match background_appearance {
                 WindowBackgroundAppearance::Opaque => [1.0f32; 4],
                 _ => [0.0f32; 4],
             },
             depth_scale,
+            scroll_fade_rect,
+            scroll_fade_extents,
         )?;
         self.upload_scene_buffers(scene)?;
 
@@ -1143,6 +1154,34 @@ struct GlobalParams {
     is_bgr: u32,
     depth_scale: f32,
     _pad: [u32; 2],
+    scroll_fade_rect: [f32; 4],
+    scroll_fade_extents: [f32; 4],
+}
+
+/// Detects the marker quad emitted by `HeroScrollShadow::alpha_mask(true)` so the D3D11
+/// fragment shaders fade scrolled content directly into the live Acrylic/window background.
+fn extract_scroll_fade(quads: &[Quad]) -> ([f32; 4], [f32; 4]) {
+    for quad in quads.iter().rev() {
+        let cr = quad.corner_radii;
+        let sz = quad.bounds.size;
+        if cr.top_right.0 >= 8000.0
+            && cr.bottom_right.0 >= 8000.0
+            && sz.width.0 <= 2.0
+            && sz.height.0 <= 2.0
+        {
+            let m = quad.content_mask.bounds;
+            return (
+                [
+                    m.origin.x.0 as f32,
+                    m.origin.y.0 as f32,
+                    (m.origin.x.0 + m.size.width.0) as f32,
+                    (m.origin.y.0 + m.size.height.0) as f32,
+                ],
+                [cr.top_left.0 as f32, cr.bottom_left.0 as f32, 0.0, 0.0],
+            );
+        }
+    }
+    ([0.0; 4], [0.0; 4])
 }
 
 #[derive(Clone, Copy, Debug, Default)]
