@@ -576,7 +576,9 @@ impl LynxMenuApp {
         let system_fonts = fonts::list_system_fonts(cx);
         let (font_select_options, font_items, font_index) =
             build_font_select_options(&font_pref, language, &system_fonts, cx);
-        let font_select = cx.new(|cx| HeroSelectState::new(font_items, Some(font_index), cx));
+        let font_select = cx.new(|cx| {
+            HeroSelectState::new(font_items, Some(font_index), cx).with_search(window, cx)
+        });
         let font_sub = cx.subscribe_in(
             &font_select,
             window,

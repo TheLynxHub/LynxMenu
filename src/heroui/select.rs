@@ -7,14 +7,15 @@ use gpui_kit::base::{
     actions::{SelectDown, SelectUp},
     motion::transition,
 };
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Size, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, App, Bounds, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Pixels, RenderOnce, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, deferred, div,
+    Animation, AnimationExt as _, App, AppContext as _, Bounds, Context, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement as _, Pixels, RenderOnce, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window, deferred, div,
     prelude::FluentBuilder as _, px, radians,
 };
 
@@ -37,6 +38,8 @@ pub struct HeroSelectState {
     selected_index: Option<usize>,
     highlighted_index: Option<usize>,
     search_query: String,
+    search_input: Option<Entity<InputState>>,
+    _search_input_sub: Option<Subscription>,
     open: bool,
     trigger_bounds: Bounds<Pixels>,
     focus_handle: FocusHandle,
@@ -59,6 +62,8 @@ impl HeroSelectState {
             selected_index,
             highlighted_index: None,
             search_query: String::new(),
+            search_input: None,
+            _search_input_sub: None,
             open: false,
             trigger_bounds: Bounds::default(),
             focus_handle: cx.focus_handle(),
@@ -66,6 +71,29 @@ impl HeroSelectState {
             scroll_handle: ScrollHandle::new(),
             _deferred_context: None,
         }
+    }
+
+    /// Enables a real editable [`InputState`] for searchable popovers (I-beam cursor,
+    /// blinking caret, selection, copy/paste, and IME support).
+    pub fn with_search(mut self, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this, state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let query = state.read(cx).value().to_string();
+                    this.set_search_query(query, cx);
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.confirm_highlighted(window, cx);
+                }
+                _ => {}
+            },
+        );
+        self.search_input = Some(input);
+        self._search_input_sub = Some(sub);
+        self
     }
 
     pub fn set_items(
@@ -110,12 +138,19 @@ impl HeroSelectState {
         self.open = open;
         self._deferred_context = open.then(|| GlobalState::register_deferred_popover(cx));
         self.search_query.clear();
+        if let Some(input) = self.search_input.clone() {
+            input.update(cx, |i, cx| i.set_value("", window, cx));
+        }
         if open {
             self.highlighted_index = None;
             if let Some(ix) = self.selected_index {
                 self.scroll_handle.scroll_to_item(ix);
             }
-            self.content_focus_handle.focus(window, cx);
+            if let Some(input) = self.search_input.as_ref() {
+                input.read(cx).focus_handle(cx).focus(window, cx);
+            } else {
+                self.content_focus_handle.focus(window, cx);
+            }
         } else {
             self.highlighted_index = None;
         }
@@ -329,6 +364,7 @@ impl RenderOnce for HeroSelect {
             selected_index,
             highlighted_index,
             search_query,
+            search_input,
             trigger_bounds,
             focus_handle,
             content_focus_handle,
@@ -341,11 +377,21 @@ impl RenderOnce for HeroSelect {
                 s.selected_index,
                 s.highlighted_index,
                 s.search_query.clone(),
+                s.search_input.clone(),
                 s.trigger_bounds,
                 s.focus_handle.clone(),
                 s.content_focus_handle.clone(),
                 s.scroll_handle.clone(),
             )
+        };
+        let has_real_search_input = self.searchable && search_input.is_some();
+        let effective_content_focus = if has_real_search_input {
+            search_input
+                .as_ref()
+                .map(|input| input.read(cx).focus_handle(cx))
+                .unwrap_or_else(|| content_focus_handle.clone())
+        } else {
+            content_focus_handle.clone()
         };
 
         let disabled = self.disabled;
@@ -616,11 +662,53 @@ impl RenderOnce for HeroSelect {
                 });
 
             let search_bar = self.searchable.then(|| {
-                let has_query = !search_query.is_empty();
                 let placeholder = self
                     .search_placeholder
                     .clone()
                     .unwrap_or_else(|| SharedString::from("Search..."));
+
+                if let Some(input) = search_input.clone() {
+                    let last_placeholder = window.use_keyed_state(
+                        (self.id.clone(), "hero-select-search-placeholder"),
+                        cx,
+                        |_, _| Option::<SharedString>::None,
+                    );
+                    if last_placeholder.read(cx).as_ref() != Some(&placeholder) {
+                        last_placeholder.update(cx, |p, _| *p = Some(placeholder.clone()));
+                        input.update(cx, |i, cx| {
+                            i.set_placeholder(placeholder.clone(), window, cx);
+                        });
+                    }
+                    return h_flex()
+                        .flex_row_dir(cx)
+                        .w_full()
+                        .h(px(34.))
+                        .mb(px(6.))
+                        .px(px(10.))
+                        .items_center()
+                        .rounded(tokens.radius.xxl)
+                        .bg(tokens.fill)
+                        .child(
+                            Input::new(&input)
+                                .with_size(Size::Small)
+                                .prefix(
+                                    Icon::new(IconName::Search)
+                                        .with_size(Size::Small)
+                                        .text_color(tokens.muted)
+                                        .flex_shrink_0(),
+                                )
+                                .cleanable(true)
+                                .appearance(false)
+                                .bordered(false)
+                                .focus_bordered(false)
+                                .p_0()
+                                .w_full()
+                                .text_xs()
+                                .text_color(tokens.overlay_foreground),
+                        );
+                }
+
+                let has_query = !search_query.is_empty();
                 let state_for_clear = self.state.clone();
                 h_flex()
                     .flex_row_dir(cx)
@@ -632,6 +720,7 @@ impl RenderOnce for HeroSelect {
                     .items_center()
                     .rounded(tokens.radius.xxl)
                     .bg(tokens.fill)
+                    .cursor_text()
                     .child(
                         Icon::new(IconName::Search)
                             .with_size(Size::Small)
@@ -677,13 +766,31 @@ impl RenderOnce for HeroSelect {
 
             let state_for_key = self.state.clone();
             let searchable = self.searchable;
+            let search_input_for_key = search_input.clone();
 
             let surface = div()
                 .id(popover_id.clone())
-                .track_focus(&content_focus_handle)
+                .when(!has_real_search_input, |this| {
+                    this.track_focus(&content_focus_handle)
+                })
                 .when(searchable, |this| {
-                    this.on_key_down(move |ev: &KeyDownEvent, _, cx| {
+                    this.on_key_down(move |ev: &KeyDownEvent, window, cx| {
                         let ks = &ev.keystroke;
+                        if ks.key == "escape" {
+                            let has_query = !state_for_key.read(cx).search_query.is_empty();
+                            if has_query {
+                                cx.stop_propagation();
+                                if let Some(input) = search_input_for_key.as_ref() {
+                                    input.update(cx, |i, cx| i.set_value("", window, cx));
+                                }
+                                state_for_key
+                                    .update(cx, |s, cx| s.set_search_query(String::new(), cx));
+                            }
+                            return;
+                        }
+                        if has_real_search_input {
+                            return;
+                        }
                         if ks.key == "backspace" {
                             cx.stop_propagation();
                             state_for_key.update(cx, |s, cx| {
@@ -695,15 +802,6 @@ impl RenderOnce for HeroSelect {
                                     s.set_search_query(next, cx);
                                 }
                             });
-                            return;
-                        }
-                        if ks.key == "escape" {
-                            let has_query = !state_for_key.read(cx).search_query.is_empty();
-                            if has_query {
-                                cx.stop_propagation();
-                                state_for_key
-                                    .update(cx, |s, cx| s.set_search_query(String::new(), cx));
-                            }
                             return;
                         }
                         if !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform {
@@ -789,7 +887,7 @@ impl RenderOnce for HeroSelect {
             .open(open)
             .disabled(disabled)
             .focus_handle(&focus_handle)
-            .content_focus_handle(&content_focus_handle)
+            .content_focus_handle(&effective_content_focus)
             .when(!is_placeholder, |this| {
                 this.accessibility_value(display_label)
             })
