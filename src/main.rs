@@ -258,14 +258,11 @@ fn build_font_select_options(
     let mut options = Vec::with_capacity(system_fonts.len() + 3);
     let mut labels = Vec::with_capacity(system_fonts.len() + 3);
 
-    options.push(FontOption::Default);
-    labels.push(format!("{} ({})", s.font_default_label, default_font));
-
     options.push(FontOption::SystemUi);
-    labels.push(format!(
-        "{} ({})",
-        s.font_windows_default_label, windows_font
-    ));
+    labels.push(format!("{} — {}", s.font_windows_default_label, windows_font));
+
+    options.push(FontOption::Default);
+    labels.push(format!("{default_font} ({})", s.font_default_label));
 
     let mut custom_index = None;
     if let config::FontPreference::File { path, family } = pref {
@@ -291,8 +288,8 @@ fn build_font_select_options(
     }
 
     let selected = match pref {
-        config::FontPreference::Default => 0,
-        config::FontPreference::SystemUi => 1,
+        config::FontPreference::SystemUi => 0,
+        config::FontPreference::Default => 1,
         config::FontPreference::File { .. } => custom_index.unwrap_or(0),
         config::FontPreference::System { family } => options
             .iter()

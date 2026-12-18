@@ -43,8 +43,8 @@ pub enum MenuTheme {
 
 impl MenuTheme {
     pub const ALL: [Self; 8] = [
-        Self::Lynx,
         Self::Windows11,
+        Self::Lynx,
         Self::LiquidGlass,
         Self::SpatialUi,
         Self::BentoGrid,
@@ -104,16 +104,16 @@ impl MenuTheme {
 #[serde(rename_all = "snake_case")]
 pub enum IconPack {
     #[default]
-    Solar,
     WindowsFluent,
+    Solar,
     Lucide,
     Pixelarticons,
 }
 
 impl IconPack {
     pub const ALL: [Self; 4] = [
-        Self::Solar,
         Self::WindowsFluent,
+        Self::Solar,
         Self::Lucide,
         Self::Pixelarticons,
     ];
@@ -290,8 +290,8 @@ impl Default for Config {
             version: CURRENT_VERSION,
             language: crate::i18n::LanguagePreference::System,
             rtl_layout: true,
-            font: FontPreference::Default,
-            icon_pack: IconPack::Solar,
+            font: FontPreference::SystemUi,
+            icon_pack: IconPack::WindowsFluent,
             solar_icon_style: SolarIconStyle::LineDuotone,
             theme: ThemePreference::System,
             menu_theme: MenuTheme::Windows11,
@@ -583,8 +583,8 @@ mod tests {
     #[test]
     fn font_preference_roundtrips_and_defaults_on_older_config() {
         let legacy: Config = serde_json::from_str(r#"{"version": 1}"#).unwrap();
-        assert_eq!(legacy.font, FontPreference::Default);
-        assert_eq!(legacy.icon_pack, IconPack::Solar);
+        assert_eq!(legacy.font, FontPreference::SystemUi);
+        assert_eq!(legacy.icon_pack, IconPack::WindowsFluent);
         assert_eq!(legacy.solar_icon_style, SolarIconStyle::LineDuotone);
 
         for pref in [
