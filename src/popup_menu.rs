@@ -1104,7 +1104,7 @@ impl MinimalistPalette {
                     Some(h) => hsla(h, 0.80, 0.72, 1.0),
                     None => hsla(0.0, 0.0, 0.96, 1.0),
                 },
-                hover_bg: hsla(0.0, 0.0, 1.0, 0.075),
+                hover_bg: hsla(0.0, 0.0, 1.0, 0.09),
                 danger_fg: hsla(0.985, 0.78, 0.66, 1.0),
                 danger_hover_bg: hsla(0.985, 0.60, 0.50, 0.12),
                 divider_bg: hsla(0.0, 0.0, 1.0, 0.075),
@@ -1125,7 +1125,7 @@ impl MinimalistPalette {
                     Some(h) => hsla(h, 0.72, 0.42, 1.0),
                     None => hsla(0.0, 0.0, 0.10, 1.0),
                 },
-                hover_bg: hsla(0.0, 0.0, 0.0, 0.05),
+                hover_bg: hsla(0.0, 0.0, 0.0, 0.06),
                 danger_fg: hsla(0.985, 0.68, 0.42, 1.0),
                 danger_hover_bg: hsla(0.985, 0.70, 0.50, 0.09),
                 divider_bg: hsla(0.0, 0.0, 0.0, 0.07),
@@ -1214,7 +1214,7 @@ impl TerminalMonoPalette {
                 border: hsla(hue, 0.55, 0.34, 0.68),
                 fg: hsla(0.58, 0.24, 0.12, 1.0),
                 disabled_fg: hsla(0.58, 0.12, 0.38, 0.42),
-                secondary_fg: hsla(0.56, 0.68, 0.36, 1.0),
+                secondary_fg: hsla(0.56, 0.72, 0.30, 1.0),
                 icon_fg: hsla(hue, 0.58, 0.34, 1.0),
                 check_fg: hsla(hue, 0.72, 0.36, 1.0),
                 hover_bg: hsla(hue, 0.65, 0.42, 0.13),
@@ -3548,6 +3548,257 @@ fn is_danger_menu_label(label: &str) -> bool {
     )
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ResolvedThemePalettes {
+    m3: M3ExpressivePalette,
+    bento: BentoGridPalette,
+    calm: MinimalistPalette,
+    term: TerminalMonoPalette,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MenuPalette {
+    fg: Hsla,
+    disabled_fg: Hsla,
+    secondary_fg: Hsla,
+    icon_fg: Hsla,
+    check_fg: Hsla,
+    hover_bg: Hsla,
+    hover_rim: Option<Hsla>,
+    danger_fg: Hsla,
+    danger_hover_bg: Hsla,
+    danger_hover_rim: Option<Hsla>,
+    divider_bg: Hsla,
+}
+
+impl MenuPalette {
+    fn resolve(
+        menu_theme: crate::config::MenuTheme,
+        is_dark: bool,
+        theme_fg: Hsla,
+        hero: &crate::heroui::HeroTokens,
+        palettes: &ResolvedThemePalettes,
+    ) -> Self {
+        match menu_theme {
+            crate::config::MenuTheme::Lynx => {
+                // Lynx renders over DWM Acrylic (`--overlay` wash + blurred wallpaper). Use
+                // foreground-tinted translucent hover/separator layers so highlights always read
+                // cleanly over dark, warm, or accent-tinted Acrylic without opaque grey muddiness.
+                let fg = hero.overlay_foreground;
+                Self {
+                    fg,
+                    disabled_fg: fg.opacity(hero.disabled_opacity),
+                    secondary_fg: fg.opacity(if is_dark { 0.66 } else { 0.64 }),
+                    icon_fg: fg.opacity(if is_dark { 0.88 } else { 0.85 }),
+                    check_fg: hero.accent_soft_foreground,
+                    hover_bg: fg.opacity(if is_dark {
+                        crate::ui_tweaks::LYNX_POPUP_HOVER_OPACITY_DARK
+                    } else {
+                        crate::ui_tweaks::LYNX_POPUP_HOVER_OPACITY_LIGHT
+                    }),
+                    hover_rim: None,
+                    danger_fg: hero.danger_soft_foreground,
+                    danger_hover_bg: hero.danger.opacity(if is_dark { 0.22 } else { 0.14 }),
+                    danger_hover_rim: None,
+                    divider_bg: fg.opacity(if is_dark {
+                        crate::ui_tweaks::LYNX_POPUP_SEPARATOR_OPACITY_DARK
+                    } else {
+                        crate::ui_tweaks::LYNX_POPUP_SEPARATOR_OPACITY_LIGHT
+                    }),
+                }
+            }
+            crate::config::MenuTheme::LiquidGlass => {
+                let fg = if is_dark {
+                    hsla(0.0, 0.0, 0.99, 1.0)
+                } else {
+                    hsla(0.0, 0.0, 0.04, 1.0)
+                };
+                Self {
+                    fg,
+                    disabled_fg: if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.36)
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.32)
+                    },
+                    secondary_fg: if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.64)
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.56)
+                    },
+                    icon_fg: if is_dark {
+                        hsla(0.0, 0.0, 0.96, 0.90)
+                    } else {
+                        hsla(0.0, 0.0, 0.08, 0.85)
+                    },
+                    check_fg: hero.accent_soft_foreground,
+                    hover_bg: if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.15)
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.09)
+                    },
+                    hover_rim: None,
+                    danger_fg: hero.danger_soft_foreground,
+                    danger_hover_bg: hero.danger.opacity(if is_dark { 0.24 } else { 0.14 }),
+                    danger_hover_rim: None,
+                    divider_bg: if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.14)
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.10)
+                    },
+                }
+            }
+            crate::config::MenuTheme::SpatialUi => {
+                let fg = if is_dark {
+                    hsla(0.0, 0.0, 1.0, 0.96)
+                } else {
+                    hsla(0.61, 0.16, 0.08, 0.94)
+                };
+                Self {
+                    fg,
+                    disabled_fg: if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.34)
+                    } else {
+                        hsla(0.61, 0.12, 0.12, 0.32)
+                    },
+                    secondary_fg: if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.60)
+                    } else {
+                        hsla(0.61, 0.12, 0.16, 0.60)
+                    },
+                    icon_fg: if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.92)
+                    } else {
+                        hsla(0.61, 0.14, 0.12, 0.86)
+                    },
+                    check_fg: if is_dark {
+                        hsla(0.58, 0.95, 0.72, 1.0)
+                    } else {
+                        hero.accent_soft_foreground
+                    },
+                    hover_bg: if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.16)
+                    } else {
+                        hsla(0.61, 0.18, 0.12, 0.095)
+                    },
+                    hover_rim: Some(if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.26)
+                    } else {
+                        hsla(0.61, 0.18, 0.18, 0.18)
+                    }),
+                    danger_fg: if is_dark {
+                        hsla(0.985, 0.92, 0.68, 1.0)
+                    } else {
+                        hero.danger_soft_foreground
+                    },
+                    danger_hover_bg: if is_dark {
+                        hsla(0.985, 0.86, 0.58, 0.24)
+                    } else {
+                        hero.danger.opacity(0.14)
+                    },
+                    danger_hover_rim: Some(if is_dark {
+                        hsla(0.985, 0.92, 0.72, 0.36)
+                    } else {
+                        hero.danger.opacity(0.28)
+                    }),
+                    divider_bg: if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.14)
+                    } else {
+                        hsla(0.61, 0.12, 0.18, 0.10)
+                    },
+                }
+            }
+            crate::config::MenuTheme::Material3Expressive => {
+                let m3 = &palettes.m3;
+                Self {
+                    fg: m3.fg,
+                    disabled_fg: m3.disabled_fg,
+                    secondary_fg: m3.secondary_fg,
+                    icon_fg: m3.icon_fg,
+                    check_fg: m3.check_fg,
+                    hover_bg: m3.hover_bg,
+                    hover_rim: Some(m3.hover_rim),
+                    danger_fg: m3.danger_fg,
+                    danger_hover_bg: m3.danger_hover_bg,
+                    danger_hover_rim: Some(m3.danger_hover_rim),
+                    divider_bg: m3.divider_bg,
+                }
+            }
+            crate::config::MenuTheme::BentoGrid => {
+                let bento = &palettes.bento;
+                Self {
+                    fg: bento.fg,
+                    disabled_fg: bento.disabled_fg,
+                    secondary_fg: bento.secondary_fg,
+                    icon_fg: bento.icon_fg,
+                    check_fg: bento.check_fg,
+                    hover_bg: bento.hover_bg,
+                    hover_rim: Some(bento.hover_rim),
+                    danger_fg: bento.danger_fg,
+                    danger_hover_bg: bento.danger_hover_bg,
+                    danger_hover_rim: Some(bento.danger_hover_rim),
+                    divider_bg: bento.card_border,
+                }
+            }
+            crate::config::MenuTheme::Minimalist => {
+                let calm = &palettes.calm;
+                Self {
+                    fg: calm.fg,
+                    disabled_fg: calm.disabled_fg,
+                    secondary_fg: calm.secondary_fg,
+                    icon_fg: calm.icon_fg,
+                    check_fg: calm.check_fg,
+                    hover_bg: calm.hover_bg,
+                    hover_rim: None,
+                    danger_fg: calm.danger_fg,
+                    danger_hover_bg: calm.danger_hover_bg,
+                    danger_hover_rim: None,
+                    divider_bg: calm.divider_bg,
+                }
+            }
+            crate::config::MenuTheme::TerminalMono => {
+                let term = &palettes.term;
+                Self {
+                    fg: term.fg,
+                    disabled_fg: term.disabled_fg,
+                    secondary_fg: term.secondary_fg,
+                    icon_fg: term.icon_fg,
+                    check_fg: term.check_fg,
+                    hover_bg: term.hover_bg,
+                    hover_rim: Some(term.hover_rim),
+                    danger_fg: term.danger_fg,
+                    danger_hover_bg: term.danger_hover_bg,
+                    danger_hover_rim: Some(term.danger_hover_rim),
+                    divider_bg: term.divider_bg,
+                }
+            }
+            crate::config::MenuTheme::Windows11 => {
+                let hover = theme_fg.opacity(if is_dark {
+                    crate::ui_tweaks::POPUP_HOVER_OPACITY_DARK
+                } else {
+                    crate::ui_tweaks::POPUP_HOVER_OPACITY_LIGHT
+                });
+                Self {
+                    fg: theme_fg,
+                    disabled_fg: theme_fg.opacity(0.38),
+                    secondary_fg: theme_fg.opacity(0.62),
+                    icon_fg: theme_fg.opacity(0.90),
+                    check_fg: theme_fg.opacity(0.90),
+                    hover_bg: hover,
+                    hover_rim: None,
+                    danger_fg: theme_fg,
+                    danger_hover_bg: hover,
+                    danger_hover_rim: None,
+                    divider_bg: theme_fg.opacity(if is_dark {
+                        crate::ui_tweaks::POPUP_DIVIDER_OPACITY_DARK
+                    } else {
+                        crate::ui_tweaks::POPUP_DIVIDER_OPACITY_LIGHT
+                    }),
+                }
+            }
+        }
+    }
+}
+
 fn render_menu_separator(
     metrics: MenuMetrics,
     divider_bg: Hsla,
@@ -3628,82 +3879,74 @@ fn render_hotkey_keycap(
     is_dark: bool,
     menu_theme: crate::config::MenuTheme,
     hero: &crate::heroui::HeroTokens,
+    palettes: &ResolvedThemePalettes,
 ) -> AnyElement {
     let label: String = mnemonic.to_uppercase().collect();
     let (bg, border, text_color, radius) = match menu_theme {
         crate::config::MenuTheme::Lynx => (
-            hero.default.opacity(if disabled { 0.40 } else { 0.85 }),
-            hero.border.opacity(if disabled { 0.35 } else { 0.75 }),
-            hero.muted
-                .opacity(if disabled { hero.disabled_opacity } else { 1.0 }),
+            fg.opacity(if disabled {
+                0.04
+            } else if is_dark {
+                0.10
+            } else {
+                0.06
+            }),
+            fg.opacity(if disabled {
+                0.08
+            } else if is_dark {
+                0.18
+            } else {
+                0.14
+            }),
+            fg.opacity(if disabled {
+                hero.disabled_opacity * 0.72
+            } else {
+                0.70
+            }),
             hero.radius.md,
         ),
         crate::config::MenuTheme::LiquidGlass | crate::config::MenuTheme::SpatialUi => (
-            hsla(
-                0.0,
-                0.0,
-                1.0,
-                if disabled {
-                    0.06
-                } else if is_dark {
-                    0.12
-                } else {
-                    0.62
-                },
-            ),
-            hsla(
-                0.0,
-                0.0,
-                1.0,
-                if disabled {
-                    0.10
-                } else if is_dark {
-                    0.24
-                } else {
-                    0.88
-                },
-            ),
-            fg.opacity(if disabled { 0.35 } else { 0.74 }),
+            if is_dark {
+                hsla(0.0, 0.0, 1.0, if disabled { 0.05 } else { 0.12 })
+            } else {
+                fg.opacity(if disabled { 0.03 } else { 0.065 })
+            },
+            if is_dark {
+                hsla(0.0, 0.0, 1.0, if disabled { 0.10 } else { 0.24 })
+            } else {
+                fg.opacity(if disabled { 0.08 } else { 0.16 })
+            },
+            fg.opacity(if disabled { 0.34 } else { 0.76 }),
             px(9999.),
         ),
-        crate::config::MenuTheme::Material3Expressive => (
-            hsla(
-                0.725,
-                if is_dark { 0.30 } else { 0.45 },
-                if is_dark { 0.24 } else { 0.88 },
-                if disabled { 0.40 } else { 1.0 },
-            ),
-            hsla(
-                0.725,
-                if is_dark { 0.34 } else { 0.36 },
-                if is_dark { 0.42 } else { 0.72 },
-                if disabled { 0.25 } else { 0.75 },
-            ),
-            fg.opacity(if disabled { 0.35 } else { 0.82 }),
-            px(9999.),
-        ),
-        crate::config::MenuTheme::BentoGrid => (
-            hsla(
-                0.61,
-                0.10,
-                if is_dark { 0.085 } else { 0.945 },
-                if disabled { 0.45 } else { 1.0 },
-            ),
-            hsla(
-                0.61,
-                0.12,
-                if is_dark { 0.24 } else { 0.82 },
-                if disabled { 0.35 } else { 0.90 },
-            ),
-            fg.opacity(if disabled { 0.35 } else { 0.78 }),
-            px(6.),
-        ),
+        crate::config::MenuTheme::Material3Expressive => {
+            let m3 = &palettes.m3;
+            (
+                if is_dark { m3.surface_high } else { m3.surface }.opacity(if disabled {
+                    0.45
+                } else {
+                    1.0
+                }),
+                m3.outline.opacity(if disabled { 0.30 } else { 0.85 }),
+                m3.fg.opacity(if disabled { 0.35 } else { 0.84 }),
+                px(9999.),
+            )
+        }
+        crate::config::MenuTheme::BentoGrid => {
+            let bento = &palettes.bento;
+            (
+                bento.chip_bg.opacity(if disabled { 0.45 } else { 1.0 }),
+                bento.card_border.opacity(if disabled { 0.35 } else { 0.90 }),
+                bento.fg.opacity(if disabled { 0.35 } else { 0.78 }),
+                px(6.),
+            )
+        }
         crate::config::MenuTheme::Minimalist => (
             hsla(
                 0.0,
                 0.0,
                 if is_dark { 1.0 } else { 0.0 },
-                if disabled { 0.02 } else { 0.04 },
+                if disabled { 0.02 } else { 0.045 },
             ),
             hsla(
                 0.0,
@@ -3711,25 +3954,18 @@ fn render_hotkey_keycap(
                 if is_dark { 1.0 } else { 0.0 },
                 if disabled { 0.06 } else { 0.14 },
             ),
-            fg.opacity(if disabled { 0.30 } else { 0.62 }),
+            fg.opacity(if disabled { 0.30 } else { 0.64 }),
             px(3.),
         ),
-        crate::config::MenuTheme::TerminalMono => (
-            hsla(
-                0.425,
-                0.55,
-                if is_dark { 0.45 } else { 0.40 },
-                if disabled { 0.04 } else { 0.14 },
-            ),
-            hsla(
-                0.425,
-                0.65,
-                if is_dark { 0.56 } else { 0.36 },
-                if disabled { 0.18 } else { 0.55 },
-            ),
-            fg.opacity(if disabled { 0.32 } else { 0.88 }),
-            px(0.),
-        ),
+        crate::config::MenuTheme::TerminalMono => {
+            let term = &palettes.term;
+            (
+                term.hover_bg.opacity(if disabled { 0.25 } else { 0.90 }),
+                term.border.opacity(if disabled { 0.30 } else { 0.90 }),
+                term.fg.opacity(if disabled { 0.32 } else { 0.88 }),
+                px(0.),
+            )
+        }
         crate::config::MenuTheme::Windows11 => (
             fg.opacity(if disabled {
                 0.04
@@ -3890,112 +4126,37 @@ impl MenuPanelView {
         &self,
         metrics: MenuMetrics,
         menu_theme: crate::config::MenuTheme,
-        cx: &Context<Self>,
+        palette: &MenuPalette,
+        palettes: &ResolvedThemePalettes,
+        hero: &crate::heroui::HeroTokens,
+        is_dark: bool,
     ) -> impl IntoElement {
-        let theme = cx.theme();
-        let hero = crate::heroui::HeroTokens::for_theme(theme);
-        let (divider, skel, skel_radius, row_px) = match menu_theme {
-            crate::config::MenuTheme::Lynx => (
-                hero.separator.opacity(if theme.is_dark() {
-                    crate::ui_tweaks::LYNX_POPUP_SEPARATOR_OPACITY_DARK
-                } else {
-                    crate::ui_tweaks::LYNX_POPUP_SEPARATOR_OPACITY_LIGHT
-                }),
-                hero.default.opacity(0.75),
-                hero.radius.md,
-                px(10.),
-            ),
-            crate::config::MenuTheme::LiquidGlass => (
-                if theme.is_dark() {
-                    hsla(0.59, 0.20, 1.0, 0.16)
-                } else {
-                    hsla(0.60, 0.12, 0.20, 0.12)
-                },
-                if theme.is_dark() {
-                    hsla(0.59, 0.20, 1.0, 0.14)
-                } else {
-                    hsla(0.0, 0.0, 1.0, 0.56)
-                },
-                px(9999.),
-                px(12.),
-            ),
-            crate::config::MenuTheme::SpatialUi => (
-                if theme.is_dark() {
-                    hsla(0.0, 0.0, 1.0, 0.14)
-                } else {
-                    hsla(0.61, 0.12, 0.18, 0.10)
-                },
-                if theme.is_dark() {
-                    hsla(0.0, 0.0, 1.0, 0.14)
-                } else {
-                    hsla(0.0, 0.0, 1.0, 0.62)
-                },
-                px(9999.),
-                px(14.),
-            ),
-            crate::config::MenuTheme::Material3Expressive => (
-                if theme.is_dark() {
-                    hsla(0.725, 0.28, 0.34, 0.65)
-                } else {
-                    hsla(0.725, 0.28, 0.80, 0.80)
-                },
-                if theme.is_dark() {
-                    hsla(0.725, 0.28, 0.24, 1.0)
-                } else {
-                    hsla(0.725, 0.45, 0.88, 1.0)
-                },
-                px(9999.),
-                px(16.),
-            ),
+        let divider = palette.divider_bg;
+        let (skel, skel_radius, row_px) = match menu_theme {
+            crate::config::MenuTheme::Lynx => (palette.hover_bg, hero.radius.md, px(10.)),
+            crate::config::MenuTheme::LiquidGlass => (palette.hover_bg, px(9999.), px(12.)),
+            crate::config::MenuTheme::SpatialUi => (palette.hover_bg, px(9999.), px(14.)),
+            crate::config::MenuTheme::Material3Expressive => {
+                (palettes.m3.hover_bg.opacity(0.65), px(9999.), px(16.))
+            }
             crate::config::MenuTheme::BentoGrid => (
-                if theme.is_dark() {
-                    hsla(0.61, 0.12, 0.22, 0.72)
-                } else {
-                    hsla(0.60, 0.12, 0.84, 0.90)
-                },
-                if theme.is_dark() {
-                    hsla(0.61, 0.10, 0.18, 1.0)
-                } else {
-                    hsla(0.60, 0.12, 0.88, 1.0)
-                },
+                palettes.bento.hover_bg.opacity(0.85),
                 px(8.),
                 px(14.),
             ),
             crate::config::MenuTheme::Minimalist => (
-                if theme.is_dark() {
-                    hsla(0.0, 0.0, 1.0, 0.08)
-                } else {
-                    hsla(0.0, 0.0, 0.0, 0.07)
-                },
-                if theme.is_dark() {
-                    hsla(0.0, 0.0, 1.0, 0.09)
-                } else {
-                    hsla(0.0, 0.0, 0.0, 0.07)
-                },
+                hsla(
+                    0.0,
+                    0.0,
+                    if is_dark { 1.0 } else { 0.0 },
+                    if is_dark { 0.09 } else { 0.07 },
+                ),
                 px(3.),
                 px(10.),
             ),
-            crate::config::MenuTheme::TerminalMono => (
-                if theme.is_dark() {
-                    hsla(0.425, 0.40, 0.46, 0.30)
-                } else {
-                    hsla(0.425, 0.32, 0.40, 0.24)
-                },
-                if theme.is_dark() {
-                    hsla(0.425, 0.55, 0.52, 0.20)
-                } else {
-                    hsla(0.425, 0.45, 0.38, 0.16)
-                },
-                px(0.),
-                px(10.),
-            ),
+            crate::config::MenuTheme::TerminalMono => (palettes.term.hover_bg, px(0.), px(10.)),
             crate::config::MenuTheme::Windows11 => (
-                theme
-                    .foreground
-                    .opacity(if theme.is_dark() { 0.09 } else { 0.08 }),
-                theme
-                    .foreground
-                    .opacity(if theme.is_dark() { 0.12 } else { 0.10 }),
+                palette.fg.opacity(if is_dark { 0.12 } else { 0.10 }),
                 px(metrics.item_radius),
                 px(8.),
             ),
@@ -4185,6 +4346,12 @@ impl Render for MenuPanelView {
         let calm = MinimalistPalette::resolve(is_dark, adapt_accent, accent_palette, menu_opacity);
         let term =
             TerminalMonoPalette::resolve(is_dark, adapt_accent, accent_palette, menu_opacity);
+        let palettes = ResolvedThemePalettes {
+            m3,
+            bento,
+            calm,
+            term,
+        };
         let hero = crate::heroui::HeroTokens::for_theme(theme);
         let active_font = if is_terminal {
             theme.mono_font_family.clone()
@@ -4202,7 +4369,9 @@ impl Render for MenuPanelView {
             menu_opacity,
             theme,
         );
-        let (
+        let palette =
+            MenuPalette::resolve(menu_theme, is_dark, theme.foreground, &hero, &palettes);
+        let MenuPalette {
             fg,
             disabled_fg,
             secondary_fg,
@@ -4214,215 +4383,7 @@ impl Render for MenuPanelView {
             danger_hover_bg,
             danger_hover_rim,
             divider_bg,
-        ) = match menu_theme {
-            crate::config::MenuTheme::Lynx => {
-                let fg = hero.overlay_foreground;
-                (
-                    fg,
-                    fg.opacity(hero.disabled_opacity),
-                    hero.muted,
-                    hero.muted,
-                    hero.accent_soft_foreground,
-                    hero.default.opacity(if is_dark {
-                        crate::ui_tweaks::LYNX_POPUP_HOVER_OPACITY_DARK
-                    } else {
-                        crate::ui_tweaks::LYNX_POPUP_HOVER_OPACITY_LIGHT
-                    }),
-                    None,
-                    hero.danger,
-                    hero.danger_soft,
-                    None,
-                    hero.separator.opacity(if is_dark {
-                        crate::ui_tweaks::LYNX_POPUP_SEPARATOR_OPACITY_DARK
-                    } else {
-                        crate::ui_tweaks::LYNX_POPUP_SEPARATOR_OPACITY_LIGHT
-                    }),
-                )
-            }
-            crate::config::MenuTheme::LiquidGlass => {
-                // Exact `rust-glass` `Surface::Glass` contrast & subtle translucent pill fills.
-                let fg = if is_dark {
-                    hsla(0.0, 0.0, 0.99, 1.0)
-                } else {
-                    hsla(0.0, 0.0, 0.04, 1.0)
-                };
-                (
-                    fg,
-                    if is_dark {
-                        hsla(0.0, 0.0, 1.0, 0.36)
-                    } else {
-                        hsla(0.0, 0.0, 0.0, 0.30)
-                    },
-                    if is_dark {
-                        hsla(0.0, 0.0, 1.0, 0.62)
-                    } else {
-                        hsla(0.0, 0.0, 0.0, 0.52)
-                    },
-                    if is_dark {
-                        hsla(0.0, 0.0, 0.96, 0.90)
-                    } else {
-                        hsla(0.0, 0.0, 0.08, 0.85)
-                    },
-                    if is_dark {
-                        hero.accent
-                    } else {
-                        hero.accent_soft_foreground
-                    },
-                    if is_dark {
-                        hsla(0.0, 0.0, 1.0, 0.14)
-                    } else {
-                        hsla(0.0, 0.0, 0.0, 0.085)
-                    },
-                    None,
-                    hero.danger,
-                    hero.danger.opacity(if is_dark { 0.20 } else { 0.14 }),
-                    None,
-                    if is_dark {
-                        hsla(0.0, 0.0, 1.0, 0.14)
-                    } else {
-                        hsla(0.0, 0.0, 0.0, 0.10)
-                    },
-                )
-            }
-            crate::config::MenuTheme::SpatialUi => {
-                // visionOS-inspired luminous frosted spatial glass palette with subtle gaze rim highlight.
-                let fg = if is_dark {
-                    hsla(0.0, 0.0, 1.0, 0.96)
-                } else {
-                    hsla(0.61, 0.16, 0.08, 0.94)
-                };
-                (
-                    fg,
-                    if is_dark {
-                        hsla(0.0, 0.0, 1.0, 0.34)
-                    } else {
-                        hsla(0.61, 0.12, 0.12, 0.30)
-                    },
-                    if is_dark {
-                        hsla(0.0, 0.0, 1.0, 0.58)
-                    } else {
-                        hsla(0.61, 0.12, 0.16, 0.56)
-                    },
-                    if is_dark {
-                        hsla(0.0, 0.0, 1.0, 0.92)
-                    } else {
-                        hsla(0.61, 0.14, 0.12, 0.86)
-                    },
-                    if is_dark {
-                        hsla(0.58, 0.95, 0.72, 1.0)
-                    } else {
-                        hero.accent_soft_foreground
-                    },
-                    if is_dark {
-                        hsla(0.0, 0.0, 1.0, 0.16)
-                    } else {
-                        hsla(0.0, 0.0, 1.0, 0.56)
-                    },
-                    Some(if is_dark {
-                        hsla(0.0, 0.0, 1.0, 0.26)
-                    } else {
-                        hsla(0.0, 0.0, 1.0, 0.88)
-                    }),
-                    if is_dark {
-                        hsla(0.985, 0.92, 0.68, 1.0)
-                    } else {
-                        hero.danger
-                    },
-                    if is_dark {
-                        hsla(0.985, 0.86, 0.58, 0.24)
-                    } else {
-                        hero.danger.opacity(0.14)
-                    },
-                    Some(if is_dark {
-                        hsla(0.985, 0.92, 0.72, 0.36)
-                    } else {
-                        hero.danger.opacity(0.28)
-                    }),
-                    if is_dark {
-                        hsla(0.0, 0.0, 1.0, 0.14)
-                    } else {
-                        hsla(0.61, 0.12, 0.18, 0.10)
-                    },
-                )
-            }
-            crate::config::MenuTheme::Material3Expressive => (
-                m3.fg,
-                m3.disabled_fg,
-                m3.secondary_fg,
-                m3.icon_fg,
-                m3.check_fg,
-                m3.hover_bg,
-                Some(m3.hover_rim),
-                m3.danger_fg,
-                m3.danger_hover_bg,
-                Some(m3.danger_hover_rim),
-                m3.divider_bg,
-            ),
-            crate::config::MenuTheme::BentoGrid => (
-                bento.fg,
-                bento.disabled_fg,
-                bento.secondary_fg,
-                bento.icon_fg,
-                bento.check_fg,
-                bento.hover_bg,
-                Some(bento.hover_rim),
-                bento.danger_fg,
-                bento.danger_hover_bg,
-                Some(bento.danger_hover_rim),
-                bento.card_border,
-            ),
-            crate::config::MenuTheme::Minimalist => (
-                calm.fg,
-                calm.disabled_fg,
-                calm.secondary_fg,
-                calm.icon_fg,
-                calm.check_fg,
-                calm.hover_bg,
-                None,
-                calm.danger_fg,
-                calm.danger_hover_bg,
-                None,
-                calm.divider_bg,
-            ),
-            crate::config::MenuTheme::TerminalMono => (
-                term.fg,
-                term.disabled_fg,
-                term.secondary_fg,
-                term.icon_fg,
-                term.check_fg,
-                term.hover_bg,
-                Some(term.hover_rim),
-                term.danger_fg,
-                term.danger_hover_bg,
-                Some(term.danger_hover_rim),
-                term.divider_bg,
-            ),
-            crate::config::MenuTheme::Windows11 => {
-                let fg = theme.foreground;
-                let hover = fg.opacity(if is_dark {
-                    crate::ui_tweaks::POPUP_HOVER_OPACITY_DARK
-                } else {
-                    crate::ui_tweaks::POPUP_HOVER_OPACITY_LIGHT
-                });
-                (
-                    fg,
-                    fg.opacity(0.38),
-                    fg.opacity(0.62),
-                    fg.opacity(0.90),
-                    fg.opacity(0.90),
-                    hover,
-                    None,
-                    fg,
-                    hover,
-                    None,
-                    fg.opacity(if is_dark {
-                        crate::ui_tweaks::POPUP_DIVIDER_OPACITY_DARK
-                    } else {
-                        crate::ui_tweaks::POPUP_DIVIDER_OPACITY_LIGHT
-                    }),
-                )
-            }
-        };
+        } = palette;
 
         enum PanelSnapshot {
             Hidden,
@@ -4479,7 +4440,9 @@ impl Render for MenuPanelView {
 
         let body = match snapshot {
             PanelSnapshot::Hidden => div().size_full().into_any_element(),
-            PanelSnapshot::Loading { .. } => self.render_loading(metrics, menu_theme, cx).into_any_element(),
+            PanelSnapshot::Loading { .. } => self
+                .render_loading(metrics, menu_theme, &palette, &palettes, &hero, is_dark)
+                .into_any_element(),
             PanelSnapshot::Ready {
                 top_actions,
                 top_images,
@@ -4904,7 +4867,7 @@ impl Render for MenuPanelView {
                                 }
                                 if let Some(m) = keycap_mnemonic {
                                     right = right.child(render_hotkey_keycap(
-                                        m, disabled, fg, is_dark, menu_theme, &hero,
+                                        m, disabled, fg, is_dark, menu_theme, &hero, &palettes,
                                     ));
                                 }
                                 row.child(right)
@@ -5050,7 +5013,7 @@ impl Render for MenuPanelView {
                                 .when(rtl, |this| this.flex_row_reverse());
                             if let Some(m) = keycap_mnemonic {
                                 sub_right = sub_right.child(render_hotkey_keycap(
-                                    m, !can_open, fg, is_dark, menu_theme, &hero,
+                                    m, !can_open, fg, is_dark, menu_theme, &hero, &palettes,
                                 ));
                             }
                             sub_right = if is_terminal {
@@ -5407,6 +5370,64 @@ mod tests {
         let m = MenuMetrics::for_style(false, crate::config::MenuTheme::TerminalMono);
         assert_eq!(m.item_radius, 0.0);
         assert_eq!(m.tile_radius, 0.0);
+    }
+
+    #[test]
+    fn lynx_and_glass_palettes_maintain_hover_and_danger_contrast_in_dark_and_light() {
+        for is_dark in [true, false] {
+            let hero = if is_dark {
+                crate::heroui::HeroTokens::dark()
+            } else {
+                crate::heroui::HeroTokens::light()
+            };
+            let palettes = ResolvedThemePalettes {
+                m3: M3ExpressivePalette::resolve(is_dark, false, None, 65),
+                bento: BentoGridPalette::resolve(is_dark, false, None, 65),
+                calm: MinimalistPalette::resolve(is_dark, false, None, 65),
+                term: TerminalMonoPalette::resolve(is_dark, false, None, 65),
+            };
+            let theme_fg = hero.foreground;
+
+            let lynx = MenuPalette::resolve(
+                crate::config::MenuTheme::Lynx,
+                is_dark,
+                theme_fg,
+                &hero,
+                &palettes,
+            );
+            assert!(lynx.hover_bg.a > 0.05 && lynx.hover_bg.a < 0.20);
+            assert!(lynx.divider_bg.a > 0.05 && lynx.divider_bg.a < 0.20);
+            if is_dark {
+                assert!(lynx.hover_bg.l > 0.90);
+                assert!(lynx.danger_fg.l > 0.55);
+            } else {
+                assert!(lynx.hover_bg.l < 0.25);
+                assert!(lynx.danger_fg.l < 0.50);
+            }
+
+            let spatial = MenuPalette::resolve(
+                crate::config::MenuTheme::SpatialUi,
+                is_dark,
+                theme_fg,
+                &hero,
+                &palettes,
+            );
+            if !is_dark {
+                assert!(spatial.hover_bg.l < 0.25 && spatial.hover_bg.a > 0.05);
+            }
+
+            let glass = MenuPalette::resolve(
+                crate::config::MenuTheme::LiquidGlass,
+                is_dark,
+                theme_fg,
+                &hero,
+                &palettes,
+            );
+            if is_dark {
+                assert!(glass.danger_fg.l > 0.55);
+                assert!(glass.check_fg.l > 0.55);
+            }
+        }
     }
 
     #[test]

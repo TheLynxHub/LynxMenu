@@ -29,10 +29,11 @@ pub const CORNER_RADIUS_LG_PX: f32 = 24.0;
 pub const POPUP_ITEM_RADIUS_PX: f32 = 8.0;
 
 /// Corner radius (px) for Lynx (HeroUI-inspired) context menu items in Standard density.
-pub const LYNX_POPUP_ITEM_RADIUS_PX: f32 = 11.0;
+/// Kept <= 8px (`DWMWCP_ROUND`) so top/bottom row highlights stay concentric inside the frame.
+pub const LYNX_POPUP_ITEM_RADIUS_PX: f32 = 8.0;
 
 /// Corner radius (px) for Lynx (HeroUI-inspired) context menu items in Compact density.
-pub const LYNX_POPUP_ITEM_RADIUS_COMPACT_PX: f32 = 9.0;
+pub const LYNX_POPUP_ITEM_RADIUS_COMPACT_PX: f32 = 7.0;
 
 /// Corner radius (px) for Material 3 Expressive popup menu container (concentric with 8px inset + pill rows).
 pub const M3_EXPRESSIVE_PANEL_RADIUS_PX: f32 = 24.0;
@@ -91,11 +92,11 @@ pub const POPUP_HOVER_OPACITY_DARK: f32 = 0.08;
 /// Context menu item hover highlight opacity in light mode (`0.0`..`1.0`).
 pub const POPUP_HOVER_OPACITY_LIGHT: f32 = 0.05;
 
-/// Lynx theme menu item hover pill opacity (`--default` over Acrylic) in dark mode.
-pub const LYNX_POPUP_HOVER_OPACITY_DARK: f32 = 0.72;
+/// Lynx theme menu item hover pill opacity (`--overlay-foreground` tint over Acrylic) in dark mode.
+pub const LYNX_POPUP_HOVER_OPACITY_DARK: f32 = 0.11;
 
-/// Lynx theme menu item hover pill opacity (`--default` over Acrylic) in light mode.
-pub const LYNX_POPUP_HOVER_OPACITY_LIGHT: f32 = 0.84;
+/// Lynx theme menu item hover pill opacity (`--overlay-foreground` tint over Acrylic) in light mode.
+pub const LYNX_POPUP_HOVER_OPACITY_LIGHT: f32 = 0.075;
 
 // ---------------------------------------------------------------------------
 // Useful global UI tweaks
@@ -119,11 +120,11 @@ pub const POPUP_DIVIDER_OPACITY_DARK: f32 = 0.09;
 /// Context menu separator line opacity in light mode.
 pub const POPUP_DIVIDER_OPACITY_LIGHT: f32 = 0.08;
 
-/// Lynx theme inset separator opacity (`--separator`) in dark mode.
-pub const LYNX_POPUP_SEPARATOR_OPACITY_DARK: f32 = 0.85;
+/// Lynx theme inset separator opacity (`--overlay-foreground` hairline over Acrylic) in dark mode.
+pub const LYNX_POPUP_SEPARATOR_OPACITY_DARK: f32 = 0.10;
 
-/// Lynx theme inset separator opacity (`--separator`) in light mode.
-pub const LYNX_POPUP_SEPARATOR_OPACITY_LIGHT: f32 = 0.90;
+/// Lynx theme inset separator opacity (`--overlay-foreground` hairline over Acrylic) in light mode.
+pub const LYNX_POPUP_SEPARATOR_OPACITY_LIGHT: f32 = 0.09;
 
 /// Settings card surface opacity in dark mode (scaled by user Window Opacity).
 pub const SETTINGS_CARD_OPACITY_DARK: f32 = 0.72;

@@ -549,10 +549,10 @@ pub fn render_glass_bgra(
             if params.is_dark {
                 lerp(0.04, 0.09, t)
             } else {
-                lerp(0.18, 0.72, t)
+                lerp(0.44, 0.76, t)
             },
             if params.is_dark {
-                lerp(0.84, 0.42, t)
+                lerp(0.56, 0.34, t)
             } else {
                 1.0
             },
@@ -583,10 +583,10 @@ pub fn render_glass_bgra(
             if params.is_dark {
                 lerp(0.11, 0.20, t)
             } else {
-                lerp(0.46, 0.76, t)
+                lerp(0.54, 0.80, t)
             },
             if params.is_dark {
-                lerp(0.56, 0.36, t)
+                lerp(0.48, 0.32, t)
             } else {
                 0.99
             },

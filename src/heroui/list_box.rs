@@ -395,12 +395,12 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
         });
 
         let label_color = if is_danger {
-            tokens.danger
+            tokens.danger_soft_foreground
         } else {
             tokens.foreground
         };
         let target_icon_color = if is_danger {
-            tokens.danger
+            tokens.danger_soft_foreground
         } else if self.selected {
             tokens.accent_soft_foreground
         } else {
