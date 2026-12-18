@@ -181,7 +181,8 @@ impl gpui_kit::RenderOnce for HeroListBox {
                         .h(ind_h)
                         .rounded(tokens.radius.xxl)
                         .bg(tokens.default)
-                        .shadow(tokens.surface_shadow()),
+                        .border_1()
+                        .border_color(tokens.foreground.opacity(0.08)),
                 )
             })
             .child(
@@ -517,7 +518,8 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
             })
             .bg(animated_bg)
             .when(self.selected && !has_sliding_indicator, |this| {
-                this.shadow(tokens.surface_shadow())
+                this.border_1()
+                    .border_color(tokens.foreground.opacity(0.08))
             })
             .when(focus_visible, |this| {
                 this.shadow(tokens.focus_ring_shadows())
