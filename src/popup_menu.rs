@@ -314,7 +314,6 @@ impl MenuMetrics {
     }
 }
 const SUBMENU_OVERLAP: f32 = 2.0;
-const PRESHOW_WATCHDOG_MS: u64 = 900;
 const SUBMENU_OPEN_DELAY_MS: u64 = crate::ui_tweaks::POPUP_SUBMENU_OPEN_DELAY_MS;
 const SUBMENU_CLOSE_DELAY_MS: u64 = crate::ui_tweaks::POPUP_SUBMENU_CLOSE_DELAY_MS;
 const MAX_ICON_CACHE: usize = 256;
@@ -509,14 +508,6 @@ pub fn warm_up_popup(
         let _ = cx.update(|cx| on_ready(coordinator, cx));
     })
     .detach();
-}
-
-/// Immediately reveals the pre-warmed root popup in a clean loading state at `t = 0 ms`
-/// (without stealing foreground focus while Explorer finishes `QueryContextMenu`).
-pub fn pre_show_popup(handle: &PopupWindow, seq: u64, x: i32, y: i32, cx: &mut App) {
-    handle.update(cx, |coord, cx| {
-        coord.begin_pre_show(seq, x, y, cx);
-    });
 }
 
 /// Dismisses any currently visible popup menu (returning `0` to any pending reply).
@@ -2478,12 +2469,6 @@ fn render_icon_slot(
 
 enum SessionMode {
     Hidden,
-    Loading {
-        seq: u64,
-        version: u64,
-        anchor: (i32, i32),
-        flip: FlipLock,
-    },
     Ready {
         seq: u64,
         anchor: (i32, i32),
@@ -2501,11 +2486,9 @@ pub struct PopupCoordinator {
     edit_pill: Option<(WindowHandle<EditPillView>, isize)>,
     mode: SessionMode,
     reply: Option<mpsc::SyncSender<u32>>,
-    last_logical_height: f32,
     next_version: u64,
     icon_cache: HashMap<u64, Arc<RenderImage>>,
     backdrop: Option<crate::liquid_glass::ScreenBackdrop>,
-    loading_glass: Option<Arc<RenderImage>>,
     adapt_accent: bool,
     menu_theme: crate::config::MenuTheme,
     menu_opacity: u8,
@@ -2531,7 +2514,6 @@ pub struct PopupCoordinator {
     drag_state: Option<DragReorderState>,
     last_released: Option<(usize, u64, Instant)>,
     _drag_task: Option<Task<()>>,
-    _watchdog: Option<Task<()>>,
     _hover_task: Option<Task<()>>,
     _blur_task: Option<Task<()>>,
 }
@@ -2551,11 +2533,9 @@ impl PopupCoordinator {
             edit_pill: None,
             mode: SessionMode::Hidden,
             reply: None,
-            last_logical_height: DEFAULT_LOADING_HEIGHT,
             next_version: 1,
             icon_cache: HashMap::new(),
             backdrop: None,
-            loading_glass: None,
             adapt_accent: false,
             menu_theme: crate::config::MenuTheme::Windows11,
             menu_opacity: 65,
@@ -2581,7 +2561,6 @@ impl PopupCoordinator {
             drag_state: None,
             last_released: None,
             _drag_task: None,
-            _watchdog: None,
             _hover_task: None,
             _blur_task: None,
         }
@@ -2621,7 +2600,6 @@ impl PopupCoordinator {
     fn is_level_visible(&self, level: usize) -> bool {
         match &self.mode {
             SessionMode::Hidden => false,
-            SessionMode::Loading { .. } => level == 0,
             SessionMode::Ready { levels, .. } => level < levels.len(),
         }
     }
@@ -2635,7 +2613,6 @@ impl PopupCoordinator {
 
     fn panel_version(&self, level: usize) -> u64 {
         match &self.mode {
-            SessionMode::Loading { version, .. } if level == 0 => *version,
             SessionMode::Ready { levels, .. } => levels.get(level).map_or(0, |l| l.version),
             _ => 0,
         }
@@ -2715,60 +2692,6 @@ impl PopupCoordinator {
         }
     }
 
-    fn begin_pre_show(&mut self, seq: u64, anchor_x: i32, anchor_y: i32, cx: &mut Context<Self>) {
-        self.cancel_pending_reply();
-        self._hover_task = None;
-        self._blur_task = None;
-        self.hide_panels_from(1, cx);
-
-        let logical_height = self.last_logical_height.clamp(180.0, 380.0);
-        let (work, full, scale) = monitor_bounds_and_scale(anchor_x, anchor_y);
-        if self.menu_theme.uses_optical_glass()
-            && matches!(self.mode, SessionMode::Hidden)
-        {
-            self.backdrop =
-                crate::liquid_glass::ScreenBackdrop::capture_around(anchor_x, anchor_y, full);
-        }
-        let width_px = (BASE_MENU_WIDTH * scale).ceil() as i32;
-        let height_px = (logical_height * scale).ceil() as i32;
-        let (x, y, flip) = place_rect(anchor_x, anchor_y, width_px, height_px, work, 0, None);
-        self.loading_glass = render_panel_glass(
-            self.backdrop.as_ref(),
-            self.menu_theme,
-            self.adapt_accent,
-            self.accent_palette,
-            self.menu_opacity,
-            (x, y, width_px, height_px),
-            scale,
-            cx,
-        );
-
-        let version = self.next_panel_version();
-        self.open_seqs[0] = self.open_seqs[0].wrapping_add(1).max(1);
-        self.mode = SessionMode::Loading {
-            seq,
-            version,
-            anchor: (anchor_x, anchor_y),
-            flip,
-        };
-        crate::taskbar_menu::set_popup_open(true);
-        cx.notify();
-
-        // Reveal instantly without activating so Explorer finishes QueryContextMenu uninterrupted.
-        self.queue_show_panel(0, x, y, width_px, height_px, scale, false, cx);
-
-        self._watchdog = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(PRESHOW_WATCHDOG_MS))
-                .await;
-            let _ = this.update(cx, |coord, cx| {
-                if matches!(coord.mode, SessionMode::Loading { seq: s, .. } if s == seq) {
-                    coord.hide_all(cx);
-                }
-            });
-        }));
-    }
-
     fn show_menu(
         &mut self,
         seq: u64,
@@ -2778,7 +2701,6 @@ impl PopupCoordinator {
         cx: &mut Context<Self>,
     ) -> Option<WindowHandle<MenuPanelView>> {
         self.cancel_pending_reply();
-        self._watchdog = None;
         self._hover_task = None;
         self._blur_task = None;
         self.hide_panels_from(1, cx);
@@ -2789,21 +2711,7 @@ impl PopupCoordinator {
             self.accent_palette = crate::registry::windows_accent_palette();
         }
 
-        // Preserve PreShow's flip direction when hydrating the same click so the popup never jumps.
-        let (anchor_x, anchor_y, lock) = match self.mode {
-            SessionMode::Loading {
-                seq: prev_seq,
-                anchor: (px_x, px_y),
-                flip,
-                ..
-            } if req.tpm_align == 0
-                && ((seq != 0 && prev_seq == seq)
-                    || ((req.x - px_x).abs() <= 16 && (req.y - px_y).abs() <= 16)) =>
-            {
-                (px_x, px_y, Some(flip))
-            }
-            _ => (req.x, req.y, None),
-        };
+        let (anchor_x, anchor_y) = (req.x, req.y);
 
         let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
         let (mut work, full, scale) = monitor_bounds_and_scale(anchor_x, anchor_y);
@@ -2840,15 +2748,12 @@ impl PopupCoordinator {
             false,
             self.compact,
         );
-        self.last_logical_height = logical_height;
 
         let width_px = (logical_width * scale).ceil() as i32;
         let height_px = (logical_height * scale).ceil() as i32;
-        let (x, y, flip) = place_rect(anchor_x, anchor_y, width_px, height_px, work, req.tpm_align, lock);
+        let (x, y, flip) = place_rect(anchor_x, anchor_y, width_px, height_px, work, req.tpm_align, None);
         let version = self.next_panel_version();
-        if lock.is_none() {
-            self.open_seqs[0] = self.open_seqs[0].wrapping_add(1).max(1);
-        }
+        self.open_seqs[0] = self.open_seqs[0].wrapping_add(1).max(1);
         let top_images = build_top_images(&mut self.icon_cache, &top_actions, cx);
         let images = build_level_images(&mut self.icon_cache, &ordered_items, cx);
         let glass_image = render_panel_glass(
@@ -3762,11 +3667,9 @@ impl PopupCoordinator {
 
     fn finish(&mut self, id: u32, cx: &mut Context<Self>) {
         let reply = self.reply.take();
-        self._watchdog = None;
         self._hover_task = None;
         self._blur_task = None;
         self.backdrop = None;
-        self.loading_glass = None;
         self.edit_mode = false;
         self.ctrl_held = false;
         self.creating_submenu = false;
@@ -3833,26 +3736,6 @@ impl PopupCoordinator {
                 drop(guard);
             })
             .detach();
-    }
-
-    fn hide_all(&mut self, cx: &mut Context<Self>) {
-        self._watchdog = None;
-        self._hover_task = None;
-        self._blur_task = None;
-        self.backdrop = None;
-        self.loading_glass = None;
-        self.edit_mode = false;
-        self.ctrl_held = false;
-        self.creating_submenu = false;
-        self.drag_state = None;
-        self.last_released = None;
-        self._drag_task = None;
-        GRIP_HOVERED.store(false, Ordering::Release);
-        set_grab_cursor_mode(GRAB_CURSOR_DEFAULT);
-        self.mode = SessionMode::Hidden;
-        crate::taskbar_menu::set_popup_open(false);
-        cx.notify();
-        self.hide_panels_from(0, cx);
     }
 
     fn hide_panels_from(&self, from_level: usize, cx: &Context<Self>) {
@@ -5933,96 +5816,6 @@ impl MenuPanelView {
             coord.set_ctrl_held(ctrl, cx);
         });
     }
-
-    fn render_loading(
-        &self,
-        metrics: MenuMetrics,
-        menu_theme: crate::config::MenuTheme,
-        palette: &MenuPalette,
-        palettes: &ResolvedThemePalettes,
-        hero: &crate::heroui::HeroTokens,
-        is_dark: bool,
-    ) -> impl IntoElement {
-        let divider = palette.divider_bg;
-        let (skel, skel_radius, row_px) = match menu_theme {
-            crate::config::MenuTheme::Lynx => (palette.hover_bg, hero.radius.md, px(10.)),
-            crate::config::MenuTheme::LiquidGlass => (palette.hover_bg, px(9999.), px(12.)),
-            crate::config::MenuTheme::SpatialUi => (palette.hover_bg, px(9999.), px(14.)),
-            crate::config::MenuTheme::Material3Expressive => {
-                (palettes.m3.hover_bg.opacity(0.65), px(9999.), px(16.))
-            }
-            crate::config::MenuTheme::BentoGrid => (
-                palettes.bento.hover_bg.opacity(0.85),
-                px(8.),
-                px(14.),
-            ),
-            crate::config::MenuTheme::Minimalist => (
-                hsla(
-                    0.0,
-                    0.0,
-                    if is_dark { 1.0 } else { 0.0 },
-                    if is_dark { 0.09 } else { 0.07 },
-                ),
-                px(3.),
-                px(10.),
-            ),
-            crate::config::MenuTheme::TerminalMono => (palettes.term.hover_bg, px(0.), px(10.)),
-            crate::config::MenuTheme::Windows11 => (
-                palette.fg.opacity(if is_dark { 0.12 } else { 0.10 }),
-                px(metrics.item_radius),
-                px(8.),
-            ),
-        };
-        let widths: &[Option<f32>] = &[
-            Some(96.0),
-            Some(142.0),
-            None,
-            Some(72.0),
-            Some(118.0),
-            Some(154.0),
-            None,
-            Some(104.0),
-        ];
-
-        let mut list = v_flex()
-            .w_full()
-            .py(px(metrics.menu_pad_y))
-            .gap(px(metrics.row_gap));
-        for (i, width) in widths.iter().enumerate() {
-            match width {
-                None => {
-                    list = list.child(render_menu_separator(metrics, divider, menu_theme));
-                }
-                Some(w) => {
-                    list = list.child(
-                        h_flex()
-                            .id(("skel-row", i))
-                            .mx(px(metrics.row_margin_x))
-                            .h(px(metrics.row_height))
-                            .px(row_px)
-                            .gap(px(12.))
-                            .items_center()
-                            .child(
-                                div()
-                                    .w(px(16.))
-                                    .h(px(16.))
-                                    .rounded(skel_radius)
-                                    .bg(skel)
-                                    .flex_shrink_0(),
-                            )
-                            .child(
-                                div()
-                                    .w(px(*w))
-                                    .h(px(10.))
-                                    .rounded(skel_radius)
-                                    .bg(skel),
-                            ),
-                    );
-                }
-            }
-        }
-        list
-    }
 }
 
 fn wrap_staggered(
@@ -6084,9 +5877,6 @@ impl Render for MenuPanelView {
         ) = {
             let coord = self.coordinator.read(cx);
             let anim_dir = match &coord.mode {
-                SessionMode::Loading { flip, .. } if level == 0 => {
-                    (0.0_f32, if flip.flip_y { 1.0_f32 } else { -1.0_f32 })
-                }
                 SessionMode::Ready { flip, levels, .. } => {
                     if level == 0 {
                         (0.0_f32, if flip.flip_y { 1.0_f32 } else { -1.0_f32 })
@@ -6204,9 +5994,6 @@ impl Render for MenuPanelView {
 
         enum PanelSnapshot {
             Hidden,
-            Loading {
-                glass_image: Option<Arc<RenderImage>>,
-            },
             Ready {
                 top_actions: Vec<TopAction>,
                 top_images: Vec<Option<Arc<RenderImage>>>,
@@ -6242,10 +6029,6 @@ impl Render for MenuPanelView {
             });
             match &coord.mode {
                 SessionMode::Hidden => PanelSnapshot::Hidden,
-                SessionMode::Loading { .. } if level == 0 => PanelSnapshot::Loading {
-                    glass_image: coord.loading_glass.clone(),
-                },
-                SessionMode::Loading { .. } => PanelSnapshot::Hidden,
                 SessionMode::Ready { flip, levels, .. } => match levels.get(level) {
                     Some(panel) => {
                         let panel_path = submenu_path_key(levels, level).unwrap_or_default();
@@ -6364,17 +6147,12 @@ impl Render for MenuPanelView {
         self.was_creating_submenu = is_creating_submenu;
         let needs_scroll = matches!(snapshot, PanelSnapshot::Ready { needs_scroll: true, .. });
         let glass_image = match &snapshot {
-            PanelSnapshot::Loading { glass_image } | PanelSnapshot::Ready { glass_image, .. } => {
-                glass_image.clone()
-            }
+            PanelSnapshot::Ready { glass_image, .. } => glass_image.clone(),
             PanelSnapshot::Hidden => None,
         };
 
         let body = match snapshot {
             PanelSnapshot::Hidden => div().size_full().into_any_element(),
-            PanelSnapshot::Loading { .. } => self
-                .render_loading(metrics, menu_theme, &palette, &palettes, &hero, is_dark)
-                .into_any_element(),
             PanelSnapshot::Ready {
                 top_actions,
                 top_images,
