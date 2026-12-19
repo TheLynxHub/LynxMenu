@@ -336,6 +336,7 @@ fn place_edit_pill_rect(
     scale: f32,
     work: RECT,
     rtl: bool,
+    flip_y: bool,
     pill_w_logical: f32,
 ) -> (i32, i32, i32, i32) {
     let (rx, ry, rw, rh) = root_rect;
@@ -345,7 +346,7 @@ fn place_edit_pill_rect(
     let half_w = vis_w / 2;
     let half_h = vis_h / 2;
 
-    // Center the visible pill directly on the outer bottom-right corner (bottom-left in RTL).
+    // Center the visible pill directly on the outer right corner (left corner in RTL).
     let mut vis_x = if rtl {
         rx - half_w
     } else {
@@ -354,11 +355,19 @@ fn place_edit_pill_rect(
     let max_x = (work.right - vis_w).max(work.left);
     vis_x = vis_x.clamp(work.left, max_x);
 
+    // Menu above cursor (`flip_y`) -> bottom corner; menu below cursor -> upper corner.
+    let top_corner_y = ry - half_h;
     let bottom_corner_y = ry + rh - half_h;
-    let vis_y = if bottom_corner_y + vis_h <= work.bottom {
-        bottom_corner_y
+    let vis_y = if flip_y {
+        if bottom_corner_y + vis_h <= work.bottom {
+            bottom_corner_y
+        } else {
+            top_corner_y.max(work.top)
+        }
+    } else if top_corner_y >= work.top {
+        top_corner_y
     } else {
-        (ry - half_h).max(work.top)
+        bottom_corner_y.min((work.bottom - vis_h).max(work.top))
     };
 
     (
@@ -2601,9 +2610,9 @@ impl PopupCoordinator {
         let target = if self.edit_button_mode == crate::config::EditButtonMode::HoldCtrl
             && !self.edit_mode
             && self.ctrl_held
-            && let SessionMode::Ready { levels, .. } = &self.mode
+            && let SessionMode::Ready { flip, levels, .. } = &self.mode
             && let Some(root) = levels.first()
-            && can_edit_entries(&root.items)
+            && can_open_edit_mode(&root.raw_items, &root.raw_top_actions, &self.profile)
         {
             let s = crate::i18n::active_language().strings();
             let pill_w = edit_pill_width(s.edit_pill_label);
@@ -2612,6 +2621,7 @@ impl PopupCoordinator {
                 root.scale,
                 root.work,
                 self.rtl,
+                flip.flip_y,
                 pill_w,
             ))
         } else {
@@ -6609,19 +6619,20 @@ impl Render for MenuPanelView {
                         )
                         .clamp(0.0, 1.0);
 
-                        let (label, icon, disabled, is_submenu) = match &edit_row.entry {
+                        let (label, icon, disabled, radio, is_submenu) = match &edit_row.entry {
                             MenuEntry::Item {
                                 label,
                                 icon,
                                 disabled,
+                                radio,
                                 ..
-                            } => (label.as_str(), icon.as_ref(), *disabled, false),
+                            } => (label.as_str(), icon.as_ref(), *disabled, *radio, false),
                             MenuEntry::Submenu {
                                 label,
                                 icon,
                                 disabled,
                                 ..
-                            } => (label.as_str(), icon.as_ref(), *disabled, true),
+                            } => (label.as_str(), icon.as_ref(), *disabled, false, true),
                             MenuEntry::Separator => continue,
                         };
                         let is_open_sub = is_submenu
@@ -6667,7 +6678,7 @@ impl Render for MenuPanelView {
                                 edit_row.image.as_ref(),
                                 label,
                                 false,
-                                false,
+                                radio,
                                 false,
                                 disabled,
                                 icon_color,
@@ -8407,18 +8418,33 @@ mod tests {
             right: 1920,
             bottom: 1040,
         };
-        // Normal placement: centered directly on bottom-right corner (320, 400) (+8px shadow padding).
-        let (x, y, w, h) = place_edit_pill_rect((100, 100, 220, 300), 1.0, work, false, 108.0);
+        // Below cursor (flip_y = false): centered on upper-right corner (320, 100) (+8px shadow padding).
+        let (x, y, w, h) =
+            place_edit_pill_rect((100, 100, 220, 300), 1.0, work, false, false, 108.0);
         assert_eq!((w, h), (124, 42));
         assert_eq!(x + w / 2, 320); // pill center X == menu right edge
-        assert_eq!(y + h / 2, 400); // pill center Y == menu bottom edge
+        assert_eq!(y + h / 2, 100); // pill center Y == menu top edge
 
-        // RTL centers on bottom-left corner (100, 400).
-        let (rx, _ry, _, _) = place_edit_pill_rect((100, 100, 220, 300), 1.0, work, true, 108.0);
+        // Above cursor (flip_y = true): centered on bottom-right corner (320, 400).
+        let (ax, ay, _, _) =
+            place_edit_pill_rect((100, 100, 220, 300), 1.0, work, false, true, 108.0);
+        assert_eq!(ax + w / 2, 320);
+        assert_eq!(ay + h / 2, 400);
+
+        // RTL below cursor centers on upper-left corner (100, 100).
+        let (rx, ry, _, _) =
+            place_edit_pill_rect((100, 100, 220, 300), 1.0, work, true, false, 108.0);
         assert_eq!(rx + w / 2, 100);
+        assert_eq!(ry + h / 2, 100);
 
-        // Near bottom of work area: centers on top-right corner (320, 735).
-        let (_fx, fy, _, _) = place_edit_pill_rect((100, 735, 220, 300), 1.0, work, false, 108.0);
+        // Below cursor near top edge flips down to bottom-right corner (320, 304).
+        let (_tx, ty, _, _) =
+            place_edit_pill_rect((100, 4, 220, 300), 1.0, work, false, false, 108.0);
+        assert_eq!(ty + h / 2, 304);
+
+        // Above cursor near bottom edge flips up to top-right corner (320, 735).
+        let (_fx, fy, _, _) =
+            place_edit_pill_rect((100, 735, 220, 300), 1.0, work, false, true, 108.0);
         assert_eq!(fy + h / 2, 735);
     }
 }
