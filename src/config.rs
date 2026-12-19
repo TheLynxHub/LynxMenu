@@ -275,17 +275,44 @@ pub struct MenuProfile {
 
 impl MenuProfile {
     pub fn has_layout_customizations(&self) -> bool {
-        !self.item_order.is_empty()
+        !self.hidden_items.is_empty()
+            || !self.item_order.is_empty()
             || !self.submenu_orders.is_empty()
             || !self.item_moves.is_empty()
             || !self.custom_submenus.is_empty()
     }
 
     pub fn clear_layout(&mut self) {
+        self.hidden_items.clear();
         self.item_order.clear();
         self.submenu_orders.clear();
         self.item_moves.clear();
         self.custom_submenus.clear();
+    }
+
+    pub fn is_item_hidden(&self, label: &str) -> bool {
+        let key = normalize_item_key(label);
+        !key.is_empty()
+            && self
+                .hidden_items
+                .iter()
+                .any(|h| normalize_item_key(h) == key)
+    }
+
+    /// Toggles visibility of a menu entry by label. Returns `true` if the item is now hidden.
+    pub fn toggle_hidden_item(&mut self, label: &str) -> bool {
+        let key = normalize_item_key(label);
+        if key.is_empty() {
+            return false;
+        }
+        let before = self.hidden_items.len();
+        self.hidden_items.retain(|h| normalize_item_key(h) != key);
+        if self.hidden_items.len() == before {
+            self.hidden_items.push(key);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn is_custom_submenu(&self, parent_path: &str, label: &str) -> bool {
@@ -600,8 +627,8 @@ pub fn move_custom_submenu(
     true
 }
 
-/// Applies the full profile layout: custom submenus, cross-menu moves, and per-level ordering.
-/// When `include_empty_custom` is `false` (normal mode), empty custom submenus stay hidden.
+/// Applies the full profile layout: custom submenus, cross-menu moves, hidden items, and ordering.
+/// When `include_empty_custom` is `false` (normal mode), hidden items and empty custom submenus stay hidden.
 pub fn apply_menu_layout(
     entries: Vec<MenuEntry>,
     profile: &MenuProfile,
@@ -731,6 +758,15 @@ pub fn apply_menu_layout(
             }
         }
 
+        if !include_empty_custom && !profile.hidden_items.is_empty() {
+            entries.retain(|entry| match entry {
+                MenuEntry::Separator => true,
+                MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
+                    !profile.is_item_hidden(label)
+                }
+            });
+        }
+
         // Recurse into submenus (bounded depth prevents any malformed-config cycles).
         if depth < 4 {
             let mut processed = Vec::with_capacity(entries.len());
@@ -745,6 +781,7 @@ pub fn apply_menu_layout(
                     } => {
                         let sub_path = join_menu_path(current_path, &label);
                         let is_custom = profile.is_custom_submenu(current_path, &label);
+                        let had_children = !children.is_empty();
                         let final_children = finalize_level(
                             children,
                             &sub_path,
@@ -753,7 +790,10 @@ pub fn apply_menu_layout(
                             include_empty_custom,
                             depth + 1,
                         );
-                        if is_custom && !include_empty_custom && final_children.is_empty() {
+                        if !include_empty_custom
+                            && final_children.is_empty()
+                            && (is_custom || had_children)
+                        {
                             continue;
                         }
                         processed.push(MenuEntry::Submenu {
@@ -1243,5 +1283,84 @@ mod tests {
             MenuEntry::Submenu { label, children, .. }
                 if label == "Tools" && children.len() == 2
         )));
+    }
+
+    #[test]
+    fn hidden_items_filter_entries_submenus_and_tidy_separators() {
+        fn item(id: u32, label: &str) -> MenuEntry {
+            MenuEntry::Item {
+                id,
+                label: label.into(),
+                shortcut: None,
+                disabled: false,
+                checked: false,
+                radio: false,
+                icon: None,
+                mnemonic: None,
+            }
+        }
+        fn labels(entries: &[MenuEntry]) -> Vec<&str> {
+            entries
+                .iter()
+                .map(|e| match e {
+                    MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
+                        label.as_str()
+                    }
+                    MenuEntry::Separator => "---",
+                })
+                .collect()
+        }
+
+        let raw = vec![
+            item(1, "Open"),
+            MenuEntry::Separator,
+            item(2, "Share"),
+            MenuEntry::Separator,
+            MenuEntry::Submenu {
+                label: "Send to".into(),
+                disabled: false,
+                children: vec![item(3, "Desktop")],
+                icon: None,
+                mnemonic: None,
+            },
+            MenuEntry::Submenu {
+                label: "More".into(),
+                disabled: false,
+                children: vec![item(4, "Keep"), item(5, "Hide me")],
+                icon: None,
+                mnemonic: None,
+            },
+            item(6, "Properties"),
+        ];
+
+        let mut profile = MenuProfile::default();
+        assert!(!profile.has_layout_customizations());
+        assert!(profile.toggle_hidden_item("  SHARE "));
+        assert!(profile.is_item_hidden("Share"));
+        assert!(profile.has_layout_customizations());
+        // Hiding the sole child empties "Send to" so normal mode drops it too.
+        assert!(profile.toggle_hidden_item("Desktop"));
+        assert!(profile.toggle_hidden_item("Hide me"));
+
+        let normal = apply_menu_layout(raw.clone(), &profile, false);
+        assert_eq!(labels(&normal), vec!["Open", "---", "More", "Properties"]);
+        let MenuEntry::Submenu { children, .. } = &normal[2] else {
+            panic!("expected More submenu");
+        };
+        assert_eq!(labels(children), vec!["Keep"]);
+
+        // Edit mode keeps all hidden items and submenus visible so they can be unhidden.
+        let editing = apply_menu_layout(raw.clone(), &profile, true);
+        assert_eq!(
+            labels(&editing),
+            vec!["Open", "---", "Share", "---", "Send to", "More", "Properties"]
+        );
+
+        // Toggle off restores visibility; clear_layout clears hidden items as well.
+        assert!(!profile.toggle_hidden_item("Share"));
+        assert!(!profile.is_item_hidden("share"));
+        profile.clear_layout();
+        assert!(!profile.has_layout_customizations());
+        assert_eq!(labels(&apply_menu_layout(raw, &profile, false)).len(), 7);
     }
 }

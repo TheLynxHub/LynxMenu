@@ -10,7 +10,7 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::motion::Spring;
 use gpui_kit::base::spring;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Background, Bounds, BoxShadow,
     Context, CursorStyle, Entity, FocusHandle, FontWeight, HighlightStyle, Hsla, Image,
@@ -1515,6 +1515,7 @@ fn estimate_width(
                 mnemonic,
                 ..
             } => {
+                let trailing_w = if edit_mode { 22.0 } else { 0.0 };
                 let sc_w = if edit_mode {
                     0.0
                 } else {
@@ -1527,7 +1528,7 @@ fn estimate_width(
                 } else {
                     0.0
                 };
-                leading_chrome + label.chars().count() as f32 * char_w + sc_w + cap_w
+                leading_chrome + trailing_w + label.chars().count() as f32 * char_w + sc_w + cap_w
             }
             MenuEntry::Submenu {
                 label, mnemonic, ..
@@ -1582,6 +1583,32 @@ fn can_edit_entries(entries: &[MenuEntry]) -> bool {
         .filter(|e| !matches!(e, MenuEntry::Separator))
         .count()
         >= 2
+}
+
+fn can_open_edit_mode(
+    raw_items: &[MenuEntry],
+    raw_top_actions: &[TopAction],
+    profile: &crate::config::MenuProfile,
+) -> bool {
+    can_edit_entries(raw_items)
+        || !raw_top_actions.is_empty()
+        || !profile.custom_submenus.is_empty()
+        || !profile.hidden_items.is_empty()
+}
+
+fn visible_top_actions(
+    raw: &[TopAction],
+    profile: &crate::config::MenuProfile,
+    edit_mode: bool,
+) -> Vec<TopAction> {
+    if edit_mode || profile.hidden_items.is_empty() {
+        raw.to_vec()
+    } else {
+        raw.iter()
+            .filter(|a| !profile.is_item_hidden(&a.label))
+            .cloned()
+            .collect()
+    }
 }
 
 fn edit_footer_height(compact: bool) -> f32 {
@@ -1906,6 +1933,7 @@ struct EditRow {
     key: String,
     label: String,
     is_submenu: bool,
+    hidden: bool,
     entry: MenuEntry,
     image: Option<Arc<RenderImage>>,
 }
@@ -1927,7 +1955,11 @@ struct DragReorderState {
     drop_into_submenu: Option<(usize, String)>,
 }
 
-fn build_edit_rows(items: &[MenuEntry], images: &[Option<Arc<RenderImage>>]) -> Vec<EditRow> {
+fn build_edit_rows(
+    items: &[MenuEntry],
+    images: &[Option<Arc<RenderImage>>],
+    profile: &crate::config::MenuProfile,
+) -> Vec<EditRow> {
     let mut counts: HashMap<String, usize> = HashMap::new();
     let mut rows = Vec::with_capacity(items.len());
     for (i, entry) in items.iter().enumerate() {
@@ -1937,6 +1969,7 @@ fn build_edit_rows(items: &[MenuEntry], images: &[Option<Arc<RenderImage>>]) -> 
         let label = entry_label(entry).unwrap_or_default().to_string();
         let key = crate::config::normalize_item_key(&label);
         let is_submenu = matches!(entry, MenuEntry::Submenu { .. });
+        let hidden = profile.is_item_hidden(&label);
         let occ = counts.entry(key.clone()).or_insert(0);
         let mut hasher = DefaultHasher::new();
         key.hash(&mut hasher);
@@ -1947,6 +1980,7 @@ fn build_edit_rows(items: &[MenuEntry], images: &[Option<Arc<RenderImage>>]) -> 
             key,
             label,
             is_submenu,
+            hidden,
             entry: entry.clone(),
             image: images.get(i).and_then(|img| img.clone()),
         });
@@ -2183,6 +2217,8 @@ fn submenu_path_key(levels: &[OpenLevel], level: usize) -> Option<String> {
 struct OpenLevel {
     parent_row: Option<usize>,
     submenu_label: Option<String>,
+    /// Full unfiltered quick-bar actions (populated only on level 0).
+    raw_top_actions: Vec<TopAction>,
     top_actions: Vec<TopAction>,
     top_images: Vec<Option<Arc<RenderImage>>>,
     /// Full un-reorganized tree (populated only on level 0 as the single source of truth).
@@ -2712,10 +2748,12 @@ impl PopupCoordinator {
             work.bottom = full.bottom;
         }
         let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
+        let raw_top_actions = req.top_actions;
+        let top_actions = visible_top_actions(&raw_top_actions, &self.profile, false);
         let raw_items = req.items;
         let ordered_items = crate::config::apply_menu_layout(raw_items.clone(), &self.profile, false);
         let logical_width = estimate_width(
-            &req.top_actions,
+            &top_actions,
             &ordered_items,
             true,
             show_keycaps,
@@ -2723,12 +2761,12 @@ impl PopupCoordinator {
             false,
         );
         let logical_height = estimate_height_for_mode(
-            &req.top_actions,
+            &top_actions,
             &ordered_items,
             max_menu_height(work, scale),
             metrics,
             self.edit_button_mode == crate::config::EditButtonMode::Always
-                && can_edit_entries(&ordered_items),
+                && can_open_edit_mode(&raw_items, &raw_top_actions, &self.profile),
             false,
             false,
             self.compact,
@@ -2742,7 +2780,7 @@ impl PopupCoordinator {
         if lock.is_none() {
             self.open_seqs[0] = self.open_seqs[0].wrapping_add(1).max(1);
         }
-        let top_images = build_top_images(&mut self.icon_cache, &req.top_actions, cx);
+        let top_images = build_top_images(&mut self.icon_cache, &top_actions, cx);
         let images = build_level_images(&mut self.icon_cache, &ordered_items, cx);
         let glass_image = render_panel_glass(
             self.backdrop.as_ref(),
@@ -2772,7 +2810,8 @@ impl PopupCoordinator {
             levels: vec![OpenLevel {
                 parent_row: None,
                 submenu_label: None,
-                top_actions: req.top_actions,
+                raw_top_actions,
+                top_actions,
                 top_images,
                 raw_items,
                 items: ordered_items,
@@ -2821,8 +2860,11 @@ impl PopupCoordinator {
         let creating_submenu = self.creating_submenu;
         let is_dragging = self.drag_state.is_some();
         let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
+        let profile = self.profile.clone();
+        let raw_top_actions = top_actions;
+        let top_actions = visible_top_actions(&raw_top_actions, &profile, edit_mode);
         let raw_items = items;
-        let items = crate::config::apply_menu_layout(raw_items.clone(), &self.profile, edit_mode);
+        let items = crate::config::apply_menu_layout(raw_items.clone(), &profile, edit_mode);
         let mut rebuilt_edit_items: Option<Vec<EditRow>> = None;
         let mut rebuilt_l1_edit_items: Option<Vec<EditRow>> = None;
         {
@@ -2856,6 +2898,7 @@ impl PopupCoordinator {
                 return;
             };
 
+            root.raw_top_actions = raw_top_actions;
             root.raw_items = raw_items;
             if is_dragging {
                 return;
@@ -2883,7 +2926,7 @@ impl PopupCoordinator {
                 metrics,
                 edit_mode
                     || (edit_button_mode == crate::config::EditButtonMode::Always
-                        && can_edit_entries(&items)),
+                        && can_open_edit_mode(&root.raw_items, &root.raw_top_actions, &profile)),
                 edit_mode,
                 creating_submenu,
                 compact,
@@ -2911,7 +2954,7 @@ impl PopupCoordinator {
             root.top_actions = top_actions;
             root.images = build_level_images(icon_cache, &items, cx);
             if edit_mode {
-                rebuilt_edit_items = Some(build_edit_rows(&items, &root.images));
+                rebuilt_edit_items = Some(build_edit_rows(&items, &root.images, &profile));
             }
             root.items = items;
             root.highlighted = prev_highlight_label.and_then(|lbl| {
@@ -2992,7 +3035,7 @@ impl PopupCoordinator {
                         levels[1].images = build_level_images(icon_cache, &children, cx);
                         if edit_mode {
                             rebuilt_l1_edit_items =
-                                Some(build_edit_rows(&children, &levels[1].images));
+                                Some(build_edit_rows(&children, &levels[1].images, &profile));
                         }
                         levels[1].items = children;
                         levels[1].highlighted = None;
@@ -3109,7 +3152,7 @@ impl PopupCoordinator {
                 max_menu_height(work, scale),
                 metrics,
                 self.edit_button_mode == crate::config::EditButtonMode::Always
-                    && can_edit_entries(&ordered_classic),
+                    && can_open_edit_mode(&raw_classic, &[], &self.profile),
                 false,
                 false,
                 *compact,
@@ -3132,6 +3175,7 @@ impl PopupCoordinator {
             levels.push(OpenLevel {
                 parent_row: None,
                 submenu_label: None,
+                raw_top_actions: Vec::new(),
                 top_actions: Vec::new(),
                 top_images: Vec::new(),
                 raw_items: raw_classic,
@@ -3350,6 +3394,7 @@ impl PopupCoordinator {
                 compact,
                 rtl,
                 hotkey_hint_style,
+                profile,
                 ..
             } = self;
             let SessionMode::Ready {
@@ -3450,7 +3495,7 @@ impl PopupCoordinator {
             let had_deeper = levels.len() > child_level + 1;
             let images = build_level_images(icon_cache, &children, cx);
             let edit_items = if edit_mode {
-                build_edit_rows(&children, &images)
+                build_edit_rows(&children, &images, profile)
             } else {
                 Vec::new()
             };
@@ -3468,6 +3513,7 @@ impl PopupCoordinator {
             levels.push(OpenLevel {
                 parent_row: Some(row_idx),
                 submenu_label: Some(label),
+                raw_top_actions: Vec::new(),
                 top_actions: Vec::new(),
                 top_images: Vec::new(),
                 raw_items: Vec::new(),
@@ -3931,17 +3977,27 @@ impl PopupCoordinator {
                 }
 
                 let panel = &mut levels[lvl];
+                let is_root = lvl == 0;
+                if is_root {
+                    let top_actions =
+                        visible_top_actions(&panel.raw_top_actions, &profile, edit_mode);
+                    panel.top_images = build_top_images(icon_cache, &top_actions, cx);
+                    panel.top_actions = top_actions;
+                }
                 let images = build_level_images(icon_cache, &cur_items, cx);
                 let edit_items = if edit_mode {
-                    build_edit_rows(&cur_items, &images)
+                    build_edit_rows(&cur_items, &images, &profile)
                 } else {
                     Vec::new()
                 };
-                let is_root = lvl == 0;
                 let show_footer = is_root
                     && (edit_mode
                         || (edit_button_mode == crate::config::EditButtonMode::Always
-                            && can_edit_entries(&cur_items)));
+                            && can_open_edit_mode(
+                                &panel.raw_items,
+                                &panel.raw_top_actions,
+                                &profile,
+                            )));
                 let new_w = (estimate_width(
                     &panel.top_actions,
                     &cur_items,
@@ -4027,9 +4083,9 @@ impl PopupCoordinator {
                 return;
             }
             let can_open = match &self.mode {
-                SessionMode::Ready { levels, .. } => levels
-                    .first()
-                    .is_some_and(|r| can_edit_entries(&r.items) || !self.profile.custom_submenus.is_empty()),
+                SessionMode::Ready { levels, .. } => levels.first().is_some_and(|r| {
+                    can_open_edit_mode(&r.raw_items, &r.raw_top_actions, &self.profile)
+                }),
                 _ => false,
             };
             if !can_open {
@@ -4093,6 +4149,15 @@ impl PopupCoordinator {
         if let Some(row_idx) = new_row {
             self.open_submenu_at(0, row_idx, false, cx);
         }
+    }
+
+    fn toggle_hidden_item(&mut self, label: String, cx: &mut Context<Self>) {
+        if label.trim().is_empty() {
+            return;
+        }
+        self.profile.toggle_hidden_item(&label);
+        self.persist_profile(cx);
+        self.rebuild_levels_from_raw(cx);
     }
 
     fn delete_custom_submenu(&mut self, level: usize, label: String, cx: &mut Context<Self>) {
@@ -5978,6 +6043,8 @@ impl Render for MenuPanelView {
                 last_released_uid: Option<u64>,
                 panel_path: String,
                 has_custom_layout: bool,
+                can_edit: bool,
+                hidden_top_keys: Vec<String>,
             },
         }
 
@@ -5999,10 +6066,26 @@ impl Render for MenuPanelView {
                 SessionMode::Ready { flip, levels, .. } => match levels.get(level) {
                     Some(panel) => {
                         let panel_path = submenu_path_key(levels, level).unwrap_or_default();
+                        let can_edit = level == 0
+                            && can_open_edit_mode(
+                                &panel.raw_items,
+                                &panel.raw_top_actions,
+                                &coord.profile,
+                            );
                         let show_footer = level == 0
                             && (is_edit
                                 || (edit_button_mode == crate::config::EditButtonMode::Always
-                                    && can_edit_entries(&panel.items)));
+                                    && can_edit));
+                        let hidden_top_keys = if is_edit && level == 0 {
+                            panel
+                                .top_actions
+                                .iter()
+                                .filter(|a| coord.profile.is_item_hidden(&a.label))
+                                .map(|a| crate::config::normalize_item_key(&a.label))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
                         let custom_submenu_keys = if is_edit {
                             panel
                                 .edit_items
@@ -6051,6 +6134,8 @@ impl Render for MenuPanelView {
                             last_released_uid: if is_edit { last_released_uid } else { None },
                             panel_path,
                             has_custom_layout: coord.profile.has_layout_customizations(),
+                            can_edit,
+                            hidden_top_keys,
                         }
                     }
                     None => PanelSnapshot::Hidden,
@@ -6124,12 +6209,14 @@ impl Render for MenuPanelView {
                 last_released_uid,
                 panel_path,
                 has_custom_layout,
+                can_edit,
+                hidden_top_keys,
                 ..
             } => {
                 let show_edit_footer = level == 0
                     && (edit_mode
                         || (edit_button_mode == crate::config::EditButtonMode::Always
-                            && can_edit_entries(&items)));
+                            && can_edit));
                 let anim_id = (level as u64) << 32 | appear_seq;
                 let stagger = !edit_mode
                     && menu_animation == crate::config::MenuAnimation::Staggered
@@ -6225,9 +6312,15 @@ impl Render for MenuPanelView {
                             cx,
                         );
 
+                        let top_label = action.label.clone();
+                        let is_top_hidden = edit_mode
+                            && hidden_top_keys
+                                .iter()
+                                .any(|k| k == &crate::config::normalize_item_key(&top_label));
                         let top_id = ("top-action", (idx as u64) << 32 | u64::from(action_id));
                         let btn = v_flex()
                             .id(top_id)
+                            .relative()
                             .flex_1()
                             .h_full()
                             .items_center()
@@ -6235,18 +6328,58 @@ impl Render for MenuPanelView {
                             .gap(px(4.))
                             .rounded(px(metrics.tile_radius))
                             .bg(transparent_black())
-                            .child(icon_el)
                             .child(
-                                div()
-                                    .text_size(if is_m3_expressive { px(11.5) } else { px(11.) })
-                                    .line_height(px(13.))
-                                    .when(is_m3_expressive, |this| this.font_semibold())
-                                    .when(use_medium_font, |this| this.font_medium())
-                                    .text_color(btn_text_color)
-                                    .child(SharedString::from(action.label)),
-                            );
+                                v_flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(4.))
+                                    .when(is_top_hidden, |this| this.opacity(0.35))
+                                    .child(icon_el)
+                                    .child(
+                                        div()
+                                            .text_size(if is_m3_expressive {
+                                                px(11.5)
+                                            } else {
+                                                px(11.)
+                                            })
+                                            .line_height(px(13.))
+                                            .when(is_m3_expressive, |this| this.font_semibold())
+                                            .when(use_medium_font, |this| this.font_medium())
+                                            .when(is_top_hidden, |this| this.line_through())
+                                            .text_color(btn_text_color)
+                                            .child(SharedString::from(action.label)),
+                                    ),
+                            )
+                            .when(is_top_hidden, |this| {
+                                this.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(3.))
+                                        .when(!rtl, |d| d.right(px(4.)))
+                                        .when(rtl, |d| d.left(px(4.)))
+                                        .child(
+                                            Icon::new(IconName::EyeOff)
+                                                .size(px(10.))
+                                                .text_color(secondary_fg),
+                                        ),
+                                )
+                            });
 
-                        let btn = if !action.disabled && !edit_mode {
+                        let btn = if edit_mode {
+                            btn.cursor_pointer()
+                                .hover(move |st| st.bg(hover_bg))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let lbl = top_label.clone();
+                                    this.coordinator.update(cx, |coord, cx| {
+                                        coord.toggle_hidden_item(lbl, cx);
+                                    });
+                                }))
+                                .into_any_element()
+                        } else if !action.disabled {
                             let btn = btn
                                 .on_mouse_move(cx.listener(|this, _, _, cx| {
                                     this.coordinator.update(cx, |coord, cx| {
@@ -6301,13 +6434,7 @@ impl Render for MenuPanelView {
                         }
                     }
 
-                    Some(
-                        div()
-                            .w_full()
-                            .when(edit_mode, |this| this.opacity(0.45))
-                            .child(bar)
-                            .into_any_element(),
-                    )
+                    Some(div().w_full().child(bar).into_any_element())
                 } else {
                     None
                 };
@@ -6507,16 +6634,17 @@ impl Render for MenuPanelView {
                             && drop_into_path.is_some_and(|p| {
                                 p == crate::config::join_menu_path(&panel_path, &row_key)
                             });
+                        let is_hidden = edit_row.hidden;
                         let is_custom = is_submenu
                             && custom_submenu_keys.iter().any(|k| k == &row_key);
-                        let row_text_color = if disabled {
+                        let row_text_color = if disabled || is_hidden {
                             disabled_fg
                         } else if is_modern && is_danger_menu_label(label) {
                             danger_fg
                         } else {
                             fg
                         };
-                        let icon_color = if disabled {
+                        let icon_color = if disabled || is_hidden {
                             disabled_fg
                         } else if is_drop_into {
                             check_fg
@@ -6531,19 +6659,22 @@ impl Render for MenuPanelView {
                             secondary_fg.opacity(0.65)
                         };
                         let expand_x = 2.0 * lift_t;
-                        let icon_el = render_icon_slot(
-                            icon,
-                            edit_row.image.as_ref(),
-                            label,
-                            false,
-                            false,
-                            false,
-                            disabled,
-                            icon_color,
-                            icon_pack,
-                            solar_icon_style,
-                            cx,
-                        );
+                        let icon_el = div()
+                            .flex_shrink_0()
+                            .when(is_hidden, |this| this.opacity(0.45))
+                            .child(render_icon_slot(
+                                icon,
+                                edit_row.image.as_ref(),
+                                label,
+                                false,
+                                false,
+                                false,
+                                disabled,
+                                icon_color,
+                                icon_pack,
+                                solar_icon_style,
+                                cx,
+                            ));
                         let mut trailing = h_flex()
                             .flex_shrink_0()
                             .items_center()
@@ -6589,6 +6720,42 @@ impl Render for MenuPanelView {
                                         secondary_fg,
                                         cx,
                                     )),
+                            );
+                        } else if !is_dragging_row {
+                            let hide_label = row_label_owned.clone();
+                            trailing = trailing.child(
+                                h_flex()
+                                    .id(("edit-hide-item", (level as u64) << 48 ^ uid))
+                                    .size(px(18.))
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .when(is_hidden, |this| this.bg(hover_bg.opacity(0.95)))
+                                    .text_color(if is_hidden {
+                                        fg
+                                    } else {
+                                        secondary_fg.opacity(0.65)
+                                    })
+                                    .hover(move |st| st.bg(hover_bg).text_color(fg))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        let lbl = hide_label.clone();
+                                        this.coordinator.update(cx, |coord, cx| {
+                                            coord.toggle_hidden_item(lbl, cx);
+                                        });
+                                    }))
+                                    .child(
+                                        Icon::new(if is_hidden {
+                                            IconName::EyeOff
+                                        } else {
+                                            IconName::Eye
+                                        })
+                                        .size(px(12.)),
+                                    ),
                             );
                         }
                         if is_submenu {
@@ -6682,7 +6849,15 @@ impl Render for MenuPanelView {
                                         is_pressing_row,
                                     ))
                                     .child(icon_el)
-                                    .child(render_menu_label(label, None, None, rtl)),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .when(is_hidden, |this| {
+                                                this.line_through().opacity(0.65)
+                                            })
+                                            .child(render_menu_label(label, None, None, rtl)),
+                                    ),
                             )
                             .child(trailing);
 
@@ -8193,6 +8368,35 @@ mod tests {
         // Top-left pixel remains transparent.
         assert_eq!(and_mask[0], 0xFF);
         assert_eq!(xor_mask[0], 0x00);
+    }
+
+    #[test]
+    fn hidden_items_filter_top_actions_and_keep_edit_mode_accessible() {
+        let raw_top = vec![
+            TopAction {
+                id: 1,
+                label: "Copy".into(),
+                disabled: false,
+                icon: None,
+                mnemonic: Some('c'),
+            },
+            TopAction {
+                id: 2,
+                label: "Share".into(),
+                disabled: false,
+                icon: None,
+                mnemonic: Some('h'),
+            },
+        ];
+        let mut profile = crate::config::MenuProfile::default();
+        assert!(profile.toggle_hidden_item("share"));
+        let normal = visible_top_actions(&raw_top, &profile, false);
+        assert_eq!(normal.len(), 1);
+        assert_eq!(normal[0].label, "Copy");
+        assert_eq!(visible_top_actions(&raw_top, &profile, true).len(), 2);
+        // Even with zero visible entries, edit mode remains accessible when items are hidden.
+        assert!(can_open_edit_mode(&[], &[], &profile));
+        assert!(can_open_edit_mode(&[], &raw_top, &crate::config::MenuProfile::default()));
     }
 
     #[test]
