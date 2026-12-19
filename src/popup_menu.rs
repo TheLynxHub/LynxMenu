@@ -2920,7 +2920,23 @@ impl PopupCoordinator {
         let profile = self.profile.clone();
         let raw_top_actions = top_actions;
         let top_actions = visible_top_actions(&raw_top_actions, &profile, edit_mode);
-        let raw_items = items;
+        let mut raw_items = items;
+        // `--shell-host` skips scanning ShellNew (`is_host() == true`), so keep cached
+        // file types visible inside `New ›` while Explorer's native submenu loads lazily.
+        if self.lazy_submenus.contains("new") {
+            let direct_new = crate::shell_new::cached_or_refresh();
+            if !direct_new.types.is_empty() {
+                let children = crate::shell_new::build_submenu_children(&direct_new);
+                for entry in &mut raw_items {
+                    if let MenuEntry::Submenu { label, children: existing, .. } = entry
+                        && crate::shell_menu::normalize_label(label) == "new"
+                        && existing.len() <= 2
+                    {
+                        *existing = children.clone();
+                    }
+                }
+            }
+        }
         let items = crate::config::apply_menu_layout(raw_items.clone(), &profile, edit_mode);
         let mut rebuilt_edit_items: Option<Vec<EditRow>> = None;
         let mut rebuilt_l1_edit_items: Option<Vec<EditRow>> = None;
@@ -3306,50 +3322,68 @@ impl PopupCoordinator {
             if *current_seq != seq {
                 return;
             }
-            if let Some(root) = levels.first_mut() {
-                for list in [&mut root.raw_items, &mut root.items] {
-                    if let Some(MenuEntry::Submenu {
-                        children: existing, ..
-                    }) = list.iter_mut().find(|e| match e {
-                        MenuEntry::Submenu { label, .. } => {
-                            crate::shell_menu::normalize_label(label) == norm_label
+            fn replace_submenu_children(
+                entries: &mut [MenuEntry],
+                norm_label: &str,
+                children: &[MenuEntry],
+            ) -> bool {
+                let mut changed = false;
+                for entry in entries.iter_mut() {
+                    if let MenuEntry::Submenu {
+                        label,
+                        children: existing,
+                        ..
+                    } = entry
+                    {
+                        if crate::shell_menu::normalize_label(label) == norm_label {
+                            *existing = children.to_vec();
+                            changed = true;
+                        } else if replace_submenu_children(existing, norm_label, children) {
+                            changed = true;
                         }
-                        _ => false,
-                    }) {
-                        *existing = children.clone();
                     }
                 }
-                root.images = build_level_images(icon_cache, &root.items, cx);
-                root.version = next_ver;
+                changed
             }
-            if let Some(child) = levels.get_mut(1)
-                && child
+
+            for lvl in levels.iter_mut() {
+                let mut changed = replace_submenu_children(&mut lvl.raw_items, norm_label, &children);
+                changed |= replace_submenu_children(&mut lvl.items, norm_label, &children);
+                if changed {
+                    lvl.images = build_level_images(icon_cache, &lvl.items, cx);
+                    lvl.version = next_ver;
+                }
+            }
+            for (lvl_idx, child) in levels.iter_mut().enumerate().skip(1) {
+                if child
                     .submenu_label
                     .as_deref()
                     .is_some_and(|l| crate::shell_menu::normalize_label(l) == norm_label)
-            {
-                let metrics = MenuMetrics::for_style(compact, menu_theme);
-                child.items = children;
-                child.images = build_level_images(icon_cache, &child.items, cx);
-                child.version = next_ver;
-                let w = (estimate_width(&[], &child.items, false, show_keycaps, menu_theme, edit_mode)
-                    * child.scale)
-                    .ceil() as i32;
-                let h = (estimate_height_for_mode(
-                    &[],
-                    &child.items,
-                    max_menu_height(child.work, child.scale),
-                    metrics,
-                    false,
-                    false,
-                    false,
-                    compact,
-                ) * child.scale)
-                    .ceil() as i32;
-                let (rx, ry, _) =
-                    place_rect(child.rect.0, child.rect.1, w, h, child.work, 0, None);
-                child.rect = (rx, ry, w, h);
-                updated_open_child = Some((1, rx, ry, w, h, child.scale));
+                {
+                    let metrics = MenuMetrics::for_style(compact, menu_theme);
+                    child.items = children;
+                    child.images = build_level_images(icon_cache, &child.items, cx);
+                    child.version = next_ver;
+                    let w = (estimate_width(&[], &child.items, false, show_keycaps, menu_theme, edit_mode)
+                        * child.scale)
+                        .ceil() as i32;
+                    let h = (estimate_height_for_mode(
+                        &[],
+                        &child.items,
+                        max_menu_height(child.work, child.scale),
+                        metrics,
+                        false,
+                        false,
+                        false,
+                        compact,
+                    ) * child.scale)
+                        .ceil() as i32;
+                    let (rx, ry, _) =
+                        place_rect(child.rect.0, child.rect.1, w, h, child.work, 0, None);
+                    child.rect = (rx, ry, w, h);
+                    updated_open_child = Some((lvl_idx, rx, ry, w, h, child.scale));
+                    break;
+                }
             }
         }
         cx.notify();

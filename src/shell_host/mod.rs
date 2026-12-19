@@ -470,7 +470,7 @@ fn warm_host(
             lparam: 0,
             view: ViewSnapshot::default(),
         };
-        if let Some((session, _, _)) =
+        if let Some((session, _, _, _)) =
             build_ext_session_with_defer(0, &target, false, owner_hwnd, shell_windows, &[])
         {
             drop(session);
@@ -492,40 +492,61 @@ fn handle_query_sources(
     send_reply: &impl Fn(&HostReply),
 ) {
     let sources = shell_sources::discover_sources(selected, background, extended);
-    let send_to_thread = (!background && !selected.is_empty()).then(|| {
-        std::thread::spawn(|| {
-            let _ = unsafe { OleInitialize(None) };
-            let list = shell_send_to::list_targets();
-            unsafe { OleUninitialize() };
-            list
-        })
-    });
-
-    // Cap parallel worker threads so a heavily polluted registry never floods the process.
-    let handles: Vec<_> = sources
-        .into_iter()
-        .filter(|s| !matches!(s, SourceKind::Extension { .. }))
-        .take(24)
-        .map(|src| {
-            let sel = selected.to_vec();
-            std::thread::spawn(move || shell_sources::query_one_source(&src, &sel, background))
-        })
-        .collect();
-
-    let mut items = Vec::with_capacity(handles.len());
-    for h in handles {
-        if let Ok(Some(item)) = h.join() {
-            if item.elapsed_ms >= SLOW_SOURCE_MS {
-                log_anomaly(&format!(
-                    "slow source ({} ms): {} [{:?}]",
-                    item.elapsed_ms, item.label, item.kind
-                ));
+    let mut registry_verbs = Vec::new();
+    let mut com_commands = Vec::new();
+    for src in sources {
+        match src {
+            SourceKind::RegistryVerb { .. } => registry_verbs.push(src),
+            SourceKind::ExplorerCommand { .. } => {
+                if com_commands.len() < 8 {
+                    com_commands.push(src);
+                }
             }
-            items.push(item);
+            SourceKind::Extension { .. } => {}
         }
     }
 
-    let send_to = send_to_thread.and_then(|t| t.join().ok());
+    let mut items = Vec::with_capacity(registry_verbs.len() + com_commands.len());
+    let send_to = std::thread::scope(|scope| {
+        let send_to_handle = (!background && !selected.is_empty()).then(|| {
+            scope.spawn(|| {
+                let _ = unsafe { OleInitialize(None) };
+                let list = shell_send_to::list_targets();
+                unsafe { OleUninitialize() };
+                list
+            })
+        });
+        let com_handles: Vec<_> = com_commands
+            .iter()
+            .map(|src| scope.spawn(move || shell_sources::query_one_source(src, selected, background)))
+            .collect();
+
+        // Registry verb lookups are microsecond reads; run them inline to avoid thread-spawn overhead.
+        for src in &registry_verbs {
+            if let Some(item) = shell_sources::query_one_source(src, selected, background) {
+                if item.elapsed_ms >= SLOW_SOURCE_MS {
+                    log_anomaly(&format!(
+                        "slow source ({} ms): {} [{:?}]",
+                        item.elapsed_ms, item.label, item.kind
+                    ));
+                }
+                items.push(item);
+            }
+        }
+        for h in com_handles {
+            if let Ok(Some(item)) = h.join() {
+                if item.elapsed_ms >= SLOW_SOURCE_MS {
+                    log_anomaly(&format!(
+                        "slow source ({} ms): {} [{:?}]",
+                        item.elapsed_ms, item.label, item.kind
+                    ));
+                }
+                items.push(item);
+            }
+        }
+        send_to_handle.and_then(|t| t.join().ok())
+    });
+
     send_reply(&HostReply {
         id,
         result: Ok(Reply::Sources {
@@ -534,6 +555,15 @@ fn handle_query_sources(
             send_to,
         }),
     });
+}
+
+fn has_submenu_label(entries: &[MenuEntry], norm: &str) -> bool {
+    entries.iter().any(|e| match e {
+        MenuEntry::Submenu {
+            label, children, ..
+        } => normalize_label(label) == norm || has_submenu_label(children, norm),
+        _ => false,
+    })
 }
 
 fn handle_sta_request(
@@ -566,9 +596,9 @@ fn handle_sta_request(
                 shell_windows,
                 &defer,
             ) {
-                Some((session, tagged, slow_seen)) => {
+                Some((session, tagged, deferred_out, slow_seen)) => {
                     *active = Some(session);
-                    (tagged, defer, slow_seen)
+                    (tagged, deferred_out, slow_seen)
                 }
                 None => (Vec::new(), Vec::new(), Vec::new()),
             };
@@ -592,10 +622,7 @@ fn handle_sta_request(
             let active_lazy: Vec<String> = lazy_submenus
                 .into_iter()
                 .filter(|l| {
-                    hydrated.items.iter().any(|e| match e {
-                        MenuEntry::Submenu { label, .. } => normalize_label(label) == *l,
-                        _ => false,
-                    })
+                    has_submenu_label(&hydrated.items, l) || has_submenu_label(&classic_items, l)
                 })
                 .collect();
 

@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use lynxmenu_protocol::{MenuEntry, MenuIcon};
 use serde::{Deserialize, Serialize};
@@ -44,21 +44,41 @@ pub fn cached_targets_only() -> Option<Vec<SendToTarget>> {
     CACHE.lock().ok()?.as_ref().map(|(_, _, list)| list.clone())
 }
 
+type CachedDrives = (u32, Instant, Vec<SendToTarget>);
+static DRIVES_CACHE: Mutex<Option<CachedDrives>> = Mutex::new(None);
+const DRIVES_CACHE_FOR: Duration = Duration::from_secs(5);
+
 /// Enumerates `FOLDERID_SendTo` targets (cached by folder modification time) and appends
 /// removable/mapped network drives unless blocked by Explorer policy.
 pub fn list_targets() -> Vec<SendToTarget> {
     let mut out = list_folder_targets_cached();
-    for (name, root) in removable_drives() {
-        let icon_ico = extract_path_icon(&root).and_then(|i| match i {
-            MenuIcon::Ico(b) => Some(b),
-            MenuIcon::Named(_) => None,
-        });
-        out.push(SendToTarget {
-            name,
-            path: root,
-            icon_ico,
-        });
+    let mask = unsafe { GetLogicalDrives() };
+    if let Ok(guard) = DRIVES_CACHE.lock()
+        && let Some((cached_mask, at, drives)) = guard.as_ref()
+        && *cached_mask == mask
+        && at.elapsed() < DRIVES_CACHE_FOR
+    {
+        out.extend(drives.iter().cloned());
+        return out;
     }
+    let drives: Vec<SendToTarget> = removable_drives(mask)
+        .into_iter()
+        .map(|(name, root)| {
+            let icon_ico = extract_path_icon(&root).and_then(|i| match i {
+                MenuIcon::Ico(b) => Some(b),
+                MenuIcon::Named(_) => None,
+            });
+            SendToTarget {
+                name,
+                path: root,
+                icon_ico,
+            }
+        })
+        .collect();
+    if let Ok(mut guard) = DRIVES_CACHE.lock() {
+        *guard = Some((mask, Instant::now(), drives.clone()));
+    }
+    out.extend(drives);
     out
 }
 
@@ -279,11 +299,10 @@ fn no_drives_policy(root: HKEY) -> bool {
     res.is_ok() && val != 0
 }
 
-fn removable_drives() -> Vec<(String, PathBuf)> {
+fn removable_drives(mask: u32) -> Vec<(String, PathBuf)> {
     if no_drives_policy(HKEY_CURRENT_USER) || no_drives_policy(HKEY_LOCAL_MACHINE) {
         return Vec::new();
     }
-    let mask = unsafe { GetLogicalDrives() };
     (0..26u8)
         .filter(|bit| (mask & (1 << bit)) != 0)
         .filter_map(|bit| {

@@ -171,10 +171,7 @@ pub fn discover_sources(
                 });
                 continue;
             }
-            let has_command = reg_subkeys(HKEY_CLASSES_ROOT, &at)
-                .iter()
-                .any(|k| k.eq_ignore_ascii_case("command"));
-            if has_command && single_or_bg {
+            if single_or_bg && reg_key_exists(HKEY_CLASSES_ROOT, &format!(r"{at}\command")) {
                 seen_verb.push(verb.clone());
                 out.push(SourceKind::RegistryVerb {
                     class_key: key.clone(),
@@ -488,9 +485,19 @@ pub fn packaged_new_types() -> Vec<(String, PathBuf, PackagedNew)> {
 }
 
 fn packaged_commands() -> Vec<(String, Vec<String>)> {
+    static CACHE: Mutex<Option<(Instant, Vec<(String, Vec<String>)>)>> = Mutex::new(None);
+    if let Ok(guard) = CACHE.lock()
+        && let Some((at, cmds)) = guard.as_ref()
+        && at.elapsed() < BLOCKED_FOR
+    {
+        return cmds.clone();
+    }
     let mut out = Vec::new();
     for (_, _, _, cmds) in load_manifests() {
         out.extend(cmds);
+    }
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((Instant::now(), out.clone()));
     }
     out
 }
@@ -684,6 +691,17 @@ pub fn reg_value_exists(root: HKEY, subkey: &str, name: &str) -> bool {
     .is_ok()
 }
 
+pub fn reg_key_exists(root: HKEY, subkey: &str) -> bool {
+    let mut hkey = HKEY::default();
+    let w = wide_null(subkey);
+    if unsafe { RegOpenKeyExW(root, PCWSTR(w.as_ptr()), None, KEY_READ, &raw mut hkey) }.is_ok() {
+        let _ = unsafe { RegCloseKey(hkey) };
+        true
+    } else {
+        false
+    }
+}
+
 pub fn reg_raw(root: HKEY, subkey: &str, name: &str) -> Option<(u32, Vec<u8>)> {
     let sk = wide_null(subkey);
     let nm = wide_null(name);
@@ -692,21 +710,28 @@ pub fn reg_raw(root: HKEY, subkey: &str, name: &str) -> Option<(u32, Vec<u8>)> {
     } else {
         PCWSTR(nm.as_ptr())
     };
-    let mut size = 0u32;
+    // Single-syscall stack buffer fast path covers virtually all registry strings.
+    let mut stack = [0u8; 512];
+    let mut size = stack.len() as u32;
     let mut kind = REG_VALUE_TYPE(0);
-    unsafe {
+    let first = unsafe {
         RegGetValueW(
             root,
             PCWSTR(sk.as_ptr()),
             nm_ptr,
             RRF_RT_ANY,
             Some(&raw mut kind),
-            None,
+            Some(stack.as_mut_ptr().cast()),
             Some(&raw mut size),
         )
+    };
+    if first.is_ok() {
+        return Some((kind.0, stack[..size as usize].to_vec()));
     }
-    .ok()
-    .ok()?;
+    const ERROR_MORE_DATA: u32 = 234;
+    if first.0 != ERROR_MORE_DATA {
+        return None;
+    }
     let mut data = vec![0u8; size as usize];
     unsafe {
         RegGetValueW(

@@ -8,10 +8,12 @@ use lynxmenu_protocol::{
     FALLBACK_CONTEXTMENU_MSG, MenuEntry, MenuIcon, MenuRequest, TopAction, parse_menu_label,
     tidy_entries,
 };
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, PROPERTYKEY, WPARAM};
+use windows::Win32::Foundation::{
+    E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, HANDLE, HWND, LPARAM, PROPERTYKEY, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
-    GetObjectW, HBITMAP, HGDIOBJ, ReleaseDC,
+    GetObjectW, HBITMAP, HDC, HGDIOBJ, ReleaseDC,
 };
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
 use windows::Win32::System::Com::{
@@ -42,10 +44,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetIconInfo, GetMenuItemCount, GetMenuItemInfoW, HICON, HMENU, ICONINFO,
     MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_RADIOCHECK, MFT_SEPARATOR,
     MIIM_BITMAP,
-    MIIM_CHECKMARKS, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, MSG, PM_REMOVE,
-    PeekMessageW, PostMessageW, RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL,
-    SetForegroundWindow, TranslateMessage, WINDOW_EX_STYLE, WM_COMMAND, WM_INITMENUPOPUP,
-    WNDCLASSW, WS_POPUP,
+    MIIM_CHECKMARKS, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, MSG,
+    MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassW,
+    RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow, TranslateMessage,
+    WINDOW_EX_STYLE, WM_COMMAND, WM_INITMENUPOPUP, WNDCLASSW, WS_POPUP,
 };
 use windows::core::{GUID, Interface as _, PCSTR, PCWSTR, PSTR, PWSTR, w};
 
@@ -848,7 +850,12 @@ pub(crate) fn build_menu_with_hoisted(
         // or file happens immediately with native placement and inline rename (plus PowerToys New+);
         // show the cached ShellNew list instantly at t = 0 ms so hovering "New" never blocks.
         let new_children = match hoisted.and_then(|h| h.new_children.as_ref()) {
-            Some(children) if !children.is_empty() => children.clone(),
+            Some(children)
+                if !children.is_empty()
+                    && !matches!(children.as_slice(), [MenuEntry::Item { id: 0, disabled: true, .. }]) =>
+            {
+                children.clone()
+            }
             _ => {
                 let direct_new = crate::shell_new::cached_or_refresh();
                 crate::shell_new::build_submenu_children(&direct_new)
@@ -2511,7 +2518,7 @@ fn attach_explorer_view_site(
         }
     };
     let mut view = shell_windows.as_ref().and_then(find_view);
-    if view.is_none() {
+    if view.is_none() && (shell_windows.is_none() || target.defview_hwnd != 0) {
         *shell_windows = create_shell_windows();
         view = shell_windows.as_ref().and_then(find_view);
     }
@@ -2529,7 +2536,7 @@ pub(crate) fn build_ext_session_with_defer(
     owner_hwnd: HWND,
     shell_windows: &mut Option<IShellWindows>,
     defer: &[String],
-) -> Option<(ExtSession, Vec<TaggedEntry>, Vec<String>)> {
+) -> Option<(ExtSession, Vec<TaggedEntry>, Vec<String>, Vec<String>)> {
     let top_hwnd = HWND(target.top_hwnd as *mut _);
     let query_hwnd = if owner_hwnd.is_invalid() {
         top_hwnd
@@ -2556,7 +2563,9 @@ pub(crate) fn build_ext_session_with_defer(
     let cm2 = cm.cast::<IContextMenu2>().ok();
     let cm3 = cm.cast::<IContextMenu3>().ok();
     let mut budget = MAX_EXT_ITEMS;
+    let mut deferred_out = Vec::new();
     let mut slow_seen = Vec::new();
+    let dc = ScreenDc::acquire();
     crate::shell_host::stuck::phase(|| crate::shell_host::stuck::Phase::Reading);
     let tagged = unsafe {
         read_ext_hmenu_tagged(
@@ -2564,8 +2573,10 @@ pub(crate) fn build_ext_session_with_defer(
             &cm,
             cm2.as_ref(),
             cm3.as_ref(),
+            dc.0,
             &mut budget,
             defer,
+            &mut deferred_out,
             &mut slow_seen,
         )
     };
@@ -2579,6 +2590,7 @@ pub(crate) fn build_ext_session_with_defer(
             directory: target.folder.clone(),
         },
         tagged,
+        deferred_out,
         slow_seen,
     ))
 }
@@ -2593,7 +2605,7 @@ fn build_ext_session(
     shell_windows: &mut Option<IShellWindows>,
 ) -> Option<(ExtSession, Vec<TaggedEntry>)> {
     build_ext_session_with_defer(seq, target, extended, owner_hwnd, shell_windows, &[])
-        .map(|(s, t, _)| (s, t))
+        .map(|(s, t, _, _)| (s, t))
 }
 
 /// Lazily fills a previously deferred submenu inside the active `ExtSession`'s `HMENU`.
@@ -2626,7 +2638,10 @@ pub(crate) fn fill_deferred_submenu(session: &ExtSession, norm_target: &str) -> 
             return Vec::new();
         }
         let mut budget = MAX_EXT_ITEMS;
-        return unsafe { read_ext_hmenu(info.hSubMenu, cm2.as_ref(), cm3.as_ref(), 1, &mut budget) };
+        let dc = ScreenDc::acquire();
+        return unsafe {
+            read_ext_hmenu(info.hSubMenu, cm2.as_ref(), cm3.as_ref(), dc.0, 1, &mut budget)
+        };
     }
     Vec::new()
 }
@@ -2706,7 +2721,7 @@ fn query_verb(cm: &IContextMenu, win32_id: u32) -> Option<String> {
     }
     let offset = (win32_id - 1) as usize;
     let mut wide = [0u16; 128];
-    if unsafe {
+    match unsafe {
         cm.GetCommandString(
             offset,
             GCS_VERBW,
@@ -2714,16 +2729,21 @@ fn query_verb(cm: &IContextMenu, win32_id: u32) -> Option<String> {
             PSTR(wide.as_mut_ptr().cast::<u8>()),
             wide.len() as u32,
         )
-    }
-    .is_ok()
-    {
-        let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
-        let s = String::from_utf16_lossy(&wide[..end])
-            .trim()
-            .to_ascii_lowercase();
-        if !s.is_empty() {
-            return Some(s);
+    } {
+        Ok(()) => {
+            let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+            let s = String::from_utf16_lossy(&wide[..end])
+                .trim()
+                .to_ascii_lowercase();
+            if !s.is_empty() {
+                return Some(s);
+            }
+            return None;
         }
+        Err(e) if matches!(e.code(), E_NOTIMPL | E_NOINTERFACE | E_INVALIDARG) => {
+            return None;
+        }
+        Err(_) => {}
     }
     let mut ansi = [0u8; 128];
     if unsafe {
@@ -2753,8 +2773,10 @@ unsafe fn read_ext_hmenu_tagged(
     cm: &IContextMenu,
     cm2: Option<&IContextMenu2>,
     cm3: Option<&IContextMenu3>,
+    hdc: HDC,
     budget: &mut usize,
     defer: &[String],
+    deferred_out: &mut Vec<String>,
     slow_seen: &mut Vec<String>,
 ) -> Vec<TaggedEntry> {
     if hmenu.is_invalid() || *budget == 0 {
@@ -2790,8 +2812,8 @@ unsafe fn read_ext_hmenu_tagged(
         let disabled = (info.fState & (MFS_DISABLED | MFS_GRAYED)).0 != 0;
         let checked = (info.fState & MFS_CHECKED) == MFS_CHECKED;
         let radio = (info.fType & MFT_RADIOCHECK) == MFT_RADIOCHECK;
-        let icon = hbitmap_to_ico(info.hbmpItem)
-            .or_else(|| hbitmap_to_ico(info.hbmpUnchecked))
+        let icon = hbitmap_to_ico_dc(hdc, info.hbmpItem)
+            .or_else(|| hbitmap_to_ico_dc(hdc, info.hbmpUnchecked))
             .map(MenuIcon::Ico);
         let verb = if info.wID >= 1 {
             query_verb(cm, info.wID)
@@ -2802,8 +2824,14 @@ unsafe fn read_ext_hmenu_tagged(
 
         if !info.hSubMenu.is_invalid() {
             let norm = normalize_label(&label);
-            // Skip initializing submenus learned as slow; fill them lazily when hovered/opened.
-            if defer.iter().any(|d| d == &norm) {
+            // Defer submenus learned as slow or still holding only a lazy placeholder (<= 1 item)
+            // so WM_INITMENUPOPUP never blocks popup open; FillSubmenu hydrates them on hover.
+            let sub_count = unsafe { GetMenuItemCount(Some(info.hSubMenu)) };
+            let is_placeholder = sub_count <= 1;
+            if is_placeholder || defer.iter().any(|d| d == &norm) {
+                if !norm.is_empty() && !deferred_out.contains(&norm) {
+                    deferred_out.push(norm);
+                }
                 out.push(TaggedEntry {
                     entry: MenuEntry::Submenu {
                         label,
@@ -2817,13 +2845,12 @@ unsafe fn read_ext_hmenu_tagged(
                 continue;
             }
             crate::shell_host::stuck::phase(|| crate::shell_host::stuck::Phase::Submenu(label.clone()));
-            let sub_started = std::time::Instant::now();
+            let t_sub = std::time::Instant::now();
             let self_emptied = init_ext_submenu(cm2, cm3, info.hSubMenu, pos);
-            let sub_ms = sub_started.elapsed().as_millis() as u64;
+            let sub_ms = t_sub.elapsed().as_millis() as u64;
             if sub_ms >= crate::shell_host::learned::SLOW_SUBMENU_MS
                 && !norm.is_empty()
                 && norm != "send to"
-                && norm != "new"
                 && !slow_seen.contains(&norm)
             {
                 slow_seen.push(norm);
@@ -2831,7 +2858,7 @@ unsafe fn read_ext_hmenu_tagged(
             if self_emptied {
                 continue;
             }
-            let children = unsafe { read_ext_hmenu(info.hSubMenu, cm2, cm3, 1, budget) };
+            let children = unsafe { read_ext_hmenu(info.hSubMenu, cm2, cm3, hdc, 1, budget) };
             out.push(TaggedEntry {
                 entry: MenuEntry::Submenu {
                     label,
@@ -2917,6 +2944,7 @@ unsafe fn read_ext_hmenu(
     hmenu: HMENU,
     cm2: Option<&IContextMenu2>,
     cm3: Option<&IContextMenu3>,
+    hdc: HDC,
     depth: usize,
     budget: &mut usize,
 ) -> Vec<MenuEntry> {
@@ -2950,8 +2978,8 @@ unsafe fn read_ext_hmenu(
         let disabled = (info.fState & (MFS_DISABLED | MFS_GRAYED)).0 != 0;
         let checked = (info.fState & MFS_CHECKED) == MFS_CHECKED;
         let radio = (info.fType & MFT_RADIOCHECK) == MFT_RADIOCHECK;
-        let icon = hbitmap_to_ico(info.hbmpItem)
-            .or_else(|| hbitmap_to_ico(info.hbmpUnchecked))
+        let icon = hbitmap_to_ico_dc(hdc, info.hbmpItem)
+            .or_else(|| hbitmap_to_ico_dc(hdc, info.hbmpUnchecked))
             .map(MenuIcon::Ico);
         *budget -= 1;
 
@@ -2963,7 +2991,7 @@ unsafe fn read_ext_hmenu(
             if self_emptied {
                 continue;
             }
-            let children = unsafe { read_ext_hmenu(info.hSubMenu, cm2, cm3, depth + 1, budget) };
+            let children = unsafe { read_ext_hmenu(info.hSubMenu, cm2, cm3, hdc, depth + 1, budget) };
             out.push(MenuEntry::Submenu {
                 label,
                 disabled,
@@ -3065,18 +3093,39 @@ fn init_ext_submenu(
     }
 
     // Some extensions (e.g. PowerToys New+, Send to) delete a placeholder and populate
-    // asynchronously on the STA message loop; pump briefly before deciding it is empty.
-    for delay_ms in [5u64, 10, 15, 20] {
-        pump_sta_messages();
-        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-        send_init();
-        if submenu_has_text(submenu) {
-            return false;
-        }
+    // asynchronously on the STA message loop. Wait on messages instead of sleeping 4 timer ticks.
+    pump_sta_messages();
+    send_init();
+    if submenu_has_text(submenu) {
+        return false;
+    }
+    unsafe {
+        let _ = MsgWaitForMultipleObjects(None, false, 15, QS_ALLINPUT);
+    }
+    pump_sta_messages();
+    send_init();
+    if submenu_has_text(submenu) {
+        return false;
     }
 
     let after = unsafe { GetMenuItemCount(Some(submenu)) };
     before > 0 && after <= 0
+}
+
+struct ScreenDc(HDC);
+
+impl ScreenDc {
+    fn acquire() -> Self {
+        Self(unsafe { GetDC(None) })
+    }
+}
+
+impl Drop for ScreenDc {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe { ReleaseDC(None, self.0) };
+        }
+    }
 }
 
 fn is_valid_menu_bitmap(raw: isize) -> bool {
@@ -3087,9 +3136,17 @@ fn is_valid_menu_bitmap(raw: isize) -> bool {
 /// into a 32-bit BGRA `.ico` byte buffer that GPUI's `Image::from_bytes(ImageFormat::Ico, ...)`
 /// renders with full alpha transparency.
 fn hbitmap_to_ico(hbmp: HBITMAP) -> Option<Vec<u8>> {
+    if !is_valid_menu_bitmap(hbmp.0 as isize) {
+        return None;
+    }
+    let dc = ScreenDc::acquire();
+    hbitmap_to_ico_dc(dc.0, hbmp)
+}
+
+fn hbitmap_to_ico_dc(hdc: HDC, hbmp: HBITMAP) -> Option<Vec<u8>> {
     // Skip NULL, HBMMENU_CALLBACK (-1), and system pseudo-bitmap sentinels (1..=11).
     // Note: 64-bit HBITMAP handles frequently have bit 63 set (negative isize < -1), so never use `<= 11`.
-    if !is_valid_menu_bitmap(hbmp.0 as isize) {
+    if hdc.is_invalid() || !is_valid_menu_bitmap(hbmp.0 as isize) {
         return None;
     }
 
@@ -3124,10 +3181,6 @@ fn hbitmap_to_ico(hbmp: HBITMAP) -> Option<Vec<u8>> {
         ..Default::default()
     };
 
-    let hdc = unsafe { GetDC(None) };
-    if hdc.is_invalid() {
-        return None;
-    }
     let lines = unsafe {
         GetDIBits(
             hdc,
@@ -3139,7 +3192,6 @@ fn hbitmap_to_ico(hbmp: HBITMAP) -> Option<Vec<u8>> {
             DIB_RGB_COLORS,
         )
     };
-    unsafe { ReleaseDC(None, hdc) };
     if lines == 0 {
         return None;
     }

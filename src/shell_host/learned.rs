@@ -20,7 +20,7 @@ const STUCK_KINDS_KEPT: usize = 32;
 const FINE_AGAIN: u8 = 3;
 const FORMAT: u32 = 1;
 const SAVE_AFTER: Duration = Duration::from_secs(2);
-pub const SLOW_SUBMENU_MS: u64 = 250;
+pub const SLOW_SUBMENU_MS: u64 = 30;
 
 pub const BACKGROUND_KIND: &str = r"Directory\Background";
 pub const FOLDER_KIND: &str = "Directory";
