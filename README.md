@@ -1,0 +1,166 @@
+<div align="center">
+
+<br/>
+
+<img height="112" alt="LynxMenu Logo" src="assets/icons/lynxmenu.svg">
+
+# LynxMenu
+
+**Fast, native Windows 11 context menu replacement built with Rust, GPUI, and a crash-safe Explorer hook.**
+
+[![Windows 11](https://img.shields.io/badge/Windows_11-x64-0050EF?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/TheLynxHub/LynxMenu/releases)
+[![Rust](https://img.shields.io/badge/Rust-2024-AA00FF?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Releases](https://img.shields.io/github/v/release/TheLynxHub/LynxMenu?style=for-the-badge&color=00A9FF&label=Releases)](https://github.com/TheLynxHub/LynxMenu/releases/latest)
+[![Discord](https://img.shields.io/badge/Discord-Community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/e8rBzhtcnK)
+
+<br/>
+
+<!-- Add a hero screenshot here once captured, e.g.:
+![LynxMenu Preview](readme/lynxmenu_screenshot.png)
+-->
+
+</div>
+
+Windows 11 splits right-click actions across a slow XAML flyout and a legacy "Show more options" menu, with no way to reorder items, change themes, or isolate misbehaving shell extensions. LynxMenu replaces it with a GPU-accelerated Rust + GPUI popup that keeps your full shell actions, adds live drag-and-drop editing and 8 visual themes, and falls back cleanly to Windows whenever you want.
+
+**Jump to:** [Context Menu & Shell Integration](#context-menu-and-shell-integration) · [Themes, Icons & Motion](#themes-icons-and-motion) · [Live Edit Mode](#live-edit-mode) · [Workspace, Localization & Installer](#workspace-localization-and-installer) · [Installation](#installation) · [Development](#development-and-architecture)
+
+---
+
+## Context Menu and Shell Integration
+
+LynxMenu pairs a tiny, crash-proof hook DLL inside `explorer.exe` with a persistent GPUI desktop process over Named Pipe IPC (`\\.\pipe\LynxMenu`), keeping heavy UI and shell work completely out of Explorer.
+
+### System-Wide Coverage & Safe Fallback
+
+- **Every Explorer surface:** Intercepts right-clicks on files, folders, folder backgrounds, the Desktop, drives, standard Open/Save file dialogs (`DefView`), and window system menus.
+- **Taskbar & `Win+X` menus:** Optional themed replacements for Windows 11 taskbar right-click and `Win+X` quick-link menus.
+- **Instant bypass & exclusions:** Hold `Ctrl` while right-clicking at any time to open the original Windows menu immediately, or configure per-folder and per-process exclusion rules so specific locations or apps always use the native menu.
+- **Zero-crash design:** Every FFI entrypoint in `lynxmenu_hook.dll` is wrapped in `catch_unwind` and automatically hands control back to Windows on any error, timeout, or disabled state.
+
+### Isolated Shell Host & Adaptive Performance
+
+- **Out-of-process shell host:** Classic COM shell extensions, `ExplorerCommand` handlers, and registry verbs are queried in a dedicated helper process (with a pre-warmed spare worker) so a broken third-party extension can never hang File Explorer.
+- **Direct `New` and `Send To` menus:** Scans installed file templates and `Send To` / removable-drive targets directly with background caching, avoiding slow shell enumeration delays.
+- **Adaptive learning:** Automatically warms recently used file kinds, switches slow submenus to lazy on-hover loading, and remembers stuck handlers to keep popups responsive.
+- **Keyboard-first navigation:** Supports full arrow navigation, nested submenus, type-ahead selection, and configurable mnemonic hotkey hints (`Off`, `Underline`, `Accent`, or `Keycaps`).
+
+---
+
+## Themes, Icons, and Motion
+
+Customize both the right-click popup and the Settings window with real-time previews, independent opacity sliders, and Windows accent color adaptation (or a custom RGB tint).
+
+### 8 Built-in Menu Themes
+
+| Theme                   | Surface & Rendering Style                                                        |
+| ----------------------- | -------------------------------------------------------------------------------- |
+| **Windows 11**          | Native DWM Acrylic translucent surface matched to Windows 11 Fluent styling      |
+| **Lynx**                | Native DWM Acrylic with Lynx brand accents and elevated HeroUI-inspired contrast |
+| **Liquid Glass**        | Custom optical glass refraction & 6-level mip blur renderer over live backdrop   |
+| **Spatial UI**          | Deep translucent glass panels with generous floating elevation shadows           |
+| **Material 3 Expressive** | Tonal Material surface hierarchy with adaptive accent tinting                  |
+| **Bento Grid**          | Structured high-contrast card surfaces with clean modular separation             |
+| **Minimalist**          | Calm, distraction-free translucent surface with understated borders              |
+| **Terminal Mono**       | Sharp zero-radius aesthetic designed for monospace and developer setups          |
+
+### Icon Packs, Typography & Animations
+
+- **4 built-in icon packs:** Choose between **Windows Fluent**, **Solar**, **Lucide**, and **Pixelarticons**.
+- **Solar duotone customization:** Pick `Bold`, `Bold Duotone`, `Linear`, or `Line Duotone` variants and tint the secondary layer with `Current Color`, `Accent`, `Windows Blue`, or a custom RGB color via the built-in color picker.
+- **ClearType on translucent glass:** Includes patched DirectWrite and Direct3D 11 GPUI crates for 3x ClearType-filtered glyph rasterization and smooth GPU alpha scroll-edge fades over Acrylic and glass backgrounds.
+- **Flexible typography & density:** Switch between language-aware defaults, Windows System UI (`Segoe UI Variable`), any installed system font, or a custom `.ttf` / `.otf` / `.ttc` font file, paired with `Standard` or `Compact` density.
+- **Configurable motion:** Choose `None`, `Windows`, `Fade`, `Slide`, or `Staggered` open animations at `Snappy`, `Smooth`, or `Relaxed` speeds.
+
+---
+
+## Live Edit Mode
+
+Organize your context menu directly inside any open right-click popup—no separate config editor or manual registry editing required.
+
+- **Flexible trigger:** Expose the Edit button as a compact corner pill while holding `Ctrl` (default), as an always-visible footer row, via `Ctrl+E` hotkey only, or disable it completely.
+- **Drag-and-drop layout:** Reorder items inside the root menu or any submenu, and move actions between submenus and the top level.
+- **Custom submenus & hiding:** Create your own nested submenus to group infrequent tools, hide any menu item or top quick-action button, and reset layout customizations at any time.
+- **Profile storage:** Customizations are saved atomically into named profiles inside `config.json`.
+
+---
+
+## Workspace, Localization, and Installer
+
+| Area                      | Capabilities                                                                                                                                                                                                            |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Languages & RTL**       | 13 built-in languages—English, Persian (فارسی), Arabic (العربية), Chinese Simplified, Chinese Traditional, Spanish, French, German, Japanese, Korean, Portuguese, Russian, and Turkish—with auto-detection and full RTL layout. |
+| **Per-User Hook Control** | Registers cleanly under `HKCU` without Administrator elevation. Toggle Enable/Disable, Install/Uninstall the shell hook, or restart Explorer directly from Settings or the system tray.                                 |
+| **Standalone Installer**  | Self-extracting `LynxMenu-Setup.exe` with a modern Light/Dark HeroUI wizard, Current User (`HKCU`) or All Users (`HKLM`) scope, custom install directory, silent CLI mode, and clean uninstaller.                        |
+| **Portability & Config**  | Stores settings in `%APPDATA%\LynxMenu\config.json`—or runs portably whenever a `config.json` file sits next to `lynx-menu.exe`.                                                                                        |
+| **Tray & Diagnostics**    | Optional launch at Windows startup, start minimized to tray, close to tray, and toggleable hook debug logs written to `%TEMP%\lynxmenu_hook.log`.                                                                       |
+
+---
+
+## Installation
+
+Requires **Windows 11 (`x64`)**.
+
+Download `LynxMenu-Setup.exe` from [GitHub Releases](https://github.com/TheLynxHub/LynxMenu/releases/latest) and run the guided installer.
+
+- **Per-user install (default):** Installs to `%LOCALAPPDATA%\Programs\LynxMenu` and registers under `HKCU` with no UAC prompt.
+- **All-users install:** Installs to `C:\Program Files\LynxMenu` with automatic elevation.
+- **Automated / CLI flags:** Supports `--install`, `--uninstall`, `--silent`, `--scope user|all`, and `--dir <path>`.
+
+> [!TIP]
+> Need the original Windows 11 menu for a one-off action? Hold `Ctrl` while right-clicking—LynxMenu bypasses interception for that click and lets Windows show its default menu.
+
+---
+
+## Development and Architecture
+
+LynxMenu is written in **Rust (2024 edition)** using **GPUI (`gpui-kit`)**, a custom **HeroUI v3** component layer, patched Windows **DirectWrite / D3D11** rendering crates, Win32 **COM / IAT** hooking, and Named Pipe IPC.
+
+| Path                                             | Ownership                                                                                                                         |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| [`src/`](./src)                                  | Persistent GPUI app (`lynx-menu.exe`): Settings UI (`src/heroui/`), popup menu, live edit mode, optical glass, isolated shell host, taskbar menus, tray, i18n, and built-in installer |
+| [`crates/hook/`](./crates/hook)                  | Minimal COM-loaded DLL (`lynxmenu_hook.dll`) inside `explorer.exe`: IAT patches for `NtUserTrackPopupMenuEx`, `IUnknown_QueryService`, and `CoCreateInstance` with crash-safe fallback |
+| [`crates/protocol/`](./crates/protocol)          | Shared IPC protocol structs, label/separator cleanup helpers, and `HKCU` registry/CLSID constants                                 |
+| [`vendor/`](./vendor/README.md)                  | Patched `gpui_platform_windows` and `gpui_renderer_d3d11` crates for 3x ClearType glyph rendering on Acrylic/glass and GPU scroll-edge fades |
+| [`scripts/`](./scripts/package-installer.ps1)    | Packaging script that bundles `lynx-menu.exe` and `lynxmenu_hook.dll` into the self-extracting `dist/LynxMenu-Setup.exe`          |
+
+### Quick Start
+
+Requires [Rust](https://rustup.rs/) (stable toolchain, MSVC target) and the Visual Studio C++ Build Tools / Windows 11 SDK.
+
+```powershell
+git clone https://github.com/TheLynxHub/LynxMenu
+cd LynxMenu
+cargo build --workspace
+cargo run
+```
+
+Useful commands:
+
+- `cargo test --workspace` runs unit tests across the app, protocol, and hook crates.
+- `cargo build --release --workspace` compiles optimized release binaries for both `lynx-menu.exe` and `lynxmenu_hook.dll`.
+- `.\scripts\package-installer.ps1` builds release binaries and packages `dist\LynxMenu-Setup.exe`.
+
+> [!NOTE]
+> While the hook is active, `explorer.exe` holds an open handle on `lynxmenu_hook.dll`. Disable or uninstall the hook from LynxMenu (or rename the old DLL before rebuilding) when iterating on `crates/hook`.
+
+---
+
+## Contributing and License
+
+Pull requests, theme ideas, translations, and bug reports are welcome:
+
+- **Core & Hook:** Shell compatibility improvements, performance tuning, and Windows 11 Explorer edge cases.
+- **Themes, UI & Icons:** New menu themes, HeroUI component polish, and icon coverage.
+- **Translations:** Improvements or new languages in [`src/i18n.rs`](./src/i18n.rs) (including full RTL support).
+- **Issues:** Bug reports and feature requests via [GitHub Issues](https://github.com/TheLynxHub/LynxMenu/issues).
+
+License: *To be finalized* (vendored GPUI Windows crates in `vendor/` retain their upstream `Apache-2.0` license).
+
+---
+
+<div align="center">
+
+**© 2026 LynxMenu.**
+
+</div>
