@@ -2811,6 +2811,7 @@ impl PopupCoordinator {
         self._drag_task = None;
         GRIP_HOVERED.store(false, Ordering::Release);
         set_grab_cursor_mode(GRAB_CURSOR_DEFAULT);
+        self.sync_edit_pill(cx);
         self.reply = Some(reply);
         crate::taskbar_menu::set_popup_open(true);
         self.mode = SessionMode::Ready {
@@ -3210,6 +3211,7 @@ impl PopupCoordinator {
         self.last_released = None;
         self._drag_task = None;
         self._hover_task = None;
+        self.sync_edit_pill(cx);
         self.hide_panels_from(1, cx);
         self.queue_show_panel(
             0,
@@ -3616,6 +3618,11 @@ impl PopupCoordinator {
         crate::taskbar_menu::set_popup_open(false);
         cx.notify();
 
+        let edit_pill_hwnd = self
+            .edit_pill
+            .as_ref()
+            .map(|(_, hwnd_raw)| *hwnd_raw)
+            .filter(|&hwnd_raw| hwnd_raw != 0);
         let panels: Vec<(isize, Arc<AtomicU64>, Arc<AtomicU64>, u64)> = self
             .panels
             .iter()
@@ -3647,6 +3654,11 @@ impl PopupCoordinator {
 
         cx.foreground_executor()
             .spawn(async move {
+                if let Some(hwnd_raw) = edit_pill_hwnd {
+                    unsafe {
+                        let _ = ShowWindow(HWND(hwnd_raw as *mut _), SW_HIDE);
+                    }
+                }
                 for (hwnd_raw, win_gen, pending_uncloak, generation) in panels {
                     if win_gen.load(Ordering::Acquire) == generation {
                         pending_uncloak.store(0, Ordering::Release);
