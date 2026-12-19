@@ -545,6 +545,58 @@ pub fn show_menu_popup(
     }
 }
 
+/// Registers the callback invoked when the user hovers/opens a deferred slow submenu.
+pub fn set_fill_submenu_callback(
+    handle: &PopupWindow,
+    cb: impl Fn(u64, String, &mut App) + 'static,
+    cx: &mut App,
+) {
+    handle.update(cx, |coord, _| {
+        coord.on_fill_submenu = Some(Rc::new(cb));
+    });
+}
+
+/// Fills a deferred slow submenu's children in-place without closing the menu tree.
+pub fn apply_lazy_submenu(
+    handle: &PopupWindow,
+    seq: u64,
+    norm_label: String,
+    children: Vec<MenuEntry>,
+    cx: &mut App,
+) {
+    handle.update(cx, |coord, cx| {
+        coord.apply_submenu_children(seq, &norm_label, children, true, cx);
+    });
+}
+
+/// Replaces the `Send to` (and optional `Compress to › ZIP file`) submenu once parallel discovery answers.
+pub fn apply_send_to_update(
+    handle: &PopupWindow,
+    seq: u64,
+    send_to_entry: MenuEntry,
+    zip_cmd_id: Option<u32>,
+    cx: &mut App,
+) {
+    handle.update(cx, |coord, cx| {
+        if let MenuEntry::Submenu { children, .. } = send_to_entry {
+            coord.apply_submenu_children(seq, "send to", children, false, cx);
+        }
+        if let Some(zip_id) = zip_cmd_id {
+            let zip_children = vec![MenuEntry::Item {
+                id: zip_id,
+                label: "ZIP file".into(),
+                shortcut: None,
+                disabled: false,
+                checked: false,
+                radio: false,
+                icon: Some(MenuIcon::Named("file-archive".into())),
+                mnemonic: Some('z'),
+            }];
+            coord.apply_submenu_children(seq, "compress to", zip_children, false, cx);
+        }
+    });
+}
+
 /// Live-hydrates the active root menu with hoisted Windows `IContextMenu` items, deduplicated
 /// `App extensions`, and preloaded `classic_items` for 0 ms `"Show more options"`.
 pub fn apply_shell_update(
@@ -553,10 +605,11 @@ pub fn apply_shell_update(
     top_actions: Vec<TopAction>,
     items: Vec<MenuEntry>,
     classic_items: Vec<MenuEntry>,
+    lazy_submenus: Vec<String>,
     cx: &mut App,
 ) {
     handle.update(cx, |coord, cx| {
-        coord.apply_shell_update(seq, top_actions, items, classic_items, cx);
+        coord.apply_shell_update(seq, top_actions, items, classic_items, lazy_submenus, cx);
     });
 }
 
@@ -2469,6 +2522,9 @@ pub struct PopupCoordinator {
     profile: crate::config::MenuProfile,
     edit_button_mode: crate::config::EditButtonMode,
     on_profile_changed: Option<Rc<dyn Fn(crate::config::MenuProfile, &mut App)>>,
+    on_fill_submenu: Option<Rc<dyn Fn(u64, String, &mut App)>>,
+    lazy_submenus: std::collections::HashSet<String>,
+    lazy_requested: std::collections::HashSet<String>,
     edit_mode: bool,
     ctrl_held: bool,
     creating_submenu: bool,
@@ -2516,6 +2572,9 @@ impl PopupCoordinator {
             profile: crate::config::MenuProfile::default(),
             edit_button_mode: crate::config::EditButtonMode::HoldCtrl,
             on_profile_changed: None,
+            on_fill_submenu: None,
+            lazy_submenus: std::collections::HashSet::new(),
+            lazy_requested: std::collections::HashSet::new(),
             edit_mode: false,
             ctrl_held: false,
             creating_submenu: false,
@@ -2852,8 +2911,11 @@ impl PopupCoordinator {
         top_actions: Vec<TopAction>,
         items: Vec<MenuEntry>,
         classic_items: Vec<MenuEntry>,
+        lazy_submenus: Vec<String>,
         cx: &mut Context<Self>,
     ) {
+        self.lazy_submenus = lazy_submenus.into_iter().collect();
+        self.lazy_requested.clear();
         let next_ver_child = self.next_panel_version();
         let scroll_y = self.panel_scroll_y(0);
         let mut reposition_level0: Option<(i32, i32, i32, i32, f32)> = None;
@@ -3227,6 +3289,91 @@ impl PopupCoordinator {
         true
     }
 
+    fn apply_submenu_children(
+        &mut self,
+        seq: u64,
+        norm_label: &str,
+        children: Vec<MenuEntry>,
+        clear_lazy: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if clear_lazy {
+            self.lazy_submenus.remove(norm_label);
+            self.lazy_requested.remove(norm_label);
+        }
+        let next_ver = self.next_panel_version();
+        let menu_theme = self.menu_theme;
+        let compact = self.compact;
+        let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
+        let edit_mode = self.edit_mode;
+        let mut updated_open_child: Option<(usize, i32, i32, i32, i32, f32)> = None;
+        {
+            let Self {
+                mode, icon_cache, ..
+            } = self;
+            let SessionMode::Ready {
+                seq: current_seq,
+                levels,
+                ..
+            } = mode
+            else {
+                return;
+            };
+            if *current_seq != seq {
+                return;
+            }
+            if let Some(root) = levels.first_mut() {
+                for list in [&mut root.raw_items, &mut root.items] {
+                    if let Some(MenuEntry::Submenu {
+                        children: existing, ..
+                    }) = list.iter_mut().find(|e| match e {
+                        MenuEntry::Submenu { label, .. } => {
+                            crate::shell_menu::normalize_label(label) == norm_label
+                        }
+                        _ => false,
+                    }) {
+                        *existing = children.clone();
+                    }
+                }
+                root.images = build_level_images(icon_cache, &root.items, cx);
+                root.version = next_ver;
+            }
+            if let Some(child) = levels.get_mut(1)
+                && child
+                    .submenu_label
+                    .as_deref()
+                    .is_some_and(|l| crate::shell_menu::normalize_label(l) == norm_label)
+            {
+                let metrics = MenuMetrics::for_style(compact, menu_theme);
+                child.items = children;
+                child.images = build_level_images(icon_cache, &child.items, cx);
+                child.version = next_ver;
+                let w = (estimate_width(&[], &child.items, false, show_keycaps, menu_theme, edit_mode)
+                    * child.scale)
+                    .ceil() as i32;
+                let h = (estimate_height_for_mode(
+                    &[],
+                    &child.items,
+                    max_menu_height(child.work, child.scale),
+                    metrics,
+                    false,
+                    false,
+                    false,
+                    compact,
+                ) * child.scale)
+                    .ceil() as i32;
+                let (rx, ry, _) =
+                    place_rect(child.rect.0, child.rect.1, w, h, child.work, 0, None);
+                child.rect = (rx, ry, w, h);
+                updated_open_child = Some((1, rx, ry, w, h, child.scale));
+            }
+        }
+        cx.notify();
+        if let Some((lvl, x, y, w, h, scale)) = updated_open_child {
+            self.queue_show_panel(lvl, x, y, w, h, scale, false, cx);
+        }
+    }
+
     fn panel_scroll_y(&self, level: usize) -> f32 {
         self.panels
             .get(level)
@@ -3560,6 +3707,20 @@ impl PopupCoordinator {
 
         if let Some(from) = hide_from {
             self.hide_panels_from(from, cx);
+        }
+        // If this submenu was deferred as slow, trigger its lazy load on first open.
+        if let SessionMode::Ready { seq, levels, .. } = &self.mode
+            && let Some(label) = levels
+                .get(child_level)
+                .and_then(|l| l.submenu_label.as_deref())
+        {
+            let norm = crate::shell_menu::normalize_label(label);
+            if self.lazy_submenus.contains(&norm) && self.lazy_requested.insert(norm.clone()) {
+                let seq = *seq;
+                if let Some(cb) = self.on_fill_submenu.clone() {
+                    cb(seq, norm, cx);
+                }
+            }
         }
         self.queue_show_panel(
             child_level,

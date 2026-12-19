@@ -22,7 +22,7 @@ use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows::Win32::System::Ole::{CF_HDROP, IObjectWithSite, OleInitialize, OleUninitialize};
+use windows::Win32::System::Ole::{CF_HDROP, IObjectWithSite};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
@@ -34,10 +34,11 @@ use windows::Win32::UI::Shell::{
     IShellItemArray, IShellWindows, SEE_MASK_UNICODE, SHBindToObject, SHCreateItemFromIDList,
     SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGetFileInfoW, SHParseDisplayName,
     SID_STopLevelBrowser, SIGDN_FILESYSPATH, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN,
-    SVGIO_SELECTION, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellExecuteW, ShellWindows,
+    SVGIO_SELECTION, SVSI_DESELECTOTHERS, SVSI_EDIT, SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT,
+    SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellExecuteW, ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow,
+    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DispatchMessageW, GetIconInfo, GetMenuItemCount, GetMenuItemInfoW, HICON, HMENU, ICONINFO,
     MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_RADIOCHECK, MFT_SEPARATOR,
     MIIM_BITMAP,
@@ -92,8 +93,18 @@ pub const CMD_SORT_DESC: u32 = 46;
 pub const CMD_PIN_QUICK_ACCESS: u32 = 50;
 pub const CMD_PIN_START: u32 = 51;
 
+// Direct "New" submenu actions (Folder, Shortcut, and cached ShellNew / packaged file types).
+pub const CMD_NEW_FOLDER: u32 = 60;
+pub const CMD_NEW_SHORTCUT: u32 = 61;
+pub const CMD_NEW_TYPE_BASE: u32 = 0x2000;
+pub const CMD_NEW_TYPE_END: u32 = 0x2FFF;
+
+// Direct "Send to" bypass targets (SendTo folder + removable/mapped drives).
+pub const CMD_SEND_TO_BASE: u32 = 0x3000;
+pub const CMD_SEND_TO_END: u32 = 0x3FFF;
+
 /// Any selected command ID `>= CMD_SHELL_EXT_BASE` maps to a live Windows `IContextMenu` item
-/// (`win32_id = id - CMD_SHELL_EXT_BASE`) held by the background STA thread.
+/// (`win32_id = id - CMD_SHELL_EXT_BASE`) held by the isolated `--shell-host` process.
 pub const CMD_SHELL_EXT_BASE: u32 = 0x10000;
 
 /// Submenu labels used across instant construction and async hydration.
@@ -172,7 +183,7 @@ fn cached_primary_app_verb(path: &Path) -> Option<(String, Option<MenuIcon>)> {
     })
 }
 
-fn store_primary_app_verb(path: &Path, entry: Option<&MenuEntry>) {
+pub(crate) fn store_primary_app_verb(path: &Path, entry: Option<&MenuEntry>) {
     let val = match entry {
         Some(MenuEntry::Item { label, icon, .. }) => Some((label.clone(), icon.clone())),
         _ => None,
@@ -214,23 +225,13 @@ fn should_show_instant_open_with(path: &Path) -> bool {
         .unwrap_or(true)
 }
 
-fn store_open_with_support(path: &Path, supported: bool) {
+pub(crate) fn store_open_with_support(path: &Path, supported: bool) {
     if let Ok(mut guard) = PRIMARY_APP_VERB_CACHE.lock() {
         let cache = guard.get_or_insert_with(PrimaryVerbCache::default);
         if cache.open_with_by_ext.len() >= 128 {
             cache.open_with_by_ext.clear();
         }
         cache.open_with_by_ext.insert(file_ext_key(path), supported);
-    }
-}
-
-fn seed_common_app_verb(entry: Option<&MenuEntry>) {
-    if let Some(MenuEntry::Item { label, icon, .. }) = entry
-        && let Ok(mut guard) = PRIMARY_APP_VERB_CACHE.lock()
-    {
-        let cache = guard.get_or_insert_with(PrimaryVerbCache::default);
-        cache.common_fallback = Some((label.clone(), icon.clone()));
-        cache.last_seen_label = Some(label.clone());
     }
 }
 
@@ -267,6 +268,7 @@ pub struct ShellMenuUpdate {
     pub top_actions: Vec<TopAction>,
     pub items: Vec<MenuEntry>,
     pub classic_items: Vec<MenuEntry>,
+    pub lazy_submenus: Vec<String>,
 }
 
 enum ResolveJob {
@@ -282,52 +284,42 @@ enum ResolveJob {
         target: ExplorerTarget,
         cmd: u32,
     },
-}
-
-enum ExtJob {
-    Load {
-        seq: u64,
+    SelectAndRename {
         target: ExplorerTarget,
-        can_paste: bool,
-        extended: bool,
-    },
-    Invoke {
-        seq: u64,
-        win32_id: u32,
-    },
-    Release {
-        seq: u64,
+        path: PathBuf,
     },
 }
 
-/// Persistent two-thread COM STA backend:
-/// - `resolve_tx`: resolves Explorer's current folder, selection, view/sort state, and file icon
-///   in ~1-3 ms (never blocked by shell extensions), and executes View/Sort commands.
-/// - `ext_tx`: loads Windows `IContextMenu` asynchronously, hoists native Windows 11 items
-///   (`New`, `Open with`, `Send to`, `Compress to`, `Pin to Quick access`, `Pin to Start`,
-///   `Share`, `Add to Favorites`, etc.), deduplicates `App extensions`, and invokes commands.
+/// Hybrid shell backend:
+/// - `resolve_tx`: warm in-process COM STA thread talking only to Explorer's `IShellWindows` /
+///   `IFolderView2` (~1–3 ms, loads zero third-party shell extensions).
+/// - `host`: out-of-process `--shell-host` (+ warm `--spare`) for all third-party `IContextMenu`,
+///   `IExplorerCommand`, `Send to` drops, and lazy submenu fills.
 pub struct ShellBackend {
     resolve_tx: mpsc::Sender<ResolveJob>,
-    ext_tx: mpsc::Sender<ExtJob>,
+    host: crate::shell_host::ShellHostClient,
 }
 
 impl ShellBackend {
-    pub fn start() -> (Self, async_channel::Receiver<ShellMenuUpdate>) {
+    pub fn start() -> (
+        Self,
+        async_channel::Receiver<ShellMenuUpdate>,
+        async_channel::Receiver<crate::shell_host::LazySubmenuUpdate>,
+        async_channel::Receiver<crate::shell_host::SendToUpdate>,
+    ) {
         let (resolve_tx, resolve_rx) = mpsc::channel::<ResolveJob>();
-        let (ext_tx, ext_rx) = mpsc::channel::<ExtJob>();
         let (update_tx, update_rx) = async_channel::unbounded::<ShellMenuUpdate>();
+        let (submenu_tx, submenu_rx) = async_channel::unbounded();
+        let (send_to_tx, send_to_rx) = async_channel::unbounded();
 
         std::thread::Builder::new()
             .name("lynxmenu-shell-resolve".into())
             .spawn(move || resolve_sta_loop(resolve_rx))
             .expect("spawn shell resolve STA thread");
 
-        std::thread::Builder::new()
-            .name("lynxmenu-shell-ext".into())
-            .spawn(move || ext_sta_loop(ext_rx, update_tx))
-            .expect("spawn shell ext STA thread");
+        let host = crate::shell_host::ShellHostClient::start(update_tx, submenu_tx, send_to_tx);
 
-        (Self { resolve_tx, ext_tx }, update_rx)
+        (Self { resolve_tx, host }, update_rx, submenu_rx, send_to_rx)
     }
 
     /// Resolves `(ExplorerTarget, can_paste)` for `defview_hwnd` on the warm COM STA thread.
@@ -354,8 +346,7 @@ impl ShellBackend {
         rx.recv().ok().flatten()
     }
 
-    /// Starts loading Windows `IContextMenu` extensions asynchronously for hoisting,
-    /// `App extensions ›`, and instant `Show more options`.
+    /// Starts loading Windows `IContextMenu` + parallel sources in `--shell-host`.
     pub fn load_shell_extensions(
         &self,
         seq: u64,
@@ -363,26 +354,41 @@ impl ShellBackend {
         can_paste: bool,
         extended: bool,
     ) {
-        let _ = self.ext_tx.send(ExtJob::Load {
-            seq,
-            target,
-            can_paste,
-            extended,
-        });
+        self.host.load_menu(seq, target, can_paste, extended);
     }
 
-    /// Invokes a Windows `IContextMenu` extension item.
+    /// Requests lazy fill for a deferred slow submenu inside `--shell-host`.
+    pub fn fill_submenu(&self, seq: u64, norm_label: String) {
+        self.host.fill_submenu(seq, norm_label);
+    }
+
+    /// Invokes a Windows `IContextMenu` extension item inside `--shell-host`.
     pub fn invoke_extension(&self, seq: u64, win32_id: u32) {
-        let _ = self.ext_tx.send(ExtJob::Invoke { seq, win32_id });
+        self.host.invoke_extension(seq, win32_id);
+    }
+
+    /// Invokes a direct `Send to` target via `IDropTarget` inside `--shell-host`.
+    pub fn invoke_send_to(&self, seq: u64, idx: usize, selected: Vec<PathBuf>) {
+        self.host.invoke_send_to(seq, idx, selected);
     }
 
     /// Releases the active `IContextMenu` COM session once a menu is dismissed.
     pub fn release_extensions(&self, seq: u64) {
-        let _ = self.ext_tx.send(ExtJob::Release { seq });
+        self.host.release(seq);
+    }
+
+    pub fn shutdown(&self) {
+        self.host.shutdown();
     }
 
     fn apply_view_cmd(&self, target: ExplorerTarget, cmd: u32) {
         let _ = self.resolve_tx.send(ResolveJob::ApplyView { target, cmd });
+    }
+
+    fn select_and_rename(&self, target: ExplorerTarget, path: PathBuf) {
+        let _ = self
+            .resolve_tx
+            .send(ResolveJob::SelectAndRename { target, path });
     }
 }
 
@@ -530,7 +536,7 @@ fn terminal_icon_cache_path() -> PathBuf {
     crate::config::config_path().with_file_name("terminal_icon.ico")
 }
 
-fn store_bg_slots_cache(is_desktop: bool, hoisted: &HoistedSlots) {
+pub(crate) fn store_bg_slots_cache(is_desktop: bool, hoisted: &HoistedSlots) {
     if let Ok(mut guard) = BG_SLOTS_CACHE.lock() {
         *guard = Some((
             is_desktop,
@@ -551,7 +557,7 @@ fn cached_bg_slots(is_desktop: bool) -> Option<HoistedSlots> {
     })
 }
 
-fn terminal_icon(override_ico: Option<MenuIcon>) -> Option<MenuIcon> {
+pub(crate) fn terminal_icon(override_ico: Option<MenuIcon>) -> Option<MenuIcon> {
     if let Some(ico) = override_ico {
         // Persist the real IContextMenu bitmap icon in memory and on disk so subsequent
         // right-clicks (even right after app launch) show it at t = 0 ms.
@@ -778,22 +784,22 @@ fn build_sort_submenu(target: &ExplorerTarget) -> MenuEntry {
 }
 
 #[derive(Default)]
-struct HoistedSlots {
-    new_children: Option<Vec<MenuEntry>>,
-    undo_item: Option<(u32, String)>,
-    next_wallpaper_id: Option<u32>,
-    open_with: Option<MenuEntry>,
-    send_to: Option<MenuEntry>,
-    compress_to: Option<MenuEntry>,
-    open_new_tab: Option<MenuEntry>,
-    open_new_window: Option<MenuEntry>,
-    pin_quick_access: Option<MenuEntry>,
-    pin_start: Option<MenuEntry>,
-    favorites: Option<MenuEntry>,
-    share_id: Option<u32>,
-    terminal_icon: Option<MenuIcon>,
-    primary_app_verbs: Vec<MenuEntry>,
-    app_extensions: Vec<MenuEntry>,
+pub(crate) struct HoistedSlots {
+    pub(crate) new_children: Option<Vec<MenuEntry>>,
+    pub(crate) undo_item: Option<(u32, String)>,
+    pub(crate) next_wallpaper_id: Option<u32>,
+    pub(crate) open_with: Option<MenuEntry>,
+    pub(crate) send_to: Option<MenuEntry>,
+    pub(crate) compress_to: Option<MenuEntry>,
+    pub(crate) open_new_tab: Option<MenuEntry>,
+    pub(crate) open_new_window: Option<MenuEntry>,
+    pub(crate) pin_quick_access: Option<MenuEntry>,
+    pub(crate) pin_start: Option<MenuEntry>,
+    pub(crate) favorites: Option<MenuEntry>,
+    pub(crate) share_id: Option<u32>,
+    pub(crate) terminal_icon: Option<MenuIcon>,
+    pub(crate) primary_app_verbs: Vec<MenuEntry>,
+    pub(crate) app_extensions: Vec<MenuEntry>,
 }
 
 /// Builds the instant Windows 11-matched menu in < 0.1 ms before `IContextMenu` finishes.
@@ -806,7 +812,7 @@ pub fn build_instant_menu(target: &ExplorerTarget, can_paste: bool) -> InstantMe
     build_menu_with_hoisted(target, can_paste, cached.as_ref())
 }
 
-fn build_menu_with_hoisted(
+pub(crate) fn build_menu_with_hoisted(
     target: &ExplorerTarget,
     can_paste: bool,
     hoisted: Option<&HoistedSlots>,
@@ -838,19 +844,15 @@ fn build_menu_with_hoisted(
             top_actions.push(top_action(CMD_PASTE, "Paste", false, "clipboard-paste"));
         }
 
+        // Prefer Explorer's native IContextMenu "New" submenu once hydrated so creating a folder
+        // or file happens immediately with native placement and inline rename (plus PowerToys New+);
+        // show the cached ShellNew list instantly at t = 0 ms so hovering "New" never blocks.
         let new_children = match hoisted.and_then(|h| h.new_children.as_ref()) {
             Some(children) if !children.is_empty() => children.clone(),
-            Some(_) => vec![MenuEntry::Item {
-                id: 0,
-                label: "No templates available".into(),
-                shortcut: None,
-                disabled: true,
-                checked: false,
-                radio: false,
-                icon: None,
-                mnemonic: None,
-            }],
-            None => vec![loading_placeholder()],
+            _ => {
+                let direct_new = crate::shell_new::cached_or_refresh();
+                crate::shell_new::build_submenu_children(&direct_new)
+            }
         };
 
         let (undo_id, undo_label) = hoisted
@@ -1037,17 +1039,25 @@ fn build_menu_with_hoisted(
         }
     }
 
-    match hoisted {
-        None => entries.push(MenuEntry::Submenu {
-            label: "Send to".into(),
-            disabled: false,
-            icon: Some(MenuIcon::Named("forward".into())),
-            mnemonic: Some('n'),
-            children: vec![loading_placeholder()],
-        }),
-        Some(h) => {
-            if let Some(st) = &h.send_to {
-                entries.push(st.clone());
+    let direct_send_to = crate::shell_send_to::cached_targets_only()
+        .filter(|list| !list.is_empty())
+        .map(|list| crate::shell_send_to::build_submenu(&list));
+
+    if let Some((send_to_entry, _, _)) = &direct_send_to {
+        entries.push(send_to_entry.clone());
+    } else {
+        match hoisted {
+            None => entries.push(MenuEntry::Submenu {
+                label: "Send to".into(),
+                disabled: false,
+                icon: Some(MenuIcon::Named("forward".into())),
+                mnemonic: Some('n'),
+                children: vec![loading_placeholder()],
+            }),
+            Some(h) => {
+                if let Some(st) = &h.send_to {
+                    entries.push(st.clone());
+                }
             }
         }
     }
@@ -1061,16 +1071,36 @@ fn build_menu_with_hoisted(
     ));
 
     match hoisted {
-        None => entries.push(MenuEntry::Submenu {
-            label: "Compress to".into(),
-            disabled: false,
-            icon: Some(MenuIcon::Named("folder-archive".into())),
-            mnemonic: Some('c'),
-            children: vec![loading_placeholder()],
-        }),
+        None => {
+            if let Some((_, _, Some(zip_id))) = &direct_send_to {
+                entries.push(MenuEntry::Submenu {
+                    label: "Compress to".into(),
+                    disabled: false,
+                    icon: Some(MenuIcon::Named("folder-archive".into())),
+                    mnemonic: Some('c'),
+                    children: vec![item(*zip_id, "&ZIP file", None, false, "file-archive")],
+                });
+            } else {
+                entries.push(MenuEntry::Submenu {
+                    label: "Compress to".into(),
+                    disabled: false,
+                    icon: Some(MenuIcon::Named("folder-archive".into())),
+                    mnemonic: Some('c'),
+                    children: vec![loading_placeholder()],
+                });
+            }
+        }
         Some(h) => {
             if let Some(comp) = &h.compress_to {
                 entries.push(comp.clone());
+            } else if let Some((_, _, Some(zip_id))) = &direct_send_to {
+                entries.push(MenuEntry::Submenu {
+                    label: "Compress to".into(),
+                    disabled: false,
+                    icon: Some(MenuIcon::Named("folder-archive".into())),
+                    mnemonic: Some('c'),
+                    children: vec![item(*zip_id, "&ZIP file", None, false, "file-archive")],
+                });
             }
         }
     }
@@ -1357,6 +1387,11 @@ pub fn execute_action(id: u32, seq: u64, target: &ExplorerTarget, backend: &Shel
         post_fallback_context_menu(target.defview_hwnd, target.source_hwnd, target.lparam);
         return;
     }
+    if (CMD_SEND_TO_BASE..=CMD_SEND_TO_END).contains(&id) {
+        let idx = (id - CMD_SEND_TO_BASE) as usize;
+        backend.invoke_send_to(seq, idx, target.selected.clone());
+        return;
+    }
     if id >= CMD_SHELL_EXT_BASE {
         backend.invoke_extension(seq, id - CMD_SHELL_EXT_BASE);
         return;
@@ -1365,6 +1400,24 @@ pub fn execute_action(id: u32, seq: u64, target: &ExplorerTarget, backend: &Shel
     backend.release_extensions(seq);
 
     match id {
+        CMD_NEW_FOLDER => {
+            if let Some(created) = crate::shell_new::create_new_folder(&target.folder) {
+                backend.select_and_rename(target.clone(), created);
+            } else {
+                send_defview_cmd(target, FCIDM_SHVIEW_REFRESH);
+            }
+        }
+        CMD_NEW_SHORTCUT => {
+            let _ = crate::shell_new::create_new_shortcut(&target.folder);
+        }
+        CMD_NEW_TYPE_BASE..=CMD_NEW_TYPE_END => {
+            let idx = (id - CMD_NEW_TYPE_BASE) as usize;
+            if let Some(created) = crate::shell_new::create_new_type_by_index(&target.folder, idx) {
+                backend.select_and_rename(target.clone(), created);
+            } else {
+                send_defview_cmd(target, FCIDM_SHVIEW_REFRESH);
+            }
+        }
         CMD_OPEN => {
             for path in &target.selected {
                 shell_open(path, None);
@@ -1525,11 +1578,11 @@ fn set_clipboard_text(text: &str) {
     }
 }
 
-fn wide_null(s: &str) -> Vec<u16> {
+pub(crate) fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn extract_path_icon(path: &Path) -> Option<MenuIcon> {
+pub(crate) fn extract_path_icon(path: &Path) -> Option<MenuIcon> {
     let wide = wide_null(&path.to_string_lossy());
     let mut info = SHFILEINFOW::default();
     let res = unsafe {
@@ -1549,7 +1602,7 @@ fn extract_path_icon(path: &Path) -> Option<MenuIcon> {
     ico.map(MenuIcon::Ico)
 }
 
-fn hicon_to_ico(hicon: HICON) -> Option<Vec<u8>> {
+pub(crate) fn hicon_to_ico(hicon: HICON) -> Option<Vec<u8>> {
     let mut ii = ICONINFO::default();
     if unsafe { GetIconInfo(hicon, &raw mut ii) }.is_err() {
         return None;
@@ -1630,6 +1683,11 @@ fn resolve_sta_loop(rx: mpsc::Receiver<ResolveJob>) {
                     }
                 }
             }
+            ResolveJob::SelectAndRename { target, path } => {
+                if let Some(sw) = shell_windows.as_ref() {
+                    select_and_rename_in_view(sw, &target, &path);
+                }
+            }
         }
     }
 
@@ -1707,6 +1765,41 @@ fn resolve_via_shell_windows(
         lparam,
         view: snapshot,
     })
+}
+
+fn select_and_rename_in_view(sw: &IShellWindows, target: &ExplorerTarget, path: &Path) {
+    let Some(shell_view) = (if target.is_desktop {
+        find_desktop_shell_view(sw)
+    } else {
+        find_tab_shell_view(sw, HWND(target.defview_hwnd as *mut _))
+    }) else {
+        send_defview_cmd(target, FCIDM_SHVIEW_REFRESH);
+        return;
+    };
+    if target.top_hwnd != 0 {
+        unsafe {
+            let _ = SetForegroundWindow(HWND(target.top_hwnd as *mut _));
+        }
+    }
+    let Some(full_pidl) = parse_pidl(path) else {
+        return;
+    };
+    let child = il_find_last_id(full_pidl.ptr);
+    if child.is_null() {
+        return;
+    }
+    let flags = (SVSI_SELECT.0
+        | SVSI_DESELECTOTHERS.0
+        | SVSI_ENSUREVISIBLE.0
+        | SVSI_FOCUSED.0
+        | SVSI_EDIT.0) as u32;
+    // Explorer processes SHCNE_CREATE asynchronously; retry briefly so inline rename catches the new row.
+    for _ in 0..20 {
+        if unsafe { shell_view.SelectItem(child, flags) }.is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
 }
 
 fn apply_folder_view_cmd(sw: &IShellWindows, target: &ExplorerTarget, cmd: u32) -> bool {
@@ -1865,8 +1958,8 @@ fn shell_item_fs_path(item: &IShellItem) -> Option<PathBuf> {
 
 // ────────────────── Thread 2: Background IContextMenu STA ──────────────────
 
-struct ExtSession {
-    seq: u64,
+pub(crate) struct ExtSession {
+    pub(crate) seq: u64,
     cm: IContextMenu,
     hmenu: HMENU,
     top_hwnd: HWND,
@@ -1884,106 +1977,9 @@ impl Drop for ExtSession {
     }
 }
 
-struct TaggedEntry {
+pub(crate) struct TaggedEntry {
     entry: MenuEntry,
     verb: Option<String>,
-}
-
-fn warm_up_background_extensions(owner_hwnd: HWND, shell_windows: &mut Option<IShellWindows>) {
-    let desktop = std::env::var_os("USERPROFILE")
-        .map(|u| PathBuf::from(u).join("Desktop"))
-        .filter(|p| p.is_dir());
-    let (folder, is_desktop) = match desktop {
-        Some(path) => (path, true),
-        None => {
-            let Ok(exe) = std::env::current_exe() else {
-                return;
-            };
-            let Some(parent) = exe.parent() else {
-                return;
-            };
-            (parent.to_path_buf(), false)
-        }
-    };
-    let target = ExplorerTarget {
-        folder,
-        selected: Vec::new(),
-        is_desktop,
-        defview_hwnd: 0,
-        top_hwnd: 0,
-        source_hwnd: 0,
-        lparam: 0,
-        view: ViewSnapshot::default(),
-    };
-    if let Some((session, tagged)) = build_ext_session(0, &target, false, owner_hwnd, shell_windows)
-    {
-        let hoisted = partition_ext_entries(&target, tagged);
-        let _ = terminal_icon(hoisted.terminal_icon.clone());
-        store_bg_slots_cache(is_desktop, &hoisted);
-        drop(session);
-    }
-    pump_sta_messages();
-}
-
-fn warm_up_file_extensions(owner_hwnd: HWND, shell_windows: &mut Option<IShellWindows>) {
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
-    let Some(folder) = exe.parent() else {
-        return;
-    };
-    let target = ExplorerTarget {
-        folder: folder.to_path_buf(),
-        selected: vec![exe],
-        is_desktop: false,
-        defview_hwnd: 0,
-        top_hwnd: 0,
-        source_hwnd: 0,
-        lparam: 0,
-        view: ViewSnapshot::default(),
-    };
-    if let Some((session, tagged)) = build_ext_session(0, &target, false, owner_hwnd, shell_windows)
-    {
-        let hoisted = partition_ext_entries(&target, tagged);
-        seed_common_app_verb(hoisted.primary_app_verbs.first());
-        drop(session);
-    }
-    pump_sta_messages();
-}
-
-fn ext_sta_loop(rx: mpsc::Receiver<ExtJob>, update_tx: async_channel::Sender<ShellMenuUpdate>) {
-    let _ = unsafe { OleInitialize(None) };
-    let owner_hwnd = create_ext_owner_window();
-    let mut shell_windows = create_shell_windows();
-    warm_up_background_extensions(owner_hwnd, &mut shell_windows);
-    let mut pending = rx.try_recv().ok();
-    if pending.is_none() {
-        warm_up_file_extensions(owner_hwnd, &mut shell_windows);
-    }
-    let mut active: Option<ExtSession> = None;
-
-    while let Some(mut job) = pending.take().or_else(|| rx.recv().ok()) {
-        pump_sta_messages();
-        // Drain superseded queued Load jobs so we only build the latest right-click's extensions.
-        while let Ok(next) = rx.try_recv() {
-            match (&job, &next) {
-                (ExtJob::Load { .. }, ExtJob::Load { .. }) => job = next,
-                _ => {
-                    handle_ext_job(job, owner_hwnd, &mut shell_windows, &mut active, &update_tx);
-                    job = next;
-                }
-            }
-        }
-        handle_ext_job(job, owner_hwnd, &mut shell_windows, &mut active, &update_tx);
-        pump_sta_messages();
-    }
-
-    drop(active);
-    drop(shell_windows);
-    if !owner_hwnd.is_invalid() {
-        let _ = unsafe { DestroyWindow(owner_hwnd) };
-    }
-    unsafe { OleUninitialize() };
 }
 
 unsafe extern "system" fn ext_owner_wndproc(
@@ -1995,7 +1991,7 @@ unsafe extern "system" fn ext_owner_wndproc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-fn create_ext_owner_window() -> HWND {
+pub(crate) fn create_ext_owner_window() -> HWND {
     let class = w!("LynxMenuExtMenuOwner");
     let wc = WNDCLASSW {
         lpfnWndProc: Some(ext_owner_wndproc),
@@ -2022,7 +2018,7 @@ fn create_ext_owner_window() -> HWND {
     }
 }
 
-fn pump_sta_messages() {
+pub(crate) fn pump_sta_messages() {
     let mut msg = MSG::default();
     while unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
         let _ = unsafe { TranslateMessage(&raw const msg) };
@@ -2030,63 +2026,7 @@ fn pump_sta_messages() {
     }
 }
 
-fn handle_ext_job(
-    job: ExtJob,
-    owner_hwnd: HWND,
-    shell_windows: &mut Option<IShellWindows>,
-    active: &mut Option<ExtSession>,
-    update_tx: &async_channel::Sender<ShellMenuUpdate>,
-) {
-    match job {
-        ExtJob::Load {
-            seq,
-            target,
-            can_paste,
-            extended,
-        } => {
-            *active = None;
-            let tagged = match build_ext_session(seq, &target, extended, owner_hwnd, shell_windows)
-            {
-                Some((session, tagged)) => {
-                    *active = Some(session);
-                    tagged
-                }
-                None => Vec::new(),
-            };
-
-            let classic_items = build_classic_entries(&target, can_paste, &tagged);
-            let hoisted = partition_ext_entries(&target, tagged);
-            if target.selected.is_empty() {
-                store_bg_slots_cache(target.is_desktop, &hoisted);
-            } else if target.selected.len() == 1 && !target.selected[0].is_dir() {
-                store_primary_app_verb(&target.selected[0], hoisted.primary_app_verbs.first());
-                store_open_with_support(&target.selected[0], hoisted.open_with.is_some());
-            }
-            let hydrated = build_menu_with_hoisted(&target, can_paste, Some(&hoisted));
-
-            let _ = update_tx.send_blocking(ShellMenuUpdate {
-                seq,
-                top_actions: hydrated.top_actions,
-                items: hydrated.items,
-                classic_items,
-            });
-        }
-        ExtJob::Invoke { seq, win32_id } => {
-            if let Some(session) = active.as_ref().filter(|s| s.seq == seq) {
-                invoke_ext_command(session, win32_id);
-                pump_sta_messages();
-            }
-            *active = None;
-        }
-        ExtJob::Release { seq } => {
-            if active.as_ref().is_some_and(|s| s.seq == seq) {
-                *active = None;
-            }
-        }
-    }
-}
-
-fn build_classic_entries(
+pub(crate) fn build_classic_entries(
     target: &ExplorerTarget,
     can_paste: bool,
     tagged: &[TaggedEntry],
@@ -2203,7 +2143,7 @@ fn build_classic_entries(
     tidy_entries(out)
 }
 
-fn normalize_label(label: &str) -> String {
+pub(crate) fn normalize_label(label: &str) -> String {
     label
         .trim()
         .to_ascii_lowercase()
@@ -2390,7 +2330,7 @@ fn find_zip_item_in_send_to(entry: &MenuEntry) -> Option<u32> {
 ///   `Open in new tab`, `Open in new window`, `Pin to Quick access`, `Pin to Start`,
 ///   `Add to Favorites`, `Share`, dynamic `Undo <action>`, file-specific `Edit with ...`)
 /// - Cleanly deduplicated `App extensions` (zero built-in / classic duplicates).
-fn partition_ext_entries(target: &ExplorerTarget, tagged: Vec<TaggedEntry>) -> HoistedSlots {
+pub(crate) fn partition_ext_entries(target: &ExplorerTarget, tagged: Vec<TaggedEntry>) -> HoistedSlots {
     let mut hoisted = HoistedSlots::default();
     let mut seen_ext_labels: HashSet<String> = HashSet::new();
     let single_file = target.selected.len() == 1 && !target.selected[0].is_dir();
@@ -2582,13 +2522,14 @@ fn attach_explorer_view_site(
     }
 }
 
-fn build_ext_session(
+pub(crate) fn build_ext_session_with_defer(
     seq: u64,
     target: &ExplorerTarget,
     extended: bool,
     owner_hwnd: HWND,
     shell_windows: &mut Option<IShellWindows>,
-) -> Option<(ExtSession, Vec<TaggedEntry>)> {
+    defer: &[String],
+) -> Option<(ExtSession, Vec<TaggedEntry>, Vec<String>)> {
     let top_hwnd = HWND(target.top_hwnd as *mut _);
     let query_hwnd = if owner_hwnd.is_invalid() {
         top_hwnd
@@ -2605,6 +2546,7 @@ fn build_ext_session(
     if extended {
         flags |= CMF_EXTENDEDVERBS;
     }
+    crate::shell_host::stuck::phase(|| crate::shell_host::stuck::Phase::Adding);
     let hr = unsafe { cm.QueryContextMenu(hmenu, 0, 1, 0x7FFF, flags) };
     if hr.is_err() {
         let _ = unsafe { DestroyMenu(hmenu) };
@@ -2614,7 +2556,19 @@ fn build_ext_session(
     let cm2 = cm.cast::<IContextMenu2>().ok();
     let cm3 = cm.cast::<IContextMenu3>().ok();
     let mut budget = MAX_EXT_ITEMS;
-    let tagged = unsafe { read_ext_hmenu_tagged(hmenu, &cm, cm2.as_ref(), cm3.as_ref(), &mut budget) };
+    let mut slow_seen = Vec::new();
+    crate::shell_host::stuck::phase(|| crate::shell_host::stuck::Phase::Reading);
+    let tagged = unsafe {
+        read_ext_hmenu_tagged(
+            hmenu,
+            &cm,
+            cm2.as_ref(),
+            cm3.as_ref(),
+            &mut budget,
+            defer,
+            &mut slow_seen,
+        )
+    };
 
     Some((
         ExtSession {
@@ -2625,7 +2579,56 @@ fn build_ext_session(
             directory: target.folder.clone(),
         },
         tagged,
+        slow_seen,
     ))
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+fn build_ext_session(
+    seq: u64,
+    target: &ExplorerTarget,
+    extended: bool,
+    owner_hwnd: HWND,
+    shell_windows: &mut Option<IShellWindows>,
+) -> Option<(ExtSession, Vec<TaggedEntry>)> {
+    build_ext_session_with_defer(seq, target, extended, owner_hwnd, shell_windows, &[])
+        .map(|(s, t, _)| (s, t))
+}
+
+/// Lazily fills a previously deferred submenu inside the active `ExtSession`'s `HMENU`.
+pub(crate) fn fill_deferred_submenu(session: &ExtSession, norm_target: &str) -> Vec<MenuEntry> {
+    if session.hmenu.is_invalid() {
+        return Vec::new();
+    }
+    let count = unsafe { GetMenuItemCount(Some(session.hmenu)) };
+    if count <= 0 {
+        return Vec::new();
+    }
+    let cm2 = session.cm.cast::<IContextMenu2>().ok();
+    let cm3 = session.cm.cast::<IContextMenu3>().ok();
+    let mut stack_buf = [0u16; 128];
+    for pos in 0..(count as u32) {
+        let Some((info, raw_label)) =
+            (unsafe { read_menu_item_info(session.hmenu, pos, &mut stack_buf) })
+        else {
+            continue;
+        };
+        if info.hSubMenu.is_invalid() {
+            continue;
+        }
+        let (label, _, _) = parse_menu_label(&raw_label);
+        if normalize_label(&label) != norm_target {
+            continue;
+        }
+        let self_emptied = init_ext_submenu(cm2.as_ref(), cm3.as_ref(), info.hSubMenu, pos);
+        if self_emptied {
+            return Vec::new();
+        }
+        let mut budget = MAX_EXT_ITEMS;
+        return unsafe { read_ext_hmenu(info.hSubMenu, cm2.as_ref(), cm3.as_ref(), 1, &mut budget) };
+    }
+    Vec::new()
 }
 
 fn query_context_menu_interface(
@@ -2657,8 +2660,8 @@ fn query_context_menu_interface(
     cm
 }
 
-struct OwnedPidl {
-    ptr: *mut ITEMIDLIST,
+pub(crate) struct OwnedPidl {
+    pub(crate) ptr: *mut ITEMIDLIST,
 }
 
 impl Drop for OwnedPidl {
@@ -2669,7 +2672,7 @@ impl Drop for OwnedPidl {
     }
 }
 
-fn parse_pidl(path: &Path) -> Option<OwnedPidl> {
+pub(crate) fn parse_pidl(path: &Path) -> Option<OwnedPidl> {
     let wide = wide_null(&path.to_string_lossy());
     let mut ptr: *mut ITEMIDLIST = std::ptr::null_mut();
     let res = unsafe { SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &raw mut ptr, 0, None) };
@@ -2681,7 +2684,7 @@ fn parse_pidl(path: &Path) -> Option<OwnedPidl> {
 }
 
 /// Pure-Rust equivalent of `ILFindLastID`: walks a PIDL chain to the final child `SHITEMID`.
-fn il_find_last_id(mut pidl: *const ITEMIDLIST) -> *const ITEMIDLIST {
+pub(crate) fn il_find_last_id(mut pidl: *const ITEMIDLIST) -> *const ITEMIDLIST {
     if pidl.is_null() {
         return std::ptr::null();
     }
@@ -2751,6 +2754,8 @@ unsafe fn read_ext_hmenu_tagged(
     cm2: Option<&IContextMenu2>,
     cm3: Option<&IContextMenu3>,
     budget: &mut usize,
+    defer: &[String],
+    slow_seen: &mut Vec<String>,
 ) -> Vec<TaggedEntry> {
     if hmenu.is_invalid() || *budget == 0 {
         return Vec::new();
@@ -2796,7 +2801,33 @@ unsafe fn read_ext_hmenu_tagged(
         *budget -= 1;
 
         if !info.hSubMenu.is_invalid() {
+            let norm = normalize_label(&label);
+            // Skip initializing submenus learned as slow; fill them lazily when hovered/opened.
+            if defer.iter().any(|d| d == &norm) {
+                out.push(TaggedEntry {
+                    entry: MenuEntry::Submenu {
+                        label,
+                        disabled,
+                        children: vec![loading_placeholder()],
+                        icon,
+                        mnemonic,
+                    },
+                    verb,
+                });
+                continue;
+            }
+            crate::shell_host::stuck::phase(|| crate::shell_host::stuck::Phase::Submenu(label.clone()));
+            let sub_started = std::time::Instant::now();
             let self_emptied = init_ext_submenu(cm2, cm3, info.hSubMenu, pos);
+            let sub_ms = sub_started.elapsed().as_millis() as u64;
+            if sub_ms >= crate::shell_host::learned::SLOW_SUBMENU_MS
+                && !norm.is_empty()
+                && norm != "send to"
+                && norm != "new"
+                && !slow_seen.contains(&norm)
+            {
+                slow_seen.push(norm);
+            }
             if self_emptied {
                 continue;
             }
@@ -2956,7 +2987,7 @@ unsafe fn read_ext_hmenu(
     tidy_entries(out)
 }
 
-fn invoke_ext_command(session: &ExtSession, win32_id: u32) {
+pub(crate) fn invoke_ext_command(session: &ExtSession, win32_id: u32) {
     if win32_id == 0 {
         return;
     }

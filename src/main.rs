@@ -10,7 +10,11 @@ mod liquid_glass;
 mod pipe_server;
 mod popup_menu;
 mod registry;
+mod shell_host;
 mod shell_menu;
+mod shell_new;
+mod shell_send_to;
+mod shell_sources;
 mod taskbar_menu;
 mod tray;
 mod ui;
@@ -363,6 +367,8 @@ pub(crate) struct LynxMenuApp {
     _menu_opacity_sub: Subscription,
     _pipe_task: Task<()>,
     _more_task: Task<()>,
+    _submenu_task: Task<()>,
+    _send_to_task: Task<()>,
     _taskbar_task: Task<()>,
     _tray_task: Task<()>,
     _restart_task: Option<Task<()>>,
@@ -450,14 +456,17 @@ impl LynxMenuApp {
         explorer_attach::start_watcher();
         let taskbar_rx = taskbar_menu::start(installed && enabled && taskbar_menus);
 
-        let (backend, more_rx) = shell_menu::ShellBackend::start();
+        let (backend, more_rx, submenu_rx, send_to_rx) = shell_menu::ShellBackend::start();
         let shell_backend = Arc::new(backend);
+        // Kick off background ShellNew scan immediately so the first right-click's "New" is hot.
+        let _ = shell_new::cached_or_refresh();
 
         let weak_warm = cx.weak_entity();
         let initial_compact = menu_density.is_compact();
         let initial_rtl = language.is_rtl() && rtl_layout;
         let initial_font = fonts::resolve_font_preference(&font_pref, language, cx).family;
         let initial_profile = config.active_menu_profile();
+        let backend_fill = Arc::clone(&shell_backend);
         popup_menu::warm_up_popup(
             move |handle, cx| {
                 popup_menu::set_menu_theme(&handle, menu_theme, cx);
@@ -485,6 +494,13 @@ impl LynxMenuApp {
                     },
                     cx,
                 );
+                popup_menu::set_fill_submenu_callback(
+                    &handle,
+                    move |seq, norm_label, _| {
+                        backend_fill.fill_submenu(seq, norm_label);
+                    },
+                    cx,
+                );
                 popup_menu::sync_popup_theme(&handle, cx);
                 let _ = weak_warm.update(cx, |app, cx| {
                     app.popup_window = Some(handle);
@@ -504,8 +520,36 @@ impl LynxMenuApp {
                             update.top_actions,
                             update.items,
                             update.classic_items,
+                            update.lazy_submenus,
                             cx,
                         );
+                    }
+                });
+            }
+        });
+
+        let submenu_task = cx.spawn(async move |this, cx| {
+            while let Ok(update) = submenu_rx.recv().await {
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(handle) = app.popup_window.as_ref() {
+                        popup_menu::apply_lazy_submenu(
+                            handle,
+                            update.seq,
+                            update.norm_label,
+                            update.children,
+                            cx,
+                        );
+                    }
+                });
+            }
+        });
+
+        let send_to_task = cx.spawn(async move |this, cx| {
+            while let Ok(update) = send_to_rx.recv().await {
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(handle) = app.popup_window.as_ref() {
+                        let (entry, _, zip_id) = shell_send_to::build_submenu(&update.targets);
+                        popup_menu::apply_send_to_update(handle, update.seq, entry, zip_id, cx);
                     }
                 });
             }
@@ -746,6 +790,8 @@ impl LynxMenuApp {
             _menu_opacity_sub: menu_opacity_sub,
             _pipe_task: pipe_task,
             _more_task: more_task,
+            _submenu_task: submenu_task,
+            _send_to_task: send_to_task,
             _taskbar_task: taskbar_task,
             _tray_task: tray_task,
             _restart_task: None,
@@ -773,6 +819,7 @@ impl LynxMenuApp {
 
     pub(crate) fn quit_app(&mut self, cx: &mut Context<Self>) {
         self.force_quit.store(true, Ordering::Release);
+        self.shell_backend.shutdown();
         self.tray.shutdown();
         cx.quit();
     }
@@ -936,10 +983,9 @@ impl LynxMenuApp {
         .detach();
     }
 
-    fn handle_pre_show(&mut self, seq: u64, x: i32, y: i32, cx: &mut Context<Self>) {
-        if let Some(handle) = self.popup_window.as_ref() {
-            popup_menu::pre_show_popup(handle, seq, x, y, cx);
-        }
+    fn handle_pre_show(&mut self, _seq: u64, _x: i32, _y: i32, _cx: &mut Context<Self>) {
+        // Explorer invokes DllGetClassObject on left-clicks and selection updates for its command
+        // bar; ignore speculative PreShow so the loading skeleton never flashes without a right-click.
     }
 
     fn handle_show_menu(
@@ -1623,6 +1669,14 @@ impl Render for LynxMenuApp {
 }
 
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == shell_host::HOST_ARG)
+    {
+        shell_host::run_host();
+        return;
+    }
+
     let cfg = config::Config::load();
     if cfg.auto_startup {
         let _ = registry::sync_auto_startup(true);

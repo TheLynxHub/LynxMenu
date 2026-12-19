@@ -219,7 +219,11 @@ extern "system" fn DllGetClassObject(
                 menu_hook::ensure_defview_subclassed(None);
             }
             menu_hook::arm_fallback();
-            menu_hook::maybe_send_pre_show(!in_exp);
+            // Never fire PreShow inside explorer.exe: Win11 calls DllGetClassObject on left-clicks
+            // and selection changes for its command bar, and WM_CONTEXTMENU already opens instantly.
+            if !in_exp {
+                menu_hook::maybe_send_pre_show(true);
+            }
         }
         trace(&format!("DllGetClassObject explorer={in_exp} intercept={intercept}"));
         E_NOTIMPL
