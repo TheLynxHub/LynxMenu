@@ -35,6 +35,12 @@ pub const REG_CLOSE_TO_TRAY_VALUE: &str = "CloseToTray";
 /// Per-user Windows startup Run key and value name.
 pub const REG_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub const REG_RUN_VALUE_NAME: &str = "LynxMenu";
+/// Windows Apps & Features (Add or Remove Programs) Uninstall registry subkey (under HKCU or HKLM).
+pub const REG_UNINSTALL_SUBKEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LynxMenu";
+/// Display metadata used by the installer and Windows Apps & Features.
+pub const APP_NAME: &str = "LynxMenu";
+pub const APP_PUBLISHER: &str = "LynxMenu";
 
 /// Per-user COM registration keys under `HKCU\Software\Classes` (no Admin required).
 /// Pairs of `(CLSID key, InprocServer32 subkey)`.

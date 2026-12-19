@@ -6,6 +6,7 @@ mod fonts;
 mod heroui;
 mod i18n;
 mod icons;
+mod installer;
 mod liquid_glass;
 mod pipe_server;
 mod popup_menu;
@@ -63,7 +64,7 @@ actions!(
 
 const APP_ICON_ICO: &[u8] = include_bytes!("../assets/icons/lynxmenu.ico");
 
-fn apply_font_preference(
+pub(crate) fn apply_font_preference(
     pref: &config::FontPreference,
     lang: i18n::Language,
     popup_window: Option<&popup_menu::PopupWindow>,
@@ -80,7 +81,7 @@ fn apply_font_preference(
     resolved
 }
 
-fn apply_theme_preference(
+pub(crate) fn apply_theme_preference(
     pref: registry::ThemePreference,
     window: Option<&mut Window>,
     cx: &mut App,
@@ -100,7 +101,7 @@ fn apply_theme_preference(
     });
 }
 
-fn set_window_dark_titlebar(window: &Window, dark: bool) {
+pub(crate) fn set_window_dark_titlebar(window: &Window, dark: bool) {
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
     };
@@ -127,7 +128,7 @@ fn set_window_dark_titlebar(window: &Window, dark: bool) {
     }
 }
 
-fn extract_hwnd_raw(window: &Window) -> isize {
+pub(crate) fn extract_hwnd_raw(window: &Window) -> isize {
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return 0;
     };
@@ -173,7 +174,7 @@ fn hide_main_window(hwnd_raw: isize, cx: &App) {
         .detach();
 }
 
-fn set_window_app_icon(window: &Window) {
+pub(crate) fn set_window_app_icon(window: &Window) {
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
     };
@@ -218,7 +219,7 @@ fn set_window_app_icon(window: &Window) {
     }
 }
 
-fn language_select_items(active: i18n::Language) -> Vec<String> {
+pub(crate) fn language_select_items(active: i18n::Language) -> Vec<String> {
     i18n::LanguagePreference::ALL
         .iter()
         .map(|pref| pref.display_label(active))
@@ -307,7 +308,7 @@ fn build_font_select_options(
     (options, labels, selected)
 }
 
-fn decode_brand_icon(cx: &App) -> Option<Arc<RenderImage>> {
+pub(crate) fn decode_brand_icon(cx: &App) -> Option<Arc<RenderImage>> {
     Image::from_bytes(ImageFormat::Ico, APP_ICON_ICO.to_vec())
         .to_image_data(cx.svg_renderer())
         .ok()
@@ -1806,6 +1807,11 @@ fn main() {
         .is_some_and(|a| a == shell_host::HOST_ARG)
     {
         shell_host::run_host();
+        return;
+    }
+
+    if let Some(opts) = installer::detect_invocation() {
+        installer::run_entrypoint(opts);
         return;
     }
 

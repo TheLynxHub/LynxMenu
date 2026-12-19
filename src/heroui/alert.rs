@@ -5,9 +5,10 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Size, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, App, ClickEvent, ElementId, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px, relative,
+    Animation, AnimationExt as _, AnyElement, App, ClickEvent, ElementId, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
+    prelude::FluentBuilder as _, px, relative,
 };
 
 use super::button::{HeroButton, HeroSize};
@@ -57,6 +58,7 @@ pub struct HeroAlert {
     title: Option<SharedString>,
     description: SharedString,
     surface_opacity: Option<f32>,
+    action: Option<AnyElement>,
     on_close: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 }
 
@@ -71,6 +73,7 @@ impl HeroAlert {
             title: None,
             description: description.into(),
             surface_opacity: None,
+            action: None,
             on_close: None,
         }
     }
@@ -108,6 +111,11 @@ impl HeroAlert {
 
     pub fn surface_opacity(mut self, alpha: f32) -> Self {
         self.surface_opacity = Some(alpha.clamp(0.0, 1.0));
+        self
+    }
+
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.action = Some(action.into_any_element());
         self
     }
 
@@ -200,6 +208,9 @@ impl gpui_kit::RenderOnce for HeroAlert {
                             ),
                     ),
             )
+            .when_some(self.action, |this, action| {
+                this.child(div().flex_shrink_0().self_center().child(action))
+            })
             .when_some(self.on_close, |this, on_close| {
                 this.child(
                     HeroButton::new("hero-alert-close")

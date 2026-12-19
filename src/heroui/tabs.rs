@@ -3,11 +3,13 @@ use std::{cell::RefCell, rc::Rc};
 use gpui_kit::base::{
     ElementExt as _, LogicalStyledExt as _, Tab as BaseTab, Tabs as BaseTabs, motion::transition,
 };
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, h_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, h_flex, tooltip::Tooltip,
+};
 use gpui_kit::{
     App, Axis, Bounds, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px,
-    relative,
+    Pixels, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
+    prelude::FluentBuilder as _, px, relative,
 };
 
 use super::tokens::{HeroMotion, HeroTokens};
@@ -34,6 +36,7 @@ pub struct HeroTabItem {
     id: ElementId,
     label: SharedString,
     icon: Option<Icon>,
+    tooltip: Option<SharedString>,
     selected: bool,
     disabled: bool,
 }
@@ -45,6 +48,7 @@ impl HeroTabItem {
             id: id.into(),
             label: label.into(),
             icon: None,
+            tooltip: None,
             selected: false,
             disabled: false,
         }
@@ -52,6 +56,11 @@ impl HeroTabItem {
 
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
         self
     }
 
@@ -272,6 +281,7 @@ impl gpui_kit::RenderOnce for HeroTabs {
             );
             let bounds_for_tab = bounds_rc.clone();
 
+            let has_label = !item.label.is_empty();
             let tab = BaseTab::new(item.id)
                 .selected(selected)
                 .disabled(disabled)
@@ -284,7 +294,8 @@ impl gpui_kit::RenderOnce for HeroTabs {
                 })
                 .relative()
                 .h(tab_h)
-                .px(tab_px)
+                .when(has_label, |this| this.px(tab_px))
+                .when(!has_label, |this| this.px_2())
                 .text_size(text_px)
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .line_height(relative(1.1))
@@ -302,6 +313,9 @@ impl gpui_kit::RenderOnce for HeroTabs {
                 })
                 .when(!selected && !disabled, |this| {
                     this.hover(|s| s.opacity(0.75))
+                })
+                .when_some(item.tooltip, |this, tip| {
+                    this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 })
                 .when_some(on_select, |this, handler| {
                     this.on_click(move |_, window, cx| handler(&ix, window, cx))
@@ -331,14 +345,15 @@ impl gpui_kit::RenderOnce for HeroTabs {
                 })
                 .child(
                     h_flex()
+                        .when(self.full_width, |this| this.w_full())
                         .flex_row_dir(cx)
                         .items_center()
                         .justify_center()
-                        .gap_1p5()
+                        .when(has_label, |this| this.gap_1p5())
                         .when_some(item.icon, |this, icon| {
                             this.child(icon.with_size(Size::Small).flex_shrink_0())
                         })
-                        .child(item.label),
+                        .when(has_label, |this| this.child(item.label)),
                 );
 
             list = list.child(tab);

@@ -202,7 +202,9 @@ impl gpui_kit::RenderOnce for HeroCheckbox {
             if self.invalid && !filled {
                 tokens.danger
             } else if is_hovered && !filled {
-                tokens.field_border_hover
+                tokens.field_border_focus
+            } else if !filled {
+                tokens.border_secondary
             } else {
                 tokens.field_border_hover.opacity(0.0)
             },

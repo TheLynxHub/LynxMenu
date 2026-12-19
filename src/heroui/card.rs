@@ -157,6 +157,7 @@ pub struct HeroCard {
     style: StyleRefinement,
     variant: HeroSurfaceVariant,
     surface_opacity: Option<f32>,
+    compact: bool,
     title: Option<SharedString>,
     description: Option<SharedString>,
     rows: Vec<AnyElement>,
@@ -170,11 +171,17 @@ impl HeroCard {
             style: StyleRefinement::default(),
             variant: HeroSurfaceVariant::Default,
             surface_opacity: None,
+            compact: false,
             title: None,
             description: None,
             rows: Vec::new(),
             footer: None,
         }
+    }
+
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
     }
 
     pub fn variant(mut self, variant: HeroSurfaceVariant) -> Self {
@@ -276,7 +283,14 @@ impl gpui_kit::RenderOnce for HeroCard {
                     .when(ix > 0 || has_header, |this| {
                         this.child(div().w_full().px_4().child(HeroSeparator::horizontal()))
                     })
-                    .child(div().w_full().px_4().py_3p5().child(row))
+                    .child(
+                        div()
+                            .w_full()
+                            .px_4()
+                            .when(self.compact, |this| this.py_2p5())
+                            .when(!self.compact, |this| this.py_3p5())
+                            .child(row),
+                    )
             }))
             .when_some(self.footer, |this, footer| {
                 this.child(
@@ -308,6 +322,7 @@ impl HeroDescriptionItem {
 /// HeroUI-styled key-value list inside a [`HeroCard`] surface.
 #[derive(IntoElement)]
 pub struct HeroDescriptionList {
+    style: StyleRefinement,
     items: Vec<HeroDescriptionItem>,
     surface_opacity: Option<f32>,
     label_width: gpui_kit::Pixels,
@@ -316,6 +331,7 @@ pub struct HeroDescriptionList {
 impl HeroDescriptionList {
     pub fn new() -> Self {
         Self {
+            style: StyleRefinement::default(),
             items: Vec::new(),
             surface_opacity: None,
             label_width: px(168.),
@@ -338,15 +354,22 @@ impl HeroDescriptionList {
     }
 }
 
+impl Styled for HeroDescriptionList {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
 impl gpui_kit::RenderOnce for HeroDescriptionList {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = HeroTokens::for_theme(cx.theme());
         let label_width = self.label_width;
 
-        let mut card = HeroCard::new();
+        let mut card = HeroCard::new().compact(true);
         if let Some(alpha) = self.surface_opacity {
             card = card.surface_opacity(alpha);
         }
+        *card.style() = self.style;
 
         for item in self.items {
             card = card.row(
