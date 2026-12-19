@@ -13,12 +13,13 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Background, Bounds, BoxShadow,
-    Context, Entity, FocusHandle, FontWeight, HighlightStyle, Hsla, Image, ImageFormat,
-    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
-    MouseUpEvent, ObjectFit, ParentElement as _, Render, RenderImage, Rgba, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText,
-    Subscription, Task, UnderlineStyle, WeakEntity, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, ease_out_quint, hsla, img, point,
+    Context, CursorStyle, Entity, FocusHandle, FontWeight, HighlightStyle, Hsla, Image,
+    ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseUpEvent, ObjectFit,
+    ParentElement as _, Render, RenderImage, Rgba, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, Subscription,
+    Task, UnderlineStyle, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, div, ease_out_quint, hsla, img, point,
     prelude::FluentBuilder as _, px, size, transparent_black,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -26,7 +27,7 @@ use lynxmenu_protocol::{
     MenuEntry, MenuIcon, MenuRequest, TPM_ALIGN_BOTTOM, TPM_ALIGN_CENTER, TPM_ALIGN_RIGHT,
     TPM_ALIGN_VCENTER, TopAction,
 };
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMNCRP_DISABLED,
     DWMNCRP_USEWINDOWSTYLE, DWMSBT_AUTO, DWMSBT_TRANSIENTWINDOW, DWMWA_BORDER_COLOR, DWMWA_CLOAK,
@@ -44,18 +45,20 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_MOUSE, SendInput, VK_LBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect, HWND_TOPMOST, SW_HIDE,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    WM_NCACTIVATE,
+    CallWindowProcW, CreateCursor, GWLP_WNDPROC, GetClientRect, GetCursorPos, GetForegroundWindow,
+    GetWindowRect, HCURSOR, HTCLIENT, HWND_TOPMOST, IDC_ARROW, LoadCursorW, SW_HIDE,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SendMessageW, SetCursor, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_NCACTIVATE, WM_SETCURSOR, WNDPROC,
 };
 use windows::core::{BOOL, w};
-use windows::Win32::Foundation::{LPARAM, WPARAM};
 
 use crate::shell_menu::CMD_SHOW_MORE_OPTIONS;
 
 const MAX_LEVELS: usize = 4;
 const BASE_MENU_WIDTH: f32 = 220.0;
 const MIN_SUBMENU_WIDTH: f32 = 120.0;
+const MIN_EDIT_SUBMENU_WIDTH: f32 = 176.0;
+const MIN_EDIT_ROOT_WIDTH: f32 = 248.0;
 const MAX_MENU_WIDTH: f32 = 328.0;
 const TOP_BAR_HEIGHT: f32 = 54.0;
 const ROW_HEIGHT: f32 = 30.0;
@@ -321,6 +324,50 @@ const EDIT_CREATE_ROW_HEIGHT: f32 = 32.0;
 const EDIT_EMPTY_SUBMENU_HEIGHT: f32 = 44.0;
 const EDIT_RELEASE_Z_MS: u64 = 320;
 const DRAG_THRESHOLD_PX: f32 = 4.0;
+const EDIT_PILL_H: f32 = 26.0;
+const EDIT_PILL_PAD: f32 = 8.0;
+
+fn edit_pill_width(label: &str) -> f32 {
+    (78.0 + label.chars().count() as f32 * 6.5).clamp(102.0, 168.0)
+}
+
+fn place_edit_pill_rect(
+    root_rect: (i32, i32, i32, i32),
+    scale: f32,
+    work: RECT,
+    rtl: bool,
+    pill_w_logical: f32,
+) -> (i32, i32, i32, i32) {
+    let (rx, ry, rw, rh) = root_rect;
+    let vis_w = (pill_w_logical * scale).ceil() as i32;
+    let vis_h = (EDIT_PILL_H * scale).ceil() as i32;
+    let pad_px = (EDIT_PILL_PAD * scale).round() as i32;
+    let half_w = vis_w / 2;
+    let half_h = vis_h / 2;
+
+    // Center the visible pill directly on the outer bottom-right corner (bottom-left in RTL).
+    let mut vis_x = if rtl {
+        rx - half_w
+    } else {
+        rx + rw - half_w
+    };
+    let max_x = (work.right - vis_w).max(work.left);
+    vis_x = vis_x.clamp(work.left, max_x);
+
+    let bottom_corner_y = ry + rh - half_h;
+    let vis_y = if bottom_corner_y + vis_h <= work.bottom {
+        bottom_corner_y
+    } else {
+        (ry - half_h).max(work.top)
+    };
+
+    (
+        vis_x - pad_px,
+        vis_y - pad_px,
+        vis_w + pad_px * 2,
+        vis_h + pad_px * 2,
+    )
+}
 
 /// Handle to the pre-warmed cascading popup window pool (root + up to 3 nested submenu levels).
 pub type PopupWindow = Entity<PopupCoordinator>;
@@ -361,11 +408,45 @@ pub fn warm_up_popup(
                 let hwnd = HWND(hwnd_raw as *mut _);
                 configure_persistent_dwm(hwnd);
                 apply_dwm_theme(hwnd, cx.theme().is_dark(), crate::config::MenuTheme::Windows11);
+                install_grab_cursor_subclass(hwnd);
             }
             cx.new(|cx| MenuPanelView::new(level, hwnd_raw, coord_for_view, weak_coord, window, cx))
         });
         open_tasks.push((level, task));
     }
+
+    let pill_coord = coordinator.clone();
+    let pill_options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds {
+            origin: point(px(-10000.), px(-10000.)),
+            size: size(
+                px(108.0 + EDIT_PILL_PAD * 2.0),
+                px(EDIT_PILL_H + EDIT_PILL_PAD * 2.0),
+            ),
+        })),
+        titlebar: None,
+        focus: false,
+        show: false,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Blurred,
+        ..Default::default()
+    };
+    let pill_task = cx.open_window(pill_options, move |window, cx| {
+        let hwnd_raw = extract_hwnd_raw(window);
+        if hwnd_raw != 0 {
+            let hwnd = HWND(hwnd_raw as *mut _);
+            configure_persistent_dwm(hwnd);
+            // Transparent DirectComposition canvas so the pill floats with a clean drop shadow.
+            apply_dwm_theme(hwnd, cx.theme().is_dark(), crate::config::MenuTheme::Minimalist);
+        }
+        cx.new(|_| EditPillView {
+            hwnd_raw,
+            coordinator: pill_coord,
+        })
+    });
 
     cx.spawn(async move |cx| {
         for (level, task) in open_tasks {
@@ -407,6 +488,14 @@ pub fn warm_up_popup(
                     });
                 });
             }
+        }
+        if let Ok(pill_handle) = pill_task.await {
+            let _ = cx.update(|cx| {
+                let hwnd_raw = pill_handle.read_with(cx, |v, _| v.hwnd_raw).unwrap_or(0);
+                coordinator.update(cx, |coord, _| {
+                    coord.edit_pill = Some((pill_handle, hwnd_raw));
+                });
+            });
         }
         let _ = cx.update(|cx| on_ready(coordinator, cx));
     })
@@ -607,10 +696,27 @@ pub fn set_menu_profile(handle: &PopupWindow, profile: crate::config::MenuProfil
     });
 }
 
-/// Controls whether the `Edit menu` footer button is shown at the bottom of the root menu (`Ctrl+E` always works).
-pub fn set_show_edit_button(handle: &PopupWindow, show: bool, cx: &mut App) {
+/// Controls how the Edit menu trigger is shown on normal context menus.
+pub fn set_edit_button_mode(
+    handle: &PopupWindow,
+    mode: crate::config::EditButtonMode,
+    cx: &mut App,
+) {
     handle.update(cx, |coord, cx| {
-        coord.show_edit_button = show;
+        coord.edit_button_mode = mode;
+        if mode == crate::config::EditButtonMode::Disabled && coord.edit_mode {
+            coord.edit_mode = false;
+            coord.creating_submenu = false;
+            coord.drag_state = None;
+            coord.last_released = None;
+            coord._drag_task = None;
+            GRIP_HOVERED.store(false, Ordering::Release);
+            set_grab_cursor_mode(GRAB_CURSOR_DEFAULT);
+            coord.sync_edit_pill(cx);
+            coord.rebuild_levels_from_raw(cx);
+            return;
+        }
+        coord.sync_edit_pill(cx);
         cx.notify();
     });
 }
@@ -1360,8 +1466,15 @@ fn estimate_width(
     is_root: bool,
     show_keycaps: bool,
     menu_theme: crate::config::MenuTheme,
+    edit_mode: bool,
 ) -> f32 {
-    let mut w = if is_root {
+    let mut w = if edit_mode {
+        if is_root {
+            MIN_EDIT_ROOT_WIDTH
+        } else {
+            MIN_EDIT_SUBMENU_WIDTH
+        }
+    } else if is_root {
         BASE_MENU_WIDTH
     } else {
         MIN_SUBMENU_WIDTH
@@ -1371,7 +1484,7 @@ fn estimate_width(
         w = w.max(top_actions.len() as f32 * 64.0 + 8.0);
     }
 
-    let (theme_extra_x, char_w) = match menu_theme {
+    let (theme_extra_x, base_char_w) = match menu_theme {
         crate::config::MenuTheme::Windows11 => (0.0, 6.6),
         crate::config::MenuTheme::Lynx => (8.0, 6.6),
         crate::config::MenuTheme::LiquidGlass => (20.0, 6.6),
@@ -1381,11 +1494,17 @@ fn estimate_width(
         crate::config::MenuTheme::Minimalist => (10.0, 6.6),
         crate::config::MenuTheme::TerminalMono => (16.0, 7.9),
     };
+    let char_w = if edit_mode { base_char_w + 0.5 } else { base_char_w };
     let leading_chrome = theme_extra_x
-        + match panel_leading_layout(entries) {
-            LeadingLayout::None => 32.0,
-            LeadingLayout::Single => 56.0,
-            LeadingLayout::CheckAndIcon => 82.0,
+        + if edit_mode {
+            // Grip (14 + 10) + guaranteed icon slot (16 + 10) + row padding/margins/border.
+            88.0
+        } else {
+            match panel_leading_layout(entries) {
+                LeadingLayout::None => 32.0,
+                LeadingLayout::Single => 56.0,
+                LeadingLayout::CheckAndIcon => 82.0,
+            }
         };
 
     for entry in entries {
@@ -1396,10 +1515,14 @@ fn estimate_width(
                 mnemonic,
                 ..
             } => {
-                let sc_w = shortcut
-                    .as_deref()
-                    .map_or(0.0, |s| s.chars().count() as f32 * 6.5 + 24.0);
-                let cap_w = if show_keycaps && mnemonic.is_some() {
+                let sc_w = if edit_mode {
+                    0.0
+                } else {
+                    shortcut
+                        .as_deref()
+                        .map_or(0.0, |s| s.chars().count() as f32 * 6.5 + 24.0)
+                };
+                let cap_w = if !edit_mode && show_keycaps && mnemonic.is_some() {
                     24.0
                 } else {
                     0.0
@@ -1409,13 +1532,14 @@ fn estimate_width(
             MenuEntry::Submenu {
                 label, mnemonic, ..
             } => {
-                // Extra 20px for right chevron.
-                let cap_w = if show_keycaps && mnemonic.is_some() {
+                // Extra 20px for chevron, or 42px in edit mode to fit custom submenu delete button.
+                let trailing_w = if edit_mode { 42.0 } else { 20.0 };
+                let cap_w = if !edit_mode && show_keycaps && mnemonic.is_some() {
                     24.0
                 } else {
                     0.0
                 };
-                leading_chrome + 20.0 + label.chars().count() as f32 * char_w + cap_w
+                leading_chrome + trailing_w + label.chars().count() as f32 * char_w + cap_w
             }
             MenuEntry::Separator => 0.0,
         };
@@ -1424,7 +1548,7 @@ fn estimate_width(
         }
     }
 
-    let max_w = match menu_theme {
+    let base_max_w = match menu_theme {
         crate::config::MenuTheme::LiquidGlass => MAX_MENU_WIDTH + 16.0,
         crate::config::MenuTheme::SpatialUi | crate::config::MenuTheme::BentoGrid => {
             MAX_MENU_WIDTH + 24.0
@@ -1433,7 +1557,15 @@ fn estimate_width(
         crate::config::MenuTheme::TerminalMono => MAX_MENU_WIDTH + 48.0,
         _ => MAX_MENU_WIDTH,
     };
-    w.clamp(MIN_SUBMENU_WIDTH, max_w).ceil()
+    let max_w = if edit_mode { base_max_w + 48.0 } else { base_max_w };
+    let min_w = if edit_mode && !is_root {
+        MIN_EDIT_SUBMENU_WIDTH
+    } else if edit_mode {
+        MIN_EDIT_ROOT_WIDTH
+    } else {
+        MIN_SUBMENU_WIDTH
+    };
+    w.clamp(min_w, max_w).ceil()
 }
 
 fn top_bar_total_height(top_actions: &[TopAction], metrics: MenuMetrics) -> f32 {
@@ -1822,16 +1954,212 @@ fn build_edit_rows(items: &[MenuEntry], images: &[Option<Arc<RenderImage>>]) -> 
     rows
 }
 
-fn render_drag_grip(color: Hsla) -> AnyElement {
+const GRAB_CURSOR_DEFAULT: u8 = 0;
+const GRAB_CURSOR_OPEN: u8 = 1;
+const GRAB_CURSOR_CLOSED: u8 = 2;
+
+static GRAB_CURSOR_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static GRIP_HOVERED: AtomicBool = AtomicBool::new(false);
+
+fn prev_wndprocs() -> &'static std::sync::Mutex<HashMap<isize, isize>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<HashMap<isize, isize>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn compile_cursor_masks(rows: &[&str]) -> ([u8; 128], [u8; 128]) {
+    let mut and_mask = [0xFFu8; 128];
+    let mut xor_mask = [0x00u8; 128];
+    let row_offset = (32 - rows.len()) / 2;
+    for (r, line) in rows.iter().enumerate() {
+        let y = row_offset + r;
+        if y >= 32 {
+            break;
+        }
+        let col_offset = (32 - line.chars().count()) / 2;
+        for (c, ch) in line.chars().enumerate() {
+            let x = col_offset + c;
+            if x >= 32 {
+                break;
+            }
+            let byte_idx = y * 4 + (x / 8);
+            let bit = 1u8 << (7 - (x % 8));
+            match ch {
+                '#' => {
+                    // Opaque black outline (AND=0, XOR=0).
+                    and_mask[byte_idx] &= !bit;
+                }
+                'W' => {
+                    // Opaque white fill (AND=0, XOR=1).
+                    and_mask[byte_idx] &= !bit;
+                    xor_mask[byte_idx] |= bit;
+                }
+                _ => {}
+            }
+        }
+    }
+    (and_mask, xor_mask)
+}
+
+fn create_ascii_cursor(rows: &[&str], hotspot_x: i32, hotspot_y: i32) -> isize {
+    let (and_mask, xor_mask) = compile_cursor_masks(rows);
+    let Ok(cur) = (unsafe {
+        CreateCursor(
+            None,
+            hotspot_x,
+            hotspot_y,
+            32,
+            32,
+            and_mask.as_ptr() as *const _,
+            xor_mask.as_ptr() as *const _,
+        )
+    }) else {
+        return 0;
+    };
+    cur.0 as isize
+}
+
+fn open_hand_cursor() -> Option<HCURSOR> {
+    static OPEN: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    const ROWS: &[&str] = &[
+        ".......##.......",
+        "......#WW#.#....",
+        "....##WWWW#W#...",
+        "...#WW#WWW#W#...",
+        "...#WW#WWW#W##..",
+        "...#WW#WWW#W#W#.",
+        "....#W#WWW#W#W#.",
+        ".##.#WWWWWWWW#W#",
+        "#WW##WWWWWWWWW#.",
+        "#WWW#WWWWWWWWW#.",
+        ".#WWWWWWWWWWWW#.",
+        "..#WWWWWWWWWW#..",
+        "...#WWWWWWWWW#..",
+        "...#WWWWWWWW#...",
+        "....#WWWWWWW#...",
+        "....#WWWWWW#....",
+        ".....######.....",
+    ];
+    let raw = *OPEN.get_or_init(|| create_ascii_cursor(ROWS, 15, 15));
+    (raw != 0).then_some(HCURSOR(raw as *mut _))
+}
+
+fn closed_hand_cursor() -> Option<HCURSOR> {
+    static CLOSED: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    const ROWS: &[&str] = &[
+        "....##.##.##....",
+        "...#WW#WW#WW##..",
+        "...#WW#WW#WW#W#.",
+        ".##WWWWWWWWWWW#.",
+        "#WW#WWWWWWWWWW#.",
+        "#WWW#WWWWWWWWW#.",
+        ".#WWWWWWWWWWWW#.",
+        "..#WWWWWWWWWW#..",
+        "...#WWWWWWWWW#..",
+        "...#WWWWWWWW#...",
+        "....#WWWWWWW#...",
+        "....#WWWWWW#....",
+        ".....######.....",
+    ];
+    let raw = *CLOSED.get_or_init(|| create_ascii_cursor(ROWS, 15, 15));
+    (raw != 0).then_some(HCURSOR(raw as *mut _))
+}
+
+fn apply_grab_cursor_now(mode: u8) {
+    let cur = match mode {
+        GRAB_CURSOR_OPEN => open_hand_cursor(),
+        GRAB_CURSOR_CLOSED => closed_hand_cursor(),
+        _ => unsafe { LoadCursorW(None, IDC_ARROW).ok() },
+    };
+    if let Some(c) = cur {
+        unsafe {
+            SetCursor(Some(c));
+        }
+    }
+}
+
+fn set_grab_cursor_mode(mode: u8) {
+    GRAB_CURSOR_STATE.store(mode, Ordering::Release);
+    apply_grab_cursor_now(mode);
+}
+
+unsafe extern "system" fn grab_cursor_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_SETCURSOR && (lparam.0 as u32 & 0xFFFF) == HTCLIENT {
+        match GRAB_CURSOR_STATE.load(Ordering::Acquire) {
+            GRAB_CURSOR_OPEN => {
+                if let Some(c) = open_hand_cursor() {
+                    unsafe { SetCursor(Some(c)) };
+                    return LRESULT(1);
+                }
+            }
+            GRAB_CURSOR_CLOSED => {
+                if let Some(c) = closed_hand_cursor() {
+                    unsafe { SetCursor(Some(c)) };
+                    return LRESULT(1);
+                }
+            }
+            _ => {}
+        }
+    }
+    let prev = prev_wndprocs()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&(hwnd.0 as isize)).copied())
+        .unwrap_or(0);
+    if prev != 0 {
+        let proc: WNDPROC = unsafe { std::mem::transmute(prev) };
+        unsafe { CallWindowProcW(proc, hwnd, msg, wparam, lparam) }
+    } else {
+        LRESULT(0)
+    }
+}
+
+fn install_grab_cursor_subclass(hwnd: HWND) {
+    let key = hwnd.0 as isize;
+    if let Ok(mut map) = prev_wndprocs().lock()
+        && !map.contains_key(&key)
+    {
+        let prev = unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, grab_cursor_wndproc as *const () as isize)
+        };
+        if prev != 0 {
+            map.insert(key, prev);
+        }
+    }
+}
+
+fn render_drag_grip(id: (&'static str, u64), color: Hsla, is_grabbing: bool) -> AnyElement {
     let dot = || div().size(px(2.5)).rounded_full().bg(color);
     let col = || v_flex().gap(px(2.5)).child(dot()).child(dot()).child(dot());
     h_flex()
+        .id(id)
         .w(px(14.))
         .h(px(16.))
         .flex_shrink_0()
         .items_center()
         .justify_center()
         .gap(px(2.5))
+        .cursor(if is_grabbing {
+            CursorStyle::ClosedHand
+        } else {
+            CursorStyle::OpenHand
+        })
+        .on_hover(|hovered, _, _| {
+            GRIP_HOVERED.store(*hovered, Ordering::Release);
+            let cur = GRAB_CURSOR_STATE.load(Ordering::Acquire);
+            if cur != GRAB_CURSOR_CLOSED {
+                set_grab_cursor_mode(if *hovered {
+                    GRAB_CURSOR_OPEN
+                } else {
+                    GRAB_CURSOR_DEFAULT
+                });
+            }
+        })
         .child(col())
         .child(col())
         .into_any_element()
@@ -2072,6 +2400,7 @@ enum SessionMode {
 
 pub struct PopupCoordinator {
     panels: [Option<PanelSlot>; MAX_LEVELS],
+    edit_pill: Option<(WindowHandle<EditPillView>, isize)>,
     mode: SessionMode,
     reply: Option<mpsc::SyncSender<u32>>,
     last_logical_height: f32,
@@ -2093,9 +2422,10 @@ pub struct PopupCoordinator {
     open_seqs: [u64; MAX_LEVELS],
     accent_palette: Option<crate::registry::WindowsAccentPalette>,
     profile: crate::config::MenuProfile,
-    show_edit_button: bool,
+    edit_button_mode: crate::config::EditButtonMode,
     on_profile_changed: Option<Rc<dyn Fn(crate::config::MenuProfile, &mut App)>>,
     edit_mode: bool,
+    ctrl_held: bool,
     creating_submenu: bool,
     drag_state: Option<DragReorderState>,
     last_released: Option<(usize, u64, Instant)>,
@@ -2117,6 +2447,7 @@ impl PopupCoordinator {
     fn new() -> Self {
         Self {
             panels: std::array::from_fn(|_| None),
+            edit_pill: None,
             mode: SessionMode::Hidden,
             reply: None,
             last_logical_height: DEFAULT_LOADING_HEIGHT,
@@ -2138,9 +2469,10 @@ impl PopupCoordinator {
             open_seqs: [0; MAX_LEVELS],
             accent_palette: None,
             profile: crate::config::MenuProfile::default(),
-            show_edit_button: true,
+            edit_button_mode: crate::config::EditButtonMode::HoldCtrl,
             on_profile_changed: None,
             edit_mode: false,
+            ctrl_held: false,
             creating_submenu: false,
             drag_state: None,
             last_released: None,
@@ -2206,12 +2538,70 @@ impl PopupCoordinator {
     }
 
     fn is_own_hwnd(&self, hwnd_raw: isize) -> bool {
-        hwnd_raw != 0
-            && self
-                .panels
-                .iter()
-                .flatten()
-                .any(|slot| slot.hwnd_raw == hwnd_raw)
+        if hwnd_raw == 0 {
+            return false;
+        }
+        if self
+            .edit_pill
+            .as_ref()
+            .is_some_and(|(_, h)| *h == hwnd_raw)
+        {
+            return true;
+        }
+        self.panels
+            .iter()
+            .flatten()
+            .any(|slot| slot.hwnd_raw == hwnd_raw)
+    }
+
+    fn sync_edit_pill(&self, cx: &Context<Self>) {
+        let Some((_, hwnd_raw)) = self.edit_pill.as_ref() else {
+            return;
+        };
+        let hwnd_raw = *hwnd_raw;
+        if hwnd_raw == 0 {
+            return;
+        }
+        let target = if self.edit_button_mode == crate::config::EditButtonMode::HoldCtrl
+            && !self.edit_mode
+            && self.ctrl_held
+            && let SessionMode::Ready { levels, .. } = &self.mode
+            && let Some(root) = levels.first()
+            && can_edit_entries(&root.items)
+        {
+            let s = crate::i18n::active_language().strings();
+            let pill_w = edit_pill_width(s.edit_pill_label);
+            Some(place_edit_pill_rect(
+                root.rect,
+                root.scale,
+                root.work,
+                self.rtl,
+                pill_w,
+            ))
+        } else {
+            None
+        };
+        cx.foreground_executor()
+            .spawn(async move {
+                let hwnd = HWND(hwnd_raw as *mut _);
+                match target {
+                    Some((x, y, w, h)) => unsafe {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            Some(HWND_TOPMOST),
+                            x,
+                            y,
+                            w,
+                            h,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                    },
+                    None => unsafe {
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                    },
+                }
+            })
+            .detach();
     }
 
     fn cancel_pending_reply(&mut self) {
@@ -2324,14 +2714,21 @@ impl PopupCoordinator {
         let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
         let raw_items = req.items;
         let ordered_items = crate::config::apply_menu_layout(raw_items.clone(), &self.profile, false);
-        let logical_width =
-            estimate_width(&req.top_actions, &ordered_items, true, show_keycaps, self.menu_theme);
+        let logical_width = estimate_width(
+            &req.top_actions,
+            &ordered_items,
+            true,
+            show_keycaps,
+            self.menu_theme,
+            false,
+        );
         let logical_height = estimate_height_for_mode(
             &req.top_actions,
             &ordered_items,
             max_menu_height(work, scale),
             metrics,
-            self.show_edit_button && can_edit_entries(&ordered_items),
+            self.edit_button_mode == crate::config::EditButtonMode::Always
+                && can_edit_entries(&ordered_items),
             false,
             false,
             self.compact,
@@ -2359,10 +2756,13 @@ impl PopupCoordinator {
         );
 
         self.edit_mode = false;
+        self.ctrl_held = false;
         self.creating_submenu = false;
         self.drag_state = None;
         self.last_released = None;
         self._drag_task = None;
+        GRIP_HOVERED.store(false, Ordering::Release);
+        set_grab_cursor_mode(GRAB_CURSOR_DEFAULT);
         self.reply = Some(reply);
         crate::taskbar_menu::set_popup_open(true);
         self.mode = SessionMode::Ready {
@@ -2416,7 +2816,7 @@ impl PopupCoordinator {
         let accent_palette = self.accent_palette;
         let menu_opacity = self.menu_opacity;
         let compact = self.compact;
-        let show_edit_button = self.show_edit_button;
+        let edit_button_mode = self.edit_button_mode;
         let edit_mode = self.edit_mode;
         let creating_submenu = self.creating_submenu;
         let is_dragging = self.drag_state.is_some();
@@ -2467,15 +2867,23 @@ impl PopupCoordinator {
                 .and_then(entry_label)
                 .map(str::to_owned);
 
-            let new_w =
-                (estimate_width(&top_actions, &items, true, show_keycaps, menu_theme) * root.scale)
-                    .ceil() as i32;
+            let new_w = (estimate_width(
+                &top_actions,
+                &items,
+                true,
+                show_keycaps,
+                menu_theme,
+                edit_mode,
+            ) * root.scale)
+                .ceil() as i32;
             let new_h = (estimate_height_for_mode(
                 &top_actions,
                 &items,
                 max_menu_height(root.work, root.scale),
                 metrics,
-                edit_mode || (show_edit_button && can_edit_entries(&items)),
+                edit_mode
+                    || (edit_button_mode == crate::config::EditButtonMode::Always
+                        && can_edit_entries(&items)),
                 edit_mode,
                 creating_submenu,
                 compact,
@@ -2547,10 +2955,15 @@ impl PopupCoordinator {
                         ) + scroll_y)
                             .max(0.0);
                         let row_top_px = parent_rect.1 + (row_y * parent_scale).round() as i32;
-                        let child_w =
-                            (estimate_width(&[], &children, false, show_keycaps, menu_theme)
-                                * parent_scale)
-                                .ceil() as i32;
+                        let child_w = (estimate_width(
+                            &[],
+                            &children,
+                            false,
+                            show_keycaps,
+                            menu_theme,
+                            edit_mode,
+                        ) * parent_scale)
+                            .ceil() as i32;
                         let child_h = (estimate_height_for_mode(
                             &[],
                             &children,
@@ -2681,14 +3094,22 @@ impl PopupCoordinator {
             let raw_classic = classic;
             let ordered_classic =
                 crate::config::apply_menu_layout(raw_classic.clone(), &self.profile, false);
-            let w_px = (estimate_width(&[], &ordered_classic, true, show_keycaps, *menu_theme) * scale)
+            let w_px = (estimate_width(
+                &[],
+                &ordered_classic,
+                true,
+                show_keycaps,
+                *menu_theme,
+                false,
+            ) * scale)
                 .ceil() as i32;
             let h_px = (estimate_height_for_mode(
                 &[],
                 &ordered_classic,
                 max_menu_height(work, scale),
                 metrics,
-                self.show_edit_button && can_edit_entries(&ordered_classic),
+                self.edit_button_mode == crate::config::EditButtonMode::Always
+                    && can_edit_entries(&ordered_classic),
                 false,
                 false,
                 *compact,
@@ -2729,6 +3150,7 @@ impl PopupCoordinator {
         };
 
         self.edit_mode = false;
+        self.ctrl_held = false;
         self.creating_submenu = false;
         self.drag_state = None;
         self.last_released = None;
@@ -2985,9 +3407,15 @@ impl PopupCoordinator {
             let row_top_px = parent_rect.1 + (visible_row_y * parent_scale).round() as i32;
 
             let show_keycaps = *hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
-            let child_w =
-                (estimate_width(&[], &children, false, show_keycaps, *menu_theme) * parent_scale)
-                    .ceil() as i32;
+            let child_w = (estimate_width(
+                &[],
+                &children,
+                false,
+                show_keycaps,
+                *menu_theme,
+                edit_mode,
+            ) * parent_scale)
+                .ceil() as i32;
             let child_h = (estimate_height_for_mode(
                 &[],
                 &children,
@@ -3121,10 +3549,13 @@ impl PopupCoordinator {
         self.backdrop = None;
         self.loading_glass = None;
         self.edit_mode = false;
+        self.ctrl_held = false;
         self.creating_submenu = false;
         self.drag_state = None;
         self.last_released = None;
         self._drag_task = None;
+        GRIP_HOVERED.store(false, Ordering::Release);
+        set_grab_cursor_mode(GRAB_CURSOR_DEFAULT);
         self.mode = SessionMode::Hidden;
         crate::taskbar_menu::set_popup_open(false);
         cx.notify();
@@ -3182,10 +3613,13 @@ impl PopupCoordinator {
         self.backdrop = None;
         self.loading_glass = None;
         self.edit_mode = false;
+        self.ctrl_held = false;
         self.creating_submenu = false;
         self.drag_state = None;
         self.last_released = None;
         self._drag_task = None;
+        GRIP_HOVERED.store(false, Ordering::Release);
+        set_grab_cursor_mode(GRAB_CURSOR_DEFAULT);
         self.mode = SessionMode::Hidden;
         crate::taskbar_menu::set_popup_open(false);
         cx.notify();
@@ -3193,6 +3627,9 @@ impl PopupCoordinator {
     }
 
     fn hide_panels_from(&self, from_level: usize, cx: &Context<Self>) {
+        if from_level == 0 {
+            self.sync_edit_pill(cx);
+        }
         for level in from_level..MAX_LEVELS {
             self.queue_hide_panel(level, cx);
         }
@@ -3428,7 +3865,7 @@ impl PopupCoordinator {
         let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
         let edit_mode = self.edit_mode;
         let creating_submenu = self.creating_submenu;
-        let show_edit_button = self.show_edit_button;
+        let edit_button_mode = self.edit_button_mode;
         let compact = self.compact;
         let menu_theme = self.menu_theme;
         let adapt_accent = self.adapt_accent;
@@ -3501,14 +3938,17 @@ impl PopupCoordinator {
                     Vec::new()
                 };
                 let is_root = lvl == 0;
-                let show_footer =
-                    is_root && (edit_mode || (show_edit_button && can_edit_entries(&cur_items)));
+                let show_footer = is_root
+                    && (edit_mode
+                        || (edit_button_mode == crate::config::EditButtonMode::Always
+                            && can_edit_entries(&cur_items)));
                 let new_w = (estimate_width(
                     &panel.top_actions,
                     &cur_items,
                     is_root,
                     show_keycaps,
                     menu_theme,
+                    edit_mode,
                 ) * panel.scale)
                     .ceil() as i32;
                 let new_h = (estimate_height_for_mode(
@@ -3570,8 +4010,22 @@ impl PopupCoordinator {
         cx.notify();
     }
 
+    fn set_ctrl_held(&mut self, held: bool, cx: &mut Context<Self>) {
+        if self.ctrl_held == held {
+            return;
+        }
+        self.ctrl_held = held;
+        if self.edit_button_mode == crate::config::EditButtonMode::HoldCtrl && !self.edit_mode {
+            self.sync_edit_pill(cx);
+            cx.notify();
+        }
+    }
+
     fn toggle_edit_mode(&mut self, cx: &mut Context<Self>) {
         if !self.edit_mode {
+            if self.edit_button_mode == crate::config::EditButtonMode::Disabled {
+                return;
+            }
             let can_open = match &self.mode {
                 SessionMode::Ready { levels, .. } => levels
                     .first()
@@ -3584,10 +4038,16 @@ impl PopupCoordinator {
         }
         self._hover_task = None;
         self.edit_mode = !self.edit_mode;
+        self.ctrl_held = false;
         self.creating_submenu = false;
         self.drag_state = None;
         self.last_released = None;
         self._drag_task = None;
+        if !self.edit_mode {
+            GRIP_HOVERED.store(false, Ordering::Release);
+            set_grab_cursor_mode(GRAB_CURSOR_DEFAULT);
+        }
+        self.sync_edit_pill(cx);
         self.rebuild_levels_from_raw(cx);
     }
 
@@ -3739,6 +4199,7 @@ impl PopupCoordinator {
             insert_idx: idx,
             drop_into_submenu: None,
         });
+        set_grab_cursor_mode(GRAB_CURSOR_CLOSED);
         cx.notify();
 
         // Poll physical screen cursor only while dragging so cross-HWND drags work flawlessly.
@@ -3823,36 +4284,66 @@ impl PopupCoordinator {
         let local_y = (sy - panel_rect.1) as f32 / panel_scale - list_top_logical;
         let target_len = levels[target_level].edit_items.len();
 
-        // Check if hovering the middle 50% of a submenu row (drop-INTO target).
+        // Check if hovering a submenu row (middle 60% = drop-INTO target; near edge waits so
+        // same-panel swaps don't push the submenu away before the cursor reaches its middle).
         let mut drop_into: Option<(usize, String)> = None;
+        let mut block_submenu_swap = false;
         if target_len > 0 && local_y >= 0.0 {
             let hover_idx = ((local_y / stride).floor() as isize).clamp(0, target_len as isize - 1)
                 as usize;
             let in_row_y = local_y - hover_idx as f32 * stride;
-            let is_middle =
-                in_row_y >= metrics.row_height * 0.25 && in_row_y <= metrics.row_height * 0.75;
+            let in_middle =
+                in_row_y >= metrics.row_height * 0.20 && in_row_y <= metrics.row_height * 0.80;
             let row = &levels[target_level].edit_items[hover_idx];
             let is_self = target_level == drag.source_level && row.uid == drag.uid;
-            if is_middle && row.is_submenu && !is_self {
+            if row.is_submenu && !is_self {
                 let parent_path = submenu_path_key(levels, target_level).unwrap_or_default();
                 let cand_path = crate::config::join_menu_path(&parent_path, &row.key);
                 if crate::config::can_move_item(drag_sub_path.as_deref(), &cand_path) {
-                    drop_into = Some((target_level, cand_path));
+                    if in_middle {
+                        drop_into = Some((target_level, cand_path));
+                    } else if target_level == drag.source_level {
+                        // Entering near edge of a submenu: hold position instead of swapping early.
+                        // Only swap past once the cursor crosses the far 20% edge.
+                        let entering_near = (drag.current_idx < hover_idx
+                            && in_row_y < metrics.row_height * 0.20)
+                            || (drag.current_idx > hover_idx
+                                && in_row_y > metrics.row_height * 0.80);
+                        if entering_near {
+                            block_submenu_swap = true;
+                        }
+                    }
                 }
             }
         }
         drag.drop_into_submenu = drop_into;
 
         if target_level == drag.source_level {
-            // Same-panel reorder (pause swaps while hovering the middle of a submenu drop target).
-            if drag.drop_into_submenu.is_none() && target_len >= 2 {
+            // Same-panel reorder (pause swaps while hovering/entering a submenu drop target).
+            if drag.drop_into_submenu.is_none() && !block_submenu_swap && target_len >= 2 {
+                let hover_idx = ((local_y / stride).floor() as isize)
+                    .clamp(0, target_len as isize - 1) as usize;
                 let max_y = edit_list_height(target_len, metrics) - metrics.row_height + 4.0;
                 let drag_dy_logical = (sy - drag.start_screen.1) as f32 / panel_scale;
                 let visual_y = (drag.origin_slot_y + drag_dy_logical).clamp(-4.0, max_y);
                 let center_y = visual_y + metrics.row_height * 0.5;
-                let desired_idx =
+                let mut desired_idx =
                     ((center_y / stride).floor() as isize).clamp(0, target_len as isize - 1)
                         as usize;
+                // Don't swap across a submenu row while the cursor hasn't crossed past it yet.
+                if desired_idx != drag.current_idx && desired_idx == hover_idx {
+                    let hrow = &levels[target_level].edit_items[hover_idx];
+                    if hrow.is_submenu && hrow.uid != drag.uid {
+                        let in_row_y = local_y - hover_idx as f32 * stride;
+                        let past_far = (drag.current_idx < hover_idx
+                            && in_row_y > metrics.row_height * 0.80)
+                            || (drag.current_idx > hover_idx
+                                && in_row_y < metrics.row_height * 0.20);
+                        if !past_far {
+                            desired_idx = drag.current_idx;
+                        }
+                    }
+                }
                 if desired_idx != drag.current_idx {
                     let row = levels[target_level].edit_items.remove(drag.current_idx);
                     levels[target_level].edit_items.insert(desired_idx, row);
@@ -3876,6 +4367,11 @@ impl PopupCoordinator {
         let Some(drag) = self.drag_state.take() else {
             return;
         };
+        set_grab_cursor_mode(if self.edit_mode && GRIP_HOVERED.load(Ordering::Acquire) {
+            GRAB_CURSOR_OPEN
+        } else {
+            GRAB_CURSOR_DEFAULT
+        });
 
         // Click (no drag) on a submenu row toggles that submenu open/closed in Edit Mode.
         if !drag.moved && drag.is_submenu {
@@ -3887,11 +4383,27 @@ impl PopupCoordinator {
             return;
         }
 
+        let src_parent = match &self.mode {
+            SessionMode::Ready { levels, .. } => {
+                submenu_path_key(levels, drag.source_level).unwrap_or_default()
+            }
+            _ => String::new(),
+        };
+
         // Case 1: Dropped INTO a submenu row.
         if let Some((_lvl, target_sub_path)) = drag.drop_into_submenu {
-            self.profile
-                .item_moves
-                .insert(drag.key.clone(), target_sub_path.clone());
+            let moved_custom = drag.is_submenu
+                && crate::config::move_custom_submenu(
+                    &mut self.profile,
+                    &src_parent,
+                    &drag.key,
+                    &target_sub_path,
+                );
+            if !moved_custom {
+                self.profile
+                    .item_moves
+                    .insert(drag.key.clone(), target_sub_path.clone());
+            }
             // Append inside target submenu order if it already has an explicit order.
             if let Some(ord) = self.profile.submenu_orders.get_mut(&target_sub_path) {
                 ord.retain(|k| crate::config::normalize_item_key(k) != drag.key);
@@ -3911,7 +4423,6 @@ impl PopupCoordinator {
                         return;
                     };
                     let p = submenu_path_key(levels, drag.target_level).unwrap_or_default();
-                    let src_parent = submenu_path_key(levels, drag.source_level).unwrap_or_default();
                     let sub_p = drag
                         .is_submenu
                         .then(|| crate::config::join_menu_path(&src_parent, &drag.key));
@@ -3931,9 +4442,18 @@ impl PopupCoordinator {
             }
             let ins = drag.insert_idx.min(dest_keys.len());
             dest_keys.insert(ins, drag.key.clone());
-            self.profile
-                .item_moves
-                .insert(drag.key, dest_path.clone());
+            let moved_custom = drag.is_submenu
+                && crate::config::move_custom_submenu(
+                    &mut self.profile,
+                    &src_parent,
+                    &drag.key,
+                    &dest_path,
+                );
+            if !moved_custom {
+                self.profile
+                    .item_moves
+                    .insert(drag.key, dest_path.clone());
+            }
             if dest_path.is_empty() {
                 self.profile.item_order =
                     crate::config::merge_item_order(&self.profile.item_order, &dest_keys);
@@ -4917,6 +5437,138 @@ fn render_menu_label(
         .into_any_element()
 }
 
+pub struct EditPillView {
+    hwnd_raw: isize,
+    coordinator: Entity<PopupCoordinator>,
+}
+
+impl Render for EditPillView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let is_dark = theme.is_dark();
+        let hero = crate::heroui::HeroTokens::for_theme(theme);
+        let (
+            menu_theme,
+            menu_opacity,
+            adapt_accent,
+            accent_palette,
+            rtl,
+            font_family,
+            icon_pack,
+            solar_icon_style,
+        ) = {
+            let coord = self.coordinator.read(cx);
+            (
+                coord.menu_theme,
+                coord.menu_opacity,
+                coord.adapt_accent,
+                coord.accent_palette,
+                coord.rtl,
+                coord.font_family.clone(),
+                coord.icon_pack,
+                coord.solar_icon_style,
+            )
+        };
+        let palettes = ResolvedThemePalettes {
+            m3: M3ExpressivePalette::resolve(is_dark, adapt_accent, accent_palette, menu_opacity),
+            bento: BentoGridPalette::resolve(is_dark, adapt_accent, accent_palette, menu_opacity),
+            calm: MinimalistPalette::resolve(is_dark, adapt_accent, accent_palette, menu_opacity),
+            term: TerminalMonoPalette::resolve(is_dark, adapt_accent, accent_palette, menu_opacity),
+        };
+        let palette = MenuPalette::resolve(menu_theme, is_dark, theme.foreground, &hero, &palettes);
+        let s = crate::i18n::active_language().strings();
+        let pill_bg = match menu_theme {
+            crate::config::MenuTheme::BentoGrid => palettes.bento.card,
+            crate::config::MenuTheme::Material3Expressive => palettes.m3.surface_high,
+            crate::config::MenuTheme::Minimalist => palettes.calm.surface,
+            crate::config::MenuTheme::TerminalMono => palettes.term.surface,
+            _ if is_dark => hero.overlay,
+            _ => theme.popover,
+        };
+        let shadow = vec![
+            BoxShadow::new(
+                px(0.),
+                px(4.),
+                hsla(0., 0., 0., if is_dark { 0.42 } else { 0.16 }),
+            )
+            .blur_radius(px(10.)),
+            BoxShadow::new(
+                px(0.),
+                px(1.),
+                hsla(0., 0., 0., if is_dark { 0.24 } else { 0.08 }),
+            )
+            .blur_radius(px(3.)),
+        ];
+        let hover_bg = palette.hover_bg;
+        let check_fg = palette.check_fg;
+        let fg = palette.fg;
+        let secondary_fg = palette.secondary_fg;
+        let radius = if menu_theme == crate::config::MenuTheme::TerminalMono {
+            px(0.)
+        } else {
+            px(9999.)
+        };
+
+        let pill = h_flex()
+            .id("edit-ctrl-pill")
+            .w_full()
+            .h(px(EDIT_PILL_H))
+            .px(px(10.))
+            .gap(px(5.))
+            .items_center()
+            .justify_center()
+            .rounded(radius)
+            .bg(pill_bg.opacity(0.97))
+            .border_1()
+            .border_color(check_fg.opacity(if is_dark { 0.45 } else { 0.32 }))
+            .shadow(shadow)
+            .text_size(px(11.))
+            .font_semibold()
+            .text_color(fg)
+            .cursor_pointer()
+            .when(rtl, |this| this.flex_row_reverse())
+            .hover(move |st| st.bg(hover_bg))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.coordinator.update(cx, |coord, cx| {
+                    coord.toggle_edit_mode(cx);
+                });
+            }))
+            .child(crate::icons::render_menu_icon(
+                crate::icons::MenuIconKind::Pencil,
+                icon_pack,
+                solar_icon_style,
+                px(11.5),
+                check_fg,
+                cx,
+            ))
+            .child(s.edit_pill_label)
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .font_medium()
+                    .text_color(secondary_fg)
+                    .child("Ctrl+E"),
+            );
+
+        div()
+            .size_full()
+            .p(px(EDIT_PILL_PAD))
+            .font_family(font_family)
+            .bg(transparent_black())
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                let ctrl = event.modifiers.control && !event.modifiers.alt && !event.modifiers.platform;
+                this.coordinator.update(cx, |coord, cx| {
+                    coord.set_ctrl_held(ctrl, cx);
+                });
+            }))
+            .child(pill)
+    }
+}
+
 pub struct MenuPanelView {
     level: usize,
     hwnd_raw: isize,
@@ -5019,6 +5671,18 @@ impl MenuPanelView {
         let keystroke = event.keystroke.clone();
         self.coordinator.update(cx, |coord, cx| {
             coord.handle_key_down(&keystroke, cx);
+        });
+    }
+
+    fn on_modifiers_changed(
+        &mut self,
+        event: &ModifiersChangedEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ctrl = event.modifiers.control && !event.modifiers.alt && !event.modifiers.platform;
+        self.coordinator.update(cx, |coord, cx| {
+            coord.set_ctrl_held(ctrl, cx);
         });
     }
 
@@ -5307,7 +5971,7 @@ impl Render for MenuPanelView {
                 needs_scroll: bool,
                 edit_mode: bool,
                 creating_submenu: bool,
-                show_edit_button: bool,
+                edit_button_mode: crate::config::EditButtonMode,
                 edit_items: Vec<EditRow>,
                 custom_submenu_keys: Vec<String>,
                 drag_state: Option<DragReorderState>,
@@ -5321,7 +5985,7 @@ impl Render for MenuPanelView {
             let coord = self.coordinator.read(cx);
             let is_edit = coord.edit_mode;
             let creating_submenu = level == 0 && is_edit && coord.creating_submenu;
-            let show_edit_button = coord.show_edit_button;
+            let edit_button_mode = coord.edit_button_mode;
             let last_released_uid = coord.last_released.and_then(|(lvl, uid, at)| {
                 (lvl == level && at.elapsed() < Duration::from_millis(EDIT_RELEASE_Z_MS))
                     .then_some(uid)
@@ -5337,7 +6001,8 @@ impl Render for MenuPanelView {
                         let panel_path = submenu_path_key(levels, level).unwrap_or_default();
                         let show_footer = level == 0
                             && (is_edit
-                                || (show_edit_button && can_edit_entries(&panel.items)));
+                                || (edit_button_mode == crate::config::EditButtonMode::Always
+                                    && can_edit_entries(&panel.items)));
                         let custom_submenu_keys = if is_edit {
                             panel
                                 .edit_items
@@ -5371,7 +6036,7 @@ impl Render for MenuPanelView {
                             open_child_row: levels.get(level + 1).and_then(|child| child.parent_row),
                             edit_mode: is_edit,
                             creating_submenu,
-                            show_edit_button,
+                            edit_button_mode,
                             edit_items: if is_edit {
                                 panel.edit_items.clone()
                             } else {
@@ -5399,6 +6064,14 @@ impl Render for MenuPanelView {
             snapshot,
             PanelSnapshot::Ready {
                 creating_submenu: true,
+                ..
+            }
+        );
+        let is_any_dragging = matches!(
+            &snapshot,
+            PanelSnapshot::Ready {
+                edit_mode: true,
+                drag_state: Some(_),
                 ..
             }
         );
@@ -5444,7 +6117,7 @@ impl Render for MenuPanelView {
                 open_child_row,
                 edit_mode,
                 creating_submenu,
-                show_edit_button,
+                edit_button_mode,
                 edit_items,
                 custom_submenu_keys,
                 drag_state,
@@ -5454,7 +6127,9 @@ impl Render for MenuPanelView {
                 ..
             } => {
                 let show_edit_footer = level == 0
-                    && (edit_mode || (show_edit_button && can_edit_entries(&items)));
+                    && (edit_mode
+                        || (edit_button_mode == crate::config::EditButtonMode::Always
+                            && can_edit_entries(&items)));
                 let anim_id = (level as u64) << 32 | appear_seq;
                 let stagger = !edit_mode
                     && menu_animation == crate::config::MenuAnimation::Staggered
@@ -5701,6 +6376,10 @@ impl Render for MenuPanelView {
                         .with_damping(0.90)
                         .with_epsilon(0.01);
                     let active_drag = drag_state.as_ref().filter(|d| d.moved);
+                    let pressed_uid = drag_state
+                        .as_ref()
+                        .filter(|d| d.source_level == level)
+                        .map(|d| d.uid);
                     let active_uid = active_drag
                         .filter(|d| d.source_level == level)
                         .map(|d| d.uid);
@@ -5770,6 +6449,7 @@ impl Render for MenuPanelView {
                         let row_key = edit_row.key.clone();
                         let row_label_owned = edit_row.label.clone();
                         let is_dragging_row = active_uid == Some(uid);
+                        let is_pressing_row = pressed_uid == Some(uid);
                         let is_top_layer = top_uid == Some(uid);
                         let slot_y = slot_idx as f32 * stride;
                         let target_y = if is_dragging_row
@@ -5944,6 +6624,7 @@ impl Render for MenuPanelView {
                             .when(is_m3_expressive, |this| this.font_semibold())
                             .when(use_medium_font, |this| this.font_medium())
                             .text_color(row_text_color)
+                            .when(is_pressing_row, |this| this.cursor(CursorStyle::ClosedHand))
                             .when(is_dragging_row && leaving_panel, |this| this.opacity(0.28))
                             .border_1()
                             .border_color(if is_drop_into {
@@ -5995,7 +6676,11 @@ impl Render for MenuPanelView {
                                     .gap(px(10.))
                                     .items_center()
                                     .when(rtl, |this| this.flex_row_reverse())
-                                    .child(render_drag_grip(grip_color))
+                                    .child(render_drag_grip(
+                                        ("edit-grip", (level as u64) << 48 ^ uid),
+                                        grip_color,
+                                        is_pressing_row,
+                                    ))
                                     .child(icon_el)
                                     .child(render_menu_label(label, None, None, rtl)),
                             )
@@ -6704,6 +7389,7 @@ impl Render for MenuPanelView {
             .size_full()
             .font_family(active_font)
             .bg(surface_bg)
+            .when(is_any_dragging, |this| this.cursor(CursorStyle::ClosedHand))
             .when(is_cross_drop_target && !is_transparent_canvas, |this| {
                 this.border_1().border_color(check_fg.opacity(0.75))
             })
@@ -6853,6 +7539,7 @@ impl Render for MenuPanelView {
             return root
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(Self::on_key_down))
+                .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
@@ -6890,6 +7577,7 @@ impl Render for MenuPanelView {
 
         root.track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             .child(body)
             .into_any_element()
     }
@@ -7134,7 +7822,14 @@ mod tests {
             mnemonic: None,
         }];
         assert_eq!(
-            estimate_width(&actions, &items, true, false, crate::config::MenuTheme::Windows11),
+            estimate_width(
+                &actions,
+                &items,
+                true,
+                false,
+                crate::config::MenuTheme::Windows11,
+                false,
+            ),
             328.0
         );
         assert_eq!(
@@ -7178,7 +7873,14 @@ mod tests {
             panel_leading_layout(&view_items),
             LeadingLayout::CheckAndIcon
         );
-        let w = estimate_width(&[], &view_items, false, false, crate::config::MenuTheme::Windows11);
+        let w = estimate_width(
+            &[],
+            &view_items,
+            false,
+            false,
+            crate::config::MenuTheme::Windows11,
+            false,
+        );
         assert!(w >= 260.0 && w <= MAX_MENU_WIDTH, "unexpected width {w}");
 
         let explorer_sort_items = vec![MenuEntry::Item {
@@ -7238,10 +7940,21 @@ mod tests {
                 &desktop_sort_items,
                 false,
                 false,
-                crate::config::MenuTheme::Windows11
+                crate::config::MenuTheme::Windows11,
+                false,
             ),
             120.0
         );
+        // Edit mode expands submenu width to fit drag grip, icon slot, and full label.
+        let edit_w = estimate_width(
+            &[],
+            &desktop_sort_items,
+            false,
+            false,
+            crate::config::MenuTheme::Windows11,
+            true,
+        );
+        assert!(edit_w >= 176.0, "expected edit submenu width >= 176, got {edit_w}");
 
         let single_submenu = vec![MenuEntry::Item {
             id: 7,
@@ -7461,5 +8174,47 @@ mod tests {
             match_shortcut_action(&top_actions, &items, &alt_enter, true),
             Some(200)
         );
+    }
+
+    #[test]
+    fn compile_cursor_masks_encodes_outline_fill_and_transparency() {
+        let (and_mask, xor_mask) = compile_cursor_masks(&[".#W."]);
+        // Centered vertically at y=15, horizontally at x=14..18 (byte 1 = x 8..15, byte 2 = x 16..23).
+        let row_base = 15 * 4;
+        // x=14 ('.') transparent: AND=1, XOR=0
+        assert_ne!(and_mask[row_base + 1] & (1 << 1), 0);
+        assert_eq!(xor_mask[row_base + 1] & (1 << 1), 0);
+        // x=15 ('#') black outline: AND=0, XOR=0
+        assert_eq!(and_mask[row_base + 1] & 1, 0);
+        assert_eq!(xor_mask[row_base + 1] & 1, 0);
+        // x=16 ('W') white fill: AND=0, XOR=1
+        assert_eq!(and_mask[row_base + 2] & (1 << 7), 0);
+        assert_ne!(xor_mask[row_base + 2] & (1 << 7), 0);
+        // Top-left pixel remains transparent.
+        assert_eq!(and_mask[0], 0xFF);
+        assert_eq!(xor_mask[0], 0x00);
+    }
+
+    #[test]
+    fn place_edit_pill_positions_outside_corner_and_flips_above_bottom_edge() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        // Normal placement: centered directly on bottom-right corner (320, 400) (+8px shadow padding).
+        let (x, y, w, h) = place_edit_pill_rect((100, 100, 220, 300), 1.0, work, false, 108.0);
+        assert_eq!((w, h), (124, 42));
+        assert_eq!(x + w / 2, 320); // pill center X == menu right edge
+        assert_eq!(y + h / 2, 400); // pill center Y == menu bottom edge
+
+        // RTL centers on bottom-left corner (100, 400).
+        let (rx, _ry, _, _) = place_edit_pill_rect((100, 100, 220, 300), 1.0, work, true, 108.0);
+        assert_eq!(rx + w / 2, 100);
+
+        // Near bottom of work area: centers on top-right corner (320, 735).
+        let (_fx, fy, _, _) = place_edit_pill_rect((100, 735, 220, 300), 1.0, work, false, 108.0);
+        assert_eq!(fy + h / 2, 735);
     }
 }

@@ -1108,10 +1108,37 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                 setting_row(
                     s.show_edit_button_title,
                     s.show_edit_button_desc,
-                    HeroSwitch::new("show-edit-button")
-                        .checked(app.show_edit_button)
-                        .on_change(cx.listener(|this, next, _, cx| {
-                            this.toggle_show_edit_button(*next, cx);
+                    HeroTabs::new("edit-button-mode")
+                        .compact(true)
+                        .child(
+                            HeroTabItem::new("edit-hold-ctrl", s.edit_mode_hold_ctrl).selected(
+                                app.edit_button_mode == crate::config::EditButtonMode::HoldCtrl,
+                            ),
+                        )
+                        .child(
+                            HeroTabItem::new("edit-always", s.edit_mode_always).selected(
+                                app.edit_button_mode == crate::config::EditButtonMode::Always,
+                            ),
+                        )
+                        .child(
+                            HeroTabItem::new("edit-hotkey", s.edit_mode_hotkey).selected(
+                                app.edit_button_mode == crate::config::EditButtonMode::HotkeyOnly,
+                            ),
+                        )
+                        .child(
+                            HeroTabItem::new("edit-disabled", s.edit_mode_disabled).selected(
+                                app.edit_button_mode == crate::config::EditButtonMode::Disabled,
+                            ),
+                        )
+                        .on_select(cx.listener(|this, idx, _, cx| {
+                            let mode = match idx {
+                                0 => crate::config::EditButtonMode::HoldCtrl,
+                                1 => crate::config::EditButtonMode::Always,
+                                2 => crate::config::EditButtonMode::HotkeyOnly,
+                                3 => crate::config::EditButtonMode::Disabled,
+                                _ => return,
+                            };
+                            this.set_edit_button_mode(mode, cx);
                         })),
                     theme,
                     rtl,

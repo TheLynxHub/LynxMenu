@@ -336,7 +336,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) hotkey_hint_style: config::HotkeyHintStyle,
     pub(crate) menu_animation: config::MenuAnimation,
     pub(crate) animation_speed: config::AnimationSpeed,
-    pub(crate) show_edit_button: bool,
+    pub(crate) edit_button_mode: config::EditButtonMode,
     pub(crate) auto_startup: bool,
     pub(crate) start_in_tray: bool,
     pub(crate) close_to_tray: bool,
@@ -391,7 +391,7 @@ impl LynxMenuApp {
         let hotkey_hint_style = config.hotkey_hint_style;
         let menu_animation = config.menu_animation;
         let animation_speed = config.animation_speed;
-        let show_edit_button = config.show_edit_button;
+        let edit_button_mode = config.edit_button_mode;
         let auto_startup = config.auto_startup;
         let start_in_tray = config.start_in_tray;
         let close_to_tray = config.close_to_tray;
@@ -469,7 +469,7 @@ impl LynxMenuApp {
                 popup_menu::set_hotkey_hint_style(&handle, hotkey_hint_style, cx);
                 popup_menu::set_menu_animation(&handle, menu_animation, cx);
                 popup_menu::set_animation_speed(&handle, animation_speed, cx);
-                popup_menu::set_show_edit_button(&handle, show_edit_button, cx);
+                popup_menu::set_edit_button_mode(&handle, edit_button_mode, cx);
                 popup_menu::set_icon_pack(&handle, icon_pack, cx);
                 popup_menu::set_solar_icon_style(&handle, solar_icon_style, cx);
                 popup_menu::set_menu_profile(&handle, initial_profile, cx);
@@ -719,7 +719,7 @@ impl LynxMenuApp {
             hotkey_hint_style,
             menu_animation,
             animation_speed,
-            show_edit_button,
+            edit_button_mode,
             auto_startup,
             start_in_tray,
             close_to_tray,
@@ -1172,12 +1172,16 @@ impl LynxMenuApp {
         cx.notify();
     }
 
-    pub(crate) fn toggle_show_edit_button(&mut self, next: bool, cx: &mut Context<Self>) {
-        self.show_edit_button = next;
-        self.config.show_edit_button = next;
+    pub(crate) fn set_edit_button_mode(
+        &mut self,
+        mode: config::EditButtonMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_button_mode = mode;
+        self.config.edit_button_mode = mode;
         let _ = self.config.save();
         if let Some(handle) = self.popup_window.as_ref() {
-            popup_menu::set_show_edit_button(handle, next, cx);
+            popup_menu::set_edit_button_mode(handle, mode, cx);
         }
         cx.notify();
     }
@@ -1447,7 +1451,7 @@ impl LynxMenuApp {
         self.hotkey_hint_style = self.config.hotkey_hint_style;
         self.menu_animation = self.config.menu_animation;
         self.animation_speed = self.config.animation_speed;
-        self.show_edit_button = self.config.show_edit_button;
+        self.edit_button_mode = self.config.edit_button_mode;
         self.taskbar_menus = self.config.taskbar_menus;
         self.start_in_tray = self.config.start_in_tray;
         self.close_to_tray = self.config.close_to_tray;
@@ -1465,7 +1469,7 @@ impl LynxMenuApp {
             popup_menu::set_hotkey_hint_style(handle, self.hotkey_hint_style, cx);
             popup_menu::set_menu_animation(handle, self.menu_animation, cx);
             popup_menu::set_animation_speed(handle, self.animation_speed, cx);
-            popup_menu::set_show_edit_button(handle, self.show_edit_button, cx);
+            popup_menu::set_edit_button_mode(handle, self.edit_button_mode, cx);
             popup_menu::set_icon_pack(handle, self.icon_pack, cx);
             popup_menu::set_solar_icon_style(handle, self.solar_icon_style, cx);
             popup_menu::sync_popup_theme(handle, cx);

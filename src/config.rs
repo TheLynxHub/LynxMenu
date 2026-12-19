@@ -244,6 +244,21 @@ pub struct CustomSubmenu {
     pub parent: String,
 }
 
+/// How the Edit menu button is exposed on normal (non-editing) context menus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditButtonMode {
+    /// Compact floating pill shown over the bottom corner only while holding Ctrl.
+    #[default]
+    HoldCtrl,
+    /// Always show the Edit menu row at the bottom of the root menu.
+    Always,
+    /// Never show an Edit button; press Ctrl+E to enter Edit mode.
+    HotkeyOnly,
+    /// Disable Edit button and Ctrl+E completely.
+    Disabled,
+}
+
 /// Named menu customization profile (ordering, moved items, custom submenus, hidden entries, and shortcuts).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -313,7 +328,7 @@ pub struct Config {
     pub hotkey_hint_style: HotkeyHintStyle,
     pub menu_animation: MenuAnimation,
     pub animation_speed: AnimationSpeed,
-    pub show_edit_button: bool,
+    pub edit_button_mode: EditButtonMode,
     pub taskbar_menus: bool,
     pub auto_startup: bool,
     pub start_in_tray: bool,
@@ -342,7 +357,7 @@ impl Default for Config {
             hotkey_hint_style: HotkeyHintStyle::Underline,
             menu_animation: MenuAnimation::None,
             animation_speed: AnimationSpeed::Snappy,
-            show_edit_button: true,
+            edit_button_mode: EditButtonMode::HoldCtrl,
             taskbar_menus: true,
             auto_startup: true,
             start_in_tray: true,
@@ -449,7 +464,7 @@ impl Config {
         self.hotkey_hint_style = defaults.hotkey_hint_style;
         self.menu_animation = defaults.menu_animation;
         self.animation_speed = defaults.animation_speed;
-        self.show_edit_button = defaults.show_edit_button;
+        self.edit_button_mode = defaults.edit_button_mode;
         self.taskbar_menus = defaults.taskbar_menus;
         self.start_in_tray = defaults.start_in_tray;
         self.close_to_tray = defaults.close_to_tray;
@@ -509,6 +524,80 @@ pub fn can_move_item(item_path: Option<&str>, target_path: &str) -> bool {
         Some(sub_path) => !is_same_or_descendant_path(sub_path, target_path),
         None => true,
     }
+}
+
+/// Replaces `old_prefix` at the start of a normalized menu path with `new_prefix`.
+fn remap_path_prefix(path: &str, old_prefix: &str, new_prefix: &str) -> Option<String> {
+    let p = path.trim();
+    if p == old_prefix {
+        Some(new_prefix.to_string())
+    } else if let Some(rest) = p.strip_prefix(&format!("{old_prefix} > ")) {
+        Some(if new_prefix.is_empty() {
+            rest.to_string()
+        } else {
+            format!("{new_prefix} > {rest}")
+        })
+    } else {
+        None
+    }
+}
+
+/// Moves a custom submenu from `old_parent` into `new_parent`, remapping nested paths.
+/// Returns `true` if a matching custom submenu was found and moved.
+pub fn move_custom_submenu(
+    profile: &mut MenuProfile,
+    old_parent: &str,
+    key: &str,
+    new_parent: &str,
+) -> bool {
+    let old_p = normalize_item_key(old_parent);
+    let new_p = normalize_item_key(new_parent);
+    let k_norm = normalize_item_key(key);
+    let Some(idx) = profile.custom_submenus.iter().position(|s| {
+        normalize_item_key(&s.parent) == old_p && normalize_item_key(&s.label) == k_norm
+    }) else {
+        return false;
+    };
+    if old_p == new_p {
+        return true;
+    }
+    let old_sub_path = join_menu_path(&old_p, &k_norm);
+    if is_same_or_descendant_path(&old_sub_path, &new_p) {
+        return false;
+    }
+    let new_sub_path = join_menu_path(&new_p, &k_norm);
+    profile.custom_submenus[idx].parent = new_p.clone();
+    profile.item_moves.remove(&k_norm);
+
+    let conflict = profile.custom_submenus.iter().enumerate().any(|(i, s)| {
+        i != idx && normalize_item_key(&s.parent) == new_p && normalize_item_key(&s.label) == k_norm
+    });
+    if conflict {
+        profile.custom_submenus.remove(idx);
+    }
+
+    for (i, sub) in profile.custom_submenus.iter_mut().enumerate() {
+        if i == idx && !conflict {
+            continue;
+        }
+        let parent_norm = normalize_item_key(&sub.parent);
+        if let Some(remapped) = remap_path_prefix(&parent_norm, &old_sub_path, &new_sub_path) {
+            sub.parent = remapped;
+        }
+    }
+    for dest in profile.item_moves.values_mut() {
+        let dest_norm = normalize_item_key(dest);
+        if let Some(remapped) = remap_path_prefix(&dest_norm, &old_sub_path, &new_sub_path) {
+            *dest = remapped;
+        }
+    }
+    let old_orders = std::mem::take(&mut profile.submenu_orders);
+    for (k, v) in old_orders {
+        let k_low = normalize_item_key(&k);
+        let new_k = remap_path_prefix(&k_low, &old_sub_path, &new_sub_path).unwrap_or(k);
+        profile.submenu_orders.insert(new_k, v);
+    }
+    true
 }
 
 /// Applies the full profile layout: custom submenus, cross-menu moves, and per-level ordering.
@@ -957,7 +1046,7 @@ mod tests {
         assert_eq!(legacy.font, FontPreference::SystemUi);
         assert_eq!(legacy.icon_pack, IconPack::WindowsFluent);
         assert_eq!(legacy.solar_icon_style, SolarIconStyle::LineDuotone);
-        assert!(legacy.show_edit_button);
+        assert_eq!(legacy.edit_button_mode, EditButtonMode::HoldCtrl);
 
         for pref in [
             FontPreference::Default,
@@ -1113,5 +1202,46 @@ mod tests {
         assert!(!can_move_item(Some("tools"), "tools"));
         assert!(!can_move_item(Some("tools"), "tools > inner"));
         assert!(can_move_item(Some("tools"), ""));
+
+        // Moving a custom submenu into another submenu updates its parent and nested children.
+        profile.custom_submenus.push(CustomSubmenu {
+            label: "Nested".into(),
+            parent: "tools".into(),
+        });
+        profile.item_moves.insert("open".into(), "tools > nested".into());
+        profile
+            .submenu_orders
+            .insert("tools".into(), vec!["properties".into()]);
+        assert!(!move_custom_submenu(&mut profile, "", "tools", "tools > nested"));
+        assert!(move_custom_submenu(&mut profile, "", "tools", "app extensions"));
+        assert!(!profile.item_moves.contains_key("tools"));
+        assert_eq!(
+            profile.item_moves.get("open").map(String::as_str),
+            Some("app extensions > tools > nested")
+        );
+        assert!(
+            profile
+                .submenu_orders
+                .contains_key("app extensions > tools")
+        );
+        let nested_after = apply_menu_layout(
+            vec![MenuEntry::Submenu {
+                label: "App extensions".into(),
+                disabled: false,
+                children: vec![item(1, "Open"), item(2, "Properties")],
+                icon: None,
+                mnemonic: None,
+            }],
+            &profile,
+            true,
+        );
+        let MenuEntry::Submenu { children: ext, .. } = &nested_after[0] else {
+            panic!("expected App extensions submenu");
+        };
+        assert!(ext.iter().any(|e| matches!(
+            e,
+            MenuEntry::Submenu { label, children, .. }
+                if label == "Tools" && children.len() == 2
+        )));
     }
 }
