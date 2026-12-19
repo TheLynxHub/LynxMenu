@@ -604,10 +604,20 @@ pub fn apply_shell_update(
     });
 }
 
+fn effective_accent_palette(
+    custom_rgb: Option<[u8; 3]>,
+) -> Option<crate::registry::WindowsAccentPalette> {
+    match custom_rgb {
+        Some(rgb) => Some(crate::registry::WindowsAccentPalette::from_rgb(rgb)),
+        None => crate::registry::windows_accent_palette(),
+    }
+}
+
 /// Updates DWM dark-mode Acrylic tint and popup border on all pre-warmed popup windows.
 pub fn sync_popup_theme(handle: &PopupWindow, cx: &mut App) {
     let is_dark = cx.theme().is_dark();
-    let accent_palette = crate::registry::windows_accent_palette();
+    let custom_rgb = handle.read(cx).adapt_accent_custom_color;
+    let accent_palette = effective_accent_palette(custom_rgb);
     let menu_theme = handle.update(cx, |coord, cx| {
         coord.accent_palette = accent_palette;
         cx.notify();
@@ -634,13 +644,28 @@ pub fn set_menu_theme(handle: &PopupWindow, menu_theme: crate::config::MenuTheme
     }
 }
 
-/// Enables or disables tinting the popup glass with the Windows accent color.
+/// Enables or disables tinting the popup glass with the Windows accent color (or custom override).
 pub fn set_adapt_accent(handle: &PopupWindow, adapt: bool, cx: &mut App) {
+    let custom_rgb = handle.read(cx).adapt_accent_custom_color;
     let accent_palette = adapt
-        .then(crate::registry::windows_accent_palette)
+        .then(|| effective_accent_palette(custom_rgb))
         .flatten();
     handle.update(cx, |coord, cx| {
         coord.adapt_accent = adapt;
+        coord.accent_palette = accent_palette;
+        cx.notify();
+    });
+}
+
+/// Sets a custom accent tint override (`None` falls back to the live Windows accent palette).
+pub fn set_adapt_accent_custom_color(
+    handle: &PopupWindow,
+    custom_rgb: Option<[u8; 3]>,
+    cx: &mut App,
+) {
+    let accent_palette = effective_accent_palette(custom_rgb);
+    handle.update(cx, |coord, cx| {
+        coord.adapt_accent_custom_color = custom_rgb;
         coord.accent_palette = accent_palette;
         cx.notify();
     });
@@ -685,8 +710,9 @@ pub fn set_hotkey_hint_style(
     style: crate::config::HotkeyHintStyle,
     cx: &mut App,
 ) {
+    let custom_rgb = handle.read(cx).adapt_accent_custom_color;
     let accent_palette = (style == crate::config::HotkeyHintStyle::Accent)
-        .then(crate::registry::windows_accent_palette)
+        .then(|| effective_accent_palette(custom_rgb))
         .flatten();
     handle.update(cx, |coord, cx| {
         coord.hotkey_hint_style = style;
@@ -741,20 +767,29 @@ pub fn set_solar_icon_style(
     });
 }
 
-/// Sets the secondary color mode for Solar duotone icons (`CurrentColor`, `Accent`, `WindowsBlue`).
+/// Sets the secondary color mode for Solar duotone icons (`CurrentColor`, `Accent`, `WindowsBlue`, `Custom`).
 pub fn set_solar_duotone_color(
     handle: &PopupWindow,
     color: crate::config::SolarDuotoneColor,
     cx: &mut App,
 ) {
+    let custom_rgb = handle.read(cx).adapt_accent_custom_color;
     let accent_palette = (color == crate::config::SolarDuotoneColor::Accent)
-        .then(crate::registry::windows_accent_palette)
+        .then(|| effective_accent_palette(custom_rgb))
         .flatten();
     handle.update(cx, |coord, cx| {
         coord.solar_duotone_color = color;
         if let Some(palette) = accent_palette {
             coord.accent_palette = Some(palette);
         }
+        cx.notify();
+    });
+}
+
+/// Sets the custom RGB color used when `SolarDuotoneColor::Custom` is active.
+pub fn set_solar_duotone_custom_color(handle: &PopupWindow, rgb: [u8; 3], cx: &mut App) {
+    handle.update(cx, |coord, cx| {
+        coord.solar_duotone_custom_color = rgb;
         cx.notify();
     });
 }
@@ -2526,6 +2561,7 @@ pub struct PopupCoordinator {
     icon_cache: HashMap<u64, Arc<RenderImage>>,
     backdrop: Option<crate::liquid_glass::ScreenBackdrop>,
     adapt_accent: bool,
+    adapt_accent_custom_color: Option<[u8; 3]>,
     menu_theme: crate::config::MenuTheme,
     menu_opacity: u8,
     compact: bool,
@@ -2537,6 +2573,7 @@ pub struct PopupCoordinator {
     icon_pack: crate::config::IconPack,
     solar_icon_style: crate::config::SolarIconStyle,
     solar_duotone_color: crate::config::SolarDuotoneColor,
+    solar_duotone_custom_color: [u8; 3],
     open_seqs: [u64; MAX_LEVELS],
     accent_palette: Option<crate::registry::WindowsAccentPalette>,
     profile: crate::config::MenuProfile,
@@ -2574,6 +2611,7 @@ impl PopupCoordinator {
             icon_cache: HashMap::new(),
             backdrop: None,
             adapt_accent: false,
+            adapt_accent_custom_color: None,
             menu_theme: crate::config::MenuTheme::Windows11,
             menu_opacity: 65,
             compact: false,
@@ -2585,6 +2623,7 @@ impl PopupCoordinator {
             icon_pack: crate::config::IconPack::Solar,
             solar_icon_style: crate::config::SolarIconStyle::LineDuotone,
             solar_duotone_color: crate::config::SolarDuotoneColor::CurrentColor,
+            solar_duotone_custom_color: crate::ui_tweaks::LYNX_BLUE_RGB,
             open_seqs: [0; MAX_LEVELS],
             accent_palette: None,
             profile: crate::config::MenuProfile::default(),
@@ -2748,7 +2787,7 @@ impl PopupCoordinator {
         if self.adapt_accent
             || self.solar_duotone_color == crate::config::SolarDuotoneColor::Accent
         {
-            self.accent_palette = crate::registry::windows_accent_palette();
+            self.accent_palette = effective_accent_palette(self.adapt_accent_custom_color);
         }
 
         let (anchor_x, anchor_y) = (req.x, req.y);
@@ -5628,6 +5667,7 @@ impl Render for EditPillView {
             icon_pack,
             solar_icon_style,
             solar_duotone_color,
+            solar_duotone_custom_color,
         ) = {
             let coord = self.coordinator.read(cx);
             (
@@ -5640,10 +5680,12 @@ impl Render for EditPillView {
                 coord.icon_pack,
                 coord.solar_icon_style,
                 coord.solar_duotone_color,
+                coord.solar_duotone_custom_color,
             )
         };
         let solar_secondary_color = crate::icons::resolve_solar_duotone_secondary(
             solar_duotone_color,
+            solar_duotone_custom_color,
             accent_palette,
             is_dark,
             theme.primary,
@@ -5920,6 +5962,7 @@ impl Render for MenuPanelView {
             icon_pack,
             solar_icon_style,
             solar_duotone_color,
+            solar_duotone_custom_color,
             appear_seq,
             anim_dir,
             accent_palette,
@@ -5960,6 +6003,7 @@ impl Render for MenuPanelView {
                 coord.icon_pack,
                 coord.solar_icon_style,
                 coord.solar_duotone_color,
+                coord.solar_duotone_custom_color,
                 coord.open_seqs.get(level).copied().unwrap_or(0),
                 anim_dir,
                 coord.accent_palette,
@@ -5969,6 +6013,7 @@ impl Render for MenuPanelView {
         let speed_mult = animation_speed.multiplier();
         let solar_secondary_color = crate::icons::resolve_solar_duotone_secondary(
             solar_duotone_color,
+            solar_duotone_custom_color,
             accent_palette,
             is_dark,
             theme.primary,

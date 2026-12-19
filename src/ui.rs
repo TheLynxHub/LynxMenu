@@ -18,9 +18,10 @@ use gpui_kit::{
 };
 
 use crate::heroui::{
-    HeroAlert, HeroButton, HeroCard, HeroChip, HeroChipColor, HeroChipVariant,
-    HeroDescriptionList, HeroKbd, HeroListBox, HeroListBoxItem, HeroListBoxSection, HeroMotion,
-    HeroScrollShadow, HeroSelect, HeroSlider, HeroSwitch, HeroTabItem, HeroTabs, HeroTokens,
+    HeroAlert, HeroButton, HeroCard, HeroChip, HeroChipColor, HeroChipVariant, HeroColorPicker,
+    HeroColorSwatchPicker, HeroDescriptionList, HeroKbd, HeroListBox, HeroListBoxItem,
+    HeroListBoxSection, HeroMotion, HeroScrollShadow, HeroSelect, HeroSlider, HeroSwatchSize,
+    HeroSwitch, HeroTabItem, HeroTabs, HeroTokens,
 };
 use crate::{
     LynxMenuApp, NavAppearance, NavGeneral, NavShortcuts, NavSystem, QuitApp, i18n::Strings,
@@ -681,35 +682,127 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                     rtl,
                 )
                 .into_any_element(),
-                setting_row(
-                    s.adapt_accent_title,
-                    s.adapt_accent_desc,
-                    h_flex()
-                        .gap_2p5()
-                        .items_center()
-                        .when(rtl, |this| this.flex_row_reverse())
-                        .when_some(accent_swatch, |this, swatch| {
+                {
+                    let presets = crate::ui_tweaks::DEFAULT_PRESET_COLORS;
+                    let selected_custom_accent = app.adapt_accent_custom_color;
+                    let is_custom_non_preset = selected_custom_accent
+                        .is_some_and(|rgb| !presets.contains(&rgb));
+                    let system_accent_dot = registry::windows_accent_palette().map(|p| {
+                        let (r, g, b) = if theme.is_dark() { p.dark } else { p.light };
+                        Rgba {
+                            r: f32::from(r) / 255.0,
+                            g: f32::from(g) / 255.0,
+                            b: f32::from(b) / 255.0,
+                            a: 1.0,
+                        }
+                    });
+                    v_flex()
+                        .w_full()
+                        .gap_3()
+                        .child(setting_row(
+                            s.adapt_accent_title,
+                            s.adapt_accent_desc,
+                            h_flex()
+                                .gap_2p5()
+                                .items_center()
+                                .when(rtl, |this| this.flex_row_reverse())
+                                .when_some(accent_swatch, |this, swatch| {
+                                    this.child(
+                                        div()
+                                            .size_4()
+                                            .rounded_full()
+                                            .bg(swatch)
+                                            .border_1()
+                                            .border_color(hero.border)
+                                            .when(!app.adapt_accent, |s| s.opacity(0.45)),
+                                    )
+                                })
+                                .child(
+                                    HeroSwitch::new("adapt-accent")
+                                        .checked(app.adapt_accent)
+                                        .on_change(cx.listener(|this, next, _, cx| {
+                                            this.toggle_adapt_accent(*next, cx);
+                                        })),
+                                ),
+                            theme,
+                            rtl,
+                        ))
+                        .when(app.adapt_accent, |this| {
                             this.child(
-                                div()
-                                    .size_4()
-                                    .rounded_full()
-                                    .bg(swatch)
-                                    .border_1()
-                                    .border_color(hero.border)
-                                    .when(!app.adapt_accent, |s| s.opacity(0.45)),
+                                h_flex()
+                                    .w_full()
+                                    .flex_wrap()
+                                    .gap_2p5()
+                                    .items_center()
+                                    .justify_between()
+                                    .when(rtl, |this| this.flex_row_reverse())
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_medium()
+                                            .text_color(hero.muted)
+                                            .child(s.adapt_accent_color_label),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .flex_wrap()
+                                            .gap_2()
+                                            .items_center()
+                                            .when(rtl, |this| this.flex_row_reverse())
+                                            .child(
+                                                HeroButton::new("adapt-accent-system")
+                                                    .sm()
+                                                    .outline()
+                                                    .selected(selected_custom_accent.is_none())
+                                                    .when_some(system_accent_dot, |btn, dot| {
+                                                        btn.child(
+                                                            div()
+                                                                .size_3()
+                                                                .rounded_full()
+                                                                .bg(dot)
+                                                                .border_1()
+                                                                .border_color(hero.border),
+                                                        )
+                                                    })
+                                                    .label(s.adapt_accent_system)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.set_adapt_accent_custom_color(None, cx);
+                                                    })),
+                                            )
+                                            .child(
+                                                HeroColorSwatchPicker::new("adapt-accent-swatches")
+                                                    .colors(presets)
+                                                    .selected(selected_custom_accent)
+                                                    .with_size(HeroSwatchSize::Sm)
+                                                    .on_change(cx.listener(
+                                                        |this, rgb, window, cx| {
+                                                            this.adapt_accent_picker.update(
+                                                                cx,
+                                                                |p, cx| p.set_color(*rgb, window, cx),
+                                                            );
+                                                            this.set_adapt_accent_custom_color(
+                                                                Some(*rgb),
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .trailing(
+                                                        HeroColorPicker::new(
+                                                            "adapt-accent-picker",
+                                                            &app.adapt_accent_picker,
+                                                        )
+                                                        .presets(presets)
+                                                        .swatch_size(HeroSwatchSize::Sm)
+                                                        .trigger_label(s.color_custom)
+                                                        .hue_label(s.color_hue)
+                                                        .custom_active(is_custom_non_preset),
+                                                    ),
+                                            ),
+                                    ),
                             )
                         })
-                        .child(
-                            HeroSwitch::new("adapt-accent")
-                                .checked(app.adapt_accent)
-                                .on_change(cx.listener(|this, next, _, cx| {
-                                    this.toggle_adapt_accent(*next, cx);
-                                })),
-                        ),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
+                        .into_any_element()
+                },
                 setting_row(
                     s.window_opacity_title,
                     s.window_opacity_desc,
@@ -896,6 +989,13 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                 );
 
                 if app.solar_icon_style.is_duotone() {
+                    let presets = crate::ui_tweaks::DEFAULT_PRESET_COLORS;
+                    let is_custom_mode =
+                        app.solar_duotone_color == crate::config::SolarDuotoneColor::Custom;
+                    let selected_duotone_preset =
+                        is_custom_mode.then_some(app.solar_duotone_custom_color);
+                    let duotone_custom_non_preset =
+                        is_custom_mode && !presets.contains(&app.solar_duotone_custom_color);
                     icon_rows.push(
                         v_flex()
                             .w_full()
@@ -954,6 +1054,10 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                                                 == crate::config::SolarDuotoneColor::WindowsBlue,
                                         ),
                                     )
+                                    .child(
+                                        HeroTabItem::new("solar-duotone-custom", s.color_custom)
+                                            .selected(is_custom_mode),
+                                    )
                                     .on_select(cx.listener(|this, idx, _, cx| {
                                         if let Some(&color) =
                                             crate::config::SolarDuotoneColor::ALL.get(*idx)
@@ -962,6 +1066,28 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                                         }
                                     })),
                             )
+                            .child(
+                                HeroColorSwatchPicker::new("solar-duotone-swatches")
+                                    .colors(presets)
+                                    .selected(selected_duotone_preset)
+                                    .with_size(HeroSwatchSize::Sm)
+                                    .on_change(cx.listener(|this, rgb, window, cx| {
+                                        this.solar_duotone_picker
+                                            .update(cx, |p, cx| p.set_color(*rgb, window, cx));
+                                        this.set_solar_duotone_custom_color(*rgb, cx);
+                                    }))
+                                    .trailing(
+                                        HeroColorPicker::new(
+                                            "solar-duotone-picker",
+                                            &app.solar_duotone_picker,
+                                        )
+                                        .presets(presets)
+                                        .swatch_size(HeroSwatchSize::Sm)
+                                        .trigger_label(s.color_custom)
+                                        .hue_label(s.color_hue)
+                                        .custom_active(duotone_custom_non_preset),
+                                    ),
+                            )
                             .into_any_element(),
                     );
                 }
@@ -969,6 +1095,7 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
 
             let solar_secondary_color = crate::icons::resolve_solar_duotone_secondary(
                 app.solar_duotone_color,
+                app.solar_duotone_custom_color,
                 app.diagnostics.accent_palette,
                 theme.is_dark(),
                 theme.primary,

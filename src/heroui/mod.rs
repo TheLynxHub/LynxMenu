@@ -7,6 +7,8 @@ pub mod button;
 pub mod card;
 pub mod checkbox;
 pub mod chip;
+pub mod color_picker;
+pub mod color_swatch_picker;
 pub mod kbd;
 pub mod list_box;
 pub mod scroll_shadow;
@@ -24,6 +26,13 @@ pub use card::{HeroCard, HeroDescriptionList, HeroSeparator};
 #[allow(unused_imports)]
 pub use checkbox::HeroCheckbox;
 pub use chip::{HeroChip, HeroChipColor, HeroChipVariant};
+#[allow(unused_imports)]
+pub use color_picker::{HeroColorPicker, HeroColorPickerEvent, HeroColorPickerState};
+#[allow(unused_imports)]
+pub use color_swatch_picker::{
+    HeroColorSwatch, HeroColorSwatchItem, HeroColorSwatchPicker, HeroSwatchLayout, HeroSwatchSize,
+    HeroSwatchVariant,
+};
 pub use kbd::HeroKbd;
 pub use list_box::{HeroListBox, HeroListBoxItem, HeroListBoxSection};
 pub use scroll_shadow::HeroScrollShadow;

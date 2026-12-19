@@ -533,7 +533,12 @@ impl HeroMotion {
 
     /// Background hover transition matching `button.css` (`100ms --ease-out`).
     pub fn hover_bg() -> Transition {
-        Transition::new(Duration::from_millis(120)).easing(Self::ease_out())
+        Self::out(120)
+    }
+
+    /// `--ease-out` transition for snappy swatch/indicator motion (`100ms`–`150ms`).
+    pub fn out(ms: u64) -> Transition {
+        Transition::new(Duration::from_millis(ms)).easing(Self::ease_out())
     }
 
     /// Color/opacity transition matching `switch.css`, `tabs.css`, and `select.css`.

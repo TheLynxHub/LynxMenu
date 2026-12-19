@@ -795,6 +795,7 @@ fn rgb8_to_hex((r, g, b): (u8, u8, u8)) -> String {
 /// Resolves the secondary layer color for Solar duotone icons, or `None` for classic monochrome.
 pub fn resolve_solar_duotone_secondary(
     mode: SolarDuotoneColor,
+    custom_rgb: [u8; 3],
     accent_palette: Option<crate::registry::WindowsAccentPalette>,
     is_dark: bool,
     fallback_accent: Hsla,
@@ -819,6 +820,7 @@ pub fn resolve_solar_duotone_secondary(
                 WINDOWS_BLUE_LIGHT
             }
         }
+        SolarDuotoneColor::Custom => (custom_rgb[0], custom_rgb[1], custom_rgb[2]),
     };
     Some(
         gpui_kit::Rgba {

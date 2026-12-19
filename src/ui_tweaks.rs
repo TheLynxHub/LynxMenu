@@ -19,6 +19,28 @@ use windows::Win32::Graphics::Dwm::{
 /// Global corner radius (px) matching HeroUI `--radius` (`0.5rem` = 8px).
 pub const CORNER_RADIUS_PX: f32 = 8.0;
 
+// ---------------------------------------------------------------------------
+// Brand & preset colors (shared by ColorSwatchPicker & ColorPicker)
+// ---------------------------------------------------------------------------
+
+/// Brand blue from LynxHub (`src/renderer/mainWindow/index.css` `:root --color-LynxBlue: oklch(0.705 0.169 242.482)`).
+pub const LYNX_BLUE_RGB: [u8; 3] = [0x00, 0xA9, 0xFF];
+/// Brand purple from LynxHub (`src/renderer/mainWindow/index.css` `.dark --color-LynxPurple: oklch(0.581 0.299 307.027)`).
+pub const LYNX_PURPLE_RGB: [u8; 3] = [0xAA, 0x00, 0xFF];
+/// Brand orange from LynxHub (`src/renderer/mainWindow/index.css` `--color-LynxOrange: #ff5f00`).
+pub const LYNX_ORANGE_RGB: [u8; 3] = [0xFF, 0x5F, 0x00];
+
+/// Seven default color presets: 3 LynxHub brand colors + 4 balanced HeroUI v3 hues.
+pub const DEFAULT_PRESET_COLORS: [[u8; 3]; 7] = [
+    LYNX_BLUE_RGB,
+    LYNX_PURPLE_RGB,
+    LYNX_ORANGE_RGB,
+    [0xF4, 0x3F, 0x5E], // Rose
+    [0xEA, 0xB3, 0x08], // Amber
+    [0x84, 0xCC, 0x16], // Lime
+    [0x10, 0xB9, 0x81], // Emerald
+];
+
 /// Corner radius (px) for the grouped HeroUI settings cards (`min(32px, radius-3xl)`).
 pub const SETTINGS_CARD_RADIUS_PX: f32 = 24.0;
 

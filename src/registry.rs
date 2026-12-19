@@ -440,6 +440,22 @@ pub struct WindowsAccentPalette {
     pub hint_dark: (u8, u8, u8),
 }
 
+impl WindowsAccentPalette {
+    /// Derives light/dark glass and contrast-adjusted hint stops from a custom RGB color.
+    pub fn from_rgb([r, g, b]: [u8; 3]) -> Self {
+        let mix = |target: u8, t: f32| -> (u8, u8, u8) {
+            let ch = |c: u8| ((f32::from(c) * (1.0 - t)) + (f32::from(target) * t)).round() as u8;
+            (ch(r), ch(g), ch(b))
+        };
+        Self {
+            light: mix(255, 0.65),
+            dark: (r, g, b),
+            hint_light: mix(255, 0.30),
+            hint_dark: mix(0, 0.25),
+        }
+    }
+}
+
 fn read_hkcu_binary(subkey: &str, value_name: &str, buf: &mut [u8]) -> Option<usize> {
     let subkey = wide_null(subkey);
     let value = wide_null(value_name);

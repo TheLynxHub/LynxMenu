@@ -28,7 +28,7 @@ use gpui_kit::component::{
     notification::Notification,
     slider::{SliderEvent, SliderState},
 };
-use heroui::{HeroSelectEvent, HeroSelectState};
+use heroui::{HeroColorPickerEvent, HeroColorPickerState, HeroSelectEvent, HeroSelectState};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Image,
     ImageFormat, IntoElement, KeyBinding, Render, RenderImage, Subscription, Task, TaskExt as _,
@@ -334,8 +334,12 @@ pub(crate) struct LynxMenuApp {
     pub(crate) icon_pack: config::IconPack,
     pub(crate) solar_icon_style: config::SolarIconStyle,
     pub(crate) solar_duotone_color: config::SolarDuotoneColor,
+    pub(crate) solar_duotone_custom_color: [u8; 3],
+    pub(crate) solar_duotone_picker: Entity<HeroColorPickerState>,
     pub(crate) icon_pack_select: Entity<HeroSelectState>,
     pub(crate) adapt_accent: bool,
+    pub(crate) adapt_accent_custom_color: Option<[u8; 3]>,
+    pub(crate) adapt_accent_picker: Entity<HeroColorPickerState>,
     pub(crate) window_opacity: u8,
     pub(crate) menu_opacity: u8,
     pub(crate) window_opacity_slider: Entity<SliderState>,
@@ -369,6 +373,8 @@ pub(crate) struct LynxMenuApp {
     _icon_pack_sub: Subscription,
     _window_opacity_sub: Subscription,
     _menu_opacity_sub: Subscription,
+    _solar_duotone_picker_sub: Subscription,
+    _adapt_accent_picker_sub: Subscription,
     _pipe_task: Task<()>,
     _more_task: Task<()>,
     _submenu_task: Task<()>,
@@ -395,6 +401,7 @@ impl LynxMenuApp {
         let font_pref = config.font.clone();
         i18n::set_active_language(language);
         let adapt_accent = config.adapt_accent;
+        let adapt_accent_custom_color = config.adapt_accent_custom_color;
         let window_opacity = config.window_opacity.min(100);
         let menu_opacity = config.menu_opacity.min(100);
         let menu_density = config.menu_density;
@@ -411,6 +418,7 @@ impl LynxMenuApp {
         let icon_pack = config.icon_pack;
         let solar_icon_style = config.solar_icon_style;
         let solar_duotone_color = config.solar_duotone_color;
+        let solar_duotone_custom_color = config.solar_duotone_custom_color;
         let diagnostics = registry::collect_diagnostics();
         let brand_icon = decode_brand_icon(cx);
         let focus_handle = cx.focus_handle();
@@ -447,7 +455,10 @@ impl LynxMenuApp {
         }
 
         let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
-            this.diagnostics.accent_palette = registry::windows_accent_palette();
+            this.diagnostics.accent_palette = match this.adapt_accent_custom_color {
+                Some(rgb) => Some(registry::WindowsAccentPalette::from_rgb(rgb)),
+                None => registry::windows_accent_palette(),
+            };
             if this.theme_pref == registry::ThemePreference::System {
                 apply_theme_preference(this.theme_pref, Some(window), cx);
                 set_window_dark_titlebar(window, cx.theme().is_dark());
@@ -475,6 +486,7 @@ impl LynxMenuApp {
         popup_menu::warm_up_popup(
             move |handle, cx| {
                 popup_menu::set_menu_theme(&handle, menu_theme, cx);
+                popup_menu::set_adapt_accent_custom_color(&handle, adapt_accent_custom_color, cx);
                 popup_menu::set_adapt_accent(&handle, adapt_accent, cx);
                 popup_menu::set_menu_opacity(&handle, menu_opacity, cx);
                 popup_menu::set_compact(&handle, initial_compact, cx);
@@ -486,6 +498,7 @@ impl LynxMenuApp {
                 popup_menu::set_edit_button_mode(&handle, edit_button_mode, cx);
                 popup_menu::set_icon_pack(&handle, icon_pack, cx);
                 popup_menu::set_solar_icon_style(&handle, solar_icon_style, cx);
+                popup_menu::set_solar_duotone_custom_color(&handle, solar_duotone_custom_color, cx);
                 popup_menu::set_solar_duotone_color(&handle, solar_duotone_color, cx);
                 popup_menu::set_menu_profile(&handle, initial_profile, cx);
                 let weak_save = weak_warm.clone();
@@ -739,6 +752,41 @@ impl LynxMenuApp {
             },
         );
 
+        let solar_duotone_picker = cx.new(|cx| {
+            HeroColorPickerState::new(solar_duotone_custom_color, window, cx)
+        });
+        let solar_duotone_picker_sub = cx.subscribe_in(
+            &solar_duotone_picker,
+            window,
+            |this, _, event: &HeroColorPickerEvent, _, cx| {
+                let HeroColorPickerEvent::Change(rgb) = *event;
+                this.set_solar_duotone_custom_color(rgb, cx);
+            },
+        );
+
+        let initial_accent_rgb = adapt_accent_custom_color
+            .or_else(|| {
+                diagnostics
+                    .accent_palette
+                    .map(|p| [p.dark.0, p.dark.1, p.dark.2])
+            })
+            .unwrap_or(ui_tweaks::LYNX_BLUE_RGB);
+        let adapt_accent_picker =
+            cx.new(|cx| HeroColorPickerState::new(initial_accent_rgb, window, cx));
+        let adapt_accent_picker_sub = cx.subscribe_in(
+            &adapt_accent_picker,
+            window,
+            |this, _, event: &HeroColorPickerEvent, _, cx| {
+                let HeroColorPickerEvent::Change(rgb) = *event;
+                this.set_adapt_accent_custom_color(Some(rgb), cx);
+            },
+        );
+
+        let mut diagnostics = diagnostics;
+        if let Some(rgb) = adapt_accent_custom_color {
+            diagnostics.accent_palette = Some(registry::WindowsAccentPalette::from_rgb(rgb));
+        }
+
         Self {
             config,
             active_page: ui::AppPage::General,
@@ -760,8 +808,12 @@ impl LynxMenuApp {
             icon_pack,
             solar_icon_style,
             solar_duotone_color,
+            solar_duotone_custom_color,
+            solar_duotone_picker,
             icon_pack_select,
             adapt_accent,
+            adapt_accent_custom_color,
+            adapt_accent_picker,
             window_opacity,
             menu_opacity,
             window_opacity_slider,
@@ -795,6 +847,8 @@ impl LynxMenuApp {
             _icon_pack_sub: icon_pack_sub,
             _window_opacity_sub: window_opacity_sub,
             _menu_opacity_sub: menu_opacity_sub,
+            _solar_duotone_picker_sub: solar_duotone_picker_sub,
+            _adapt_accent_picker_sub: adapt_accent_picker_sub,
             _pipe_task: pipe_task,
             _more_task: more_task,
             _submenu_task: submenu_task,
@@ -1113,10 +1167,30 @@ impl LynxMenuApp {
         self.config.solar_duotone_color = color;
         let _ = self.config.save();
         if color == config::SolarDuotoneColor::Accent {
-            self.diagnostics.accent_palette = registry::windows_accent_palette();
+            self.diagnostics.accent_palette = match self.adapt_accent_custom_color {
+                Some(rgb) => Some(registry::WindowsAccentPalette::from_rgb(rgb)),
+                None => registry::windows_accent_palette(),
+            };
         }
         if let Some(handle) = self.popup_window.as_ref() {
             popup_menu::set_solar_duotone_color(handle, color, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_solar_duotone_custom_color(
+        &mut self,
+        rgb: [u8; 3],
+        cx: &mut Context<Self>,
+    ) {
+        self.solar_duotone_color = config::SolarDuotoneColor::Custom;
+        self.solar_duotone_custom_color = rgb;
+        self.config.solar_duotone_color = config::SolarDuotoneColor::Custom;
+        self.config.solar_duotone_custom_color = rgb;
+        let _ = self.config.save();
+        if let Some(handle) = self.popup_window.as_ref() {
+            popup_menu::set_solar_duotone_custom_color(handle, rgb, cx);
+            popup_menu::set_solar_duotone_color(handle, config::SolarDuotoneColor::Custom, cx);
         }
         cx.notify();
     }
@@ -1160,9 +1234,34 @@ impl LynxMenuApp {
         self.adapt_accent = next;
         self.config.adapt_accent = next;
         let _ = self.config.save();
-        self.diagnostics.accent_palette = registry::windows_accent_palette();
+        self.diagnostics.accent_palette = match self.adapt_accent_custom_color {
+            Some(rgb) => Some(registry::WindowsAccentPalette::from_rgb(rgb)),
+            None => registry::windows_accent_palette(),
+        };
         if let Some(handle) = self.popup_window.as_ref() {
+            popup_menu::set_adapt_accent_custom_color(handle, self.adapt_accent_custom_color, cx);
             popup_menu::set_adapt_accent(handle, next, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_adapt_accent_custom_color(
+        &mut self,
+        custom_rgb: Option<[u8; 3]>,
+        cx: &mut Context<Self>,
+    ) {
+        self.adapt_accent = true;
+        self.adapt_accent_custom_color = custom_rgb;
+        self.config.adapt_accent = true;
+        self.config.adapt_accent_custom_color = custom_rgb;
+        let _ = self.config.save();
+        self.diagnostics.accent_palette = match custom_rgb {
+            Some(rgb) => Some(registry::WindowsAccentPalette::from_rgb(rgb)),
+            None => registry::windows_accent_palette(),
+        };
+        if let Some(handle) = self.popup_window.as_ref() {
+            popup_menu::set_adapt_accent_custom_color(handle, custom_rgb, cx);
+            popup_menu::set_adapt_accent(handle, true, cx);
         }
         cx.notify();
     }
@@ -1494,6 +1593,10 @@ impl LynxMenuApp {
         self.icon_pack = self.config.icon_pack;
         self.solar_icon_style = self.config.solar_icon_style;
         self.solar_duotone_color = self.config.solar_duotone_color;
+        self.solar_duotone_custom_color = self.config.solar_duotone_custom_color;
+        self.solar_duotone_picker.update(cx, |picker, cx| {
+            picker.set_color(self.solar_duotone_custom_color, window, cx);
+        });
         let icon_pack_items = icon_pack_select_items(self.language);
         let icon_pack_index = config::IconPack::ALL
             .iter()
@@ -1510,6 +1613,7 @@ impl LynxMenuApp {
         self.rebuild_font_select(cx);
         set_window_dark_titlebar(window, cx.theme().is_dark());
         self.adapt_accent = self.config.adapt_accent;
+        self.adapt_accent_custom_color = self.config.adapt_accent_custom_color;
         self.window_opacity = self.config.window_opacity;
         self.menu_opacity = self.config.menu_opacity;
         self.window_opacity_slider.update(cx, |slider, cx| {
@@ -1533,6 +1637,7 @@ impl LynxMenuApp {
         taskbar_menu::set_active(self.installed && self.enabled);
         if let Some(handle) = self.popup_window.as_ref() {
             popup_menu::set_menu_theme(handle, self.menu_theme, cx);
+            popup_menu::set_adapt_accent_custom_color(handle, self.adapt_accent_custom_color, cx);
             popup_menu::set_adapt_accent(handle, false, cx);
             popup_menu::set_menu_opacity(handle, self.menu_opacity, cx);
             popup_menu::set_compact(handle, false, cx);
@@ -1543,6 +1648,7 @@ impl LynxMenuApp {
             popup_menu::set_edit_button_mode(handle, self.edit_button_mode, cx);
             popup_menu::set_icon_pack(handle, self.icon_pack, cx);
             popup_menu::set_solar_icon_style(handle, self.solar_icon_style, cx);
+            popup_menu::set_solar_duotone_custom_color(handle, self.solar_duotone_custom_color, cx);
             popup_menu::set_solar_duotone_color(handle, self.solar_duotone_color, cx);
             popup_menu::sync_popup_theme(handle, cx);
         }

@@ -162,10 +162,21 @@ pub enum SolarDuotoneColor {
     Accent,
     /// Tint the secondary layer with Windows 11 Explorer blue (`#4CC2FF` dark / `#0078D4` light).
     WindowsBlue,
+    /// Tint the secondary layer with a user-selected preset or custom RGB color.
+    Custom,
 }
 
 impl SolarDuotoneColor {
-    pub const ALL: [Self; 3] = [Self::CurrentColor, Self::Accent, Self::WindowsBlue];
+    pub const ALL: [Self; 4] = [
+        Self::CurrentColor,
+        Self::Accent,
+        Self::WindowsBlue,
+        Self::Custom,
+    ];
+}
+
+fn default_solar_duotone_custom_color() -> [u8; 3] {
+    crate::ui_tweaks::LYNX_BLUE_RGB
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -367,9 +378,12 @@ pub struct Config {
     pub icon_pack: IconPack,
     pub solar_icon_style: SolarIconStyle,
     pub solar_duotone_color: SolarDuotoneColor,
+    #[serde(default = "default_solar_duotone_custom_color")]
+    pub solar_duotone_custom_color: [u8; 3],
     pub theme: ThemePreference,
     pub menu_theme: MenuTheme,
     pub adapt_accent: bool,
+    pub adapt_accent_custom_color: Option<[u8; 3]>,
     pub window_opacity: u8,
     pub menu_opacity: u8,
     pub menu_density: MenuDensity,
@@ -397,9 +411,11 @@ impl Default for Config {
             icon_pack: IconPack::WindowsFluent,
             solar_icon_style: SolarIconStyle::LineDuotone,
             solar_duotone_color: SolarDuotoneColor::CurrentColor,
+            solar_duotone_custom_color: default_solar_duotone_custom_color(),
             theme: ThemePreference::System,
             menu_theme: MenuTheme::Windows11,
             adapt_accent: false,
+            adapt_accent_custom_color: None,
             window_opacity: 84,
             menu_opacity: 65,
             menu_density: MenuDensity::Standard,
@@ -505,9 +521,11 @@ impl Config {
         self.icon_pack = defaults.icon_pack;
         self.solar_icon_style = defaults.solar_icon_style;
         self.solar_duotone_color = defaults.solar_duotone_color;
+        self.solar_duotone_custom_color = defaults.solar_duotone_custom_color;
         self.theme = defaults.theme;
         self.menu_theme = defaults.menu_theme;
         self.adapt_accent = defaults.adapt_accent;
+        self.adapt_accent_custom_color = defaults.adapt_accent_custom_color;
         self.window_opacity = defaults.window_opacity;
         self.menu_opacity = defaults.menu_opacity;
         self.menu_density = defaults.menu_density;
@@ -1012,8 +1030,10 @@ mod tests {
             menu_theme: MenuTheme::Lynx,
             icon_pack: IconPack::WindowsFluent,
             solar_icon_style: SolarIconStyle::Bold,
-            solar_duotone_color: SolarDuotoneColor::WindowsBlue,
+            solar_duotone_color: SolarDuotoneColor::Custom,
+            solar_duotone_custom_color: [0xFF, 0x5F, 0x00],
             adapt_accent: true,
+            adapt_accent_custom_color: Some([0xAA, 0x00, 0xFF]),
             menu_density: MenuDensity::Compact,
             menu_animation: MenuAnimation::Windows,
             animation_speed: AnimationSpeed::Smooth,
@@ -1111,6 +1131,11 @@ mod tests {
         assert_eq!(legacy.icon_pack, IconPack::WindowsFluent);
         assert_eq!(legacy.solar_icon_style, SolarIconStyle::LineDuotone);
         assert_eq!(legacy.solar_duotone_color, SolarDuotoneColor::CurrentColor);
+        assert_eq!(
+            legacy.solar_duotone_custom_color,
+            crate::ui_tweaks::LYNX_BLUE_RGB
+        );
+        assert_eq!(legacy.adapt_accent_custom_color, None);
         assert_eq!(legacy.edit_button_mode, EditButtonMode::HoldCtrl);
 
         for pref in [
