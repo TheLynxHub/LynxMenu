@@ -129,7 +129,7 @@ impl IconPack {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SolarIconStyle {
     Bold,
@@ -146,6 +146,26 @@ impl SolarIconStyle {
         Self::Linear,
         Self::LineDuotone,
     ];
+
+    pub const fn is_duotone(self) -> bool {
+        matches!(self, Self::BoldDuotone | Self::LineDuotone)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SolarDuotoneColor {
+    /// Keep the monochrome foreground color at reduced opacity for the secondary layer.
+    #[default]
+    CurrentColor,
+    /// Tint the secondary layer with the active accent color.
+    Accent,
+    /// Tint the secondary layer with Windows 11 Explorer blue (`#4CC2FF` dark / `#0078D4` light).
+    WindowsBlue,
+}
+
+impl SolarDuotoneColor {
+    pub const ALL: [Self; 3] = [Self::CurrentColor, Self::Accent, Self::WindowsBlue];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,7 +233,7 @@ impl AnimationSpeed {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum FontPreference {
-    /// Language-aware default (Google Sans for English & Latin languages, with system fallback).
+    /// Language-aware default (with Windows system UI fallback).
     #[default]
     Default,
     /// Previous Windows 11 system UI default (`Segoe UI Variable` -> `Segoe UI`).
@@ -346,6 +366,7 @@ pub struct Config {
     pub font: FontPreference,
     pub icon_pack: IconPack,
     pub solar_icon_style: SolarIconStyle,
+    pub solar_duotone_color: SolarDuotoneColor,
     pub theme: ThemePreference,
     pub menu_theme: MenuTheme,
     pub adapt_accent: bool,
@@ -375,6 +396,7 @@ impl Default for Config {
             font: FontPreference::SystemUi,
             icon_pack: IconPack::WindowsFluent,
             solar_icon_style: SolarIconStyle::LineDuotone,
+            solar_duotone_color: SolarDuotoneColor::CurrentColor,
             theme: ThemePreference::System,
             menu_theme: MenuTheme::Windows11,
             adapt_accent: false,
@@ -482,6 +504,7 @@ impl Config {
         self.font = defaults.font;
         self.icon_pack = defaults.icon_pack;
         self.solar_icon_style = defaults.solar_icon_style;
+        self.solar_duotone_color = defaults.solar_duotone_color;
         self.theme = defaults.theme;
         self.menu_theme = defaults.menu_theme;
         self.adapt_accent = defaults.adapt_accent;
@@ -989,6 +1012,7 @@ mod tests {
             menu_theme: MenuTheme::Lynx,
             icon_pack: IconPack::WindowsFluent,
             solar_icon_style: SolarIconStyle::Bold,
+            solar_duotone_color: SolarDuotoneColor::WindowsBlue,
             adapt_accent: true,
             menu_density: MenuDensity::Compact,
             menu_animation: MenuAnimation::Windows,
@@ -1086,6 +1110,7 @@ mod tests {
         assert_eq!(legacy.font, FontPreference::SystemUi);
         assert_eq!(legacy.icon_pack, IconPack::WindowsFluent);
         assert_eq!(legacy.solar_icon_style, SolarIconStyle::LineDuotone);
+        assert_eq!(legacy.solar_duotone_color, SolarDuotoneColor::CurrentColor);
         assert_eq!(legacy.edit_button_mode, EditButtonMode::HoldCtrl);
 
         for pref in [

@@ -265,8 +265,11 @@ fn build_font_select_options(
     options.push(FontOption::SystemUi);
     labels.push(format!("{} — {}", s.font_windows_default_label, windows_font));
 
-    options.push(FontOption::Default);
-    labels.push(format!("{default_font} ({})", s.font_default_label));
+    let has_distinct_default = !default_font.eq_ignore_ascii_case(&windows_font);
+    if has_distinct_default {
+        options.push(FontOption::Default);
+        labels.push(format!("{default_font} ({})", s.font_default_label));
+    }
 
     let mut custom_index = None;
     if let config::FontPreference::File { path, family } = pref {
@@ -293,7 +296,7 @@ fn build_font_select_options(
 
     let selected = match pref {
         config::FontPreference::SystemUi => 0,
-        config::FontPreference::Default => 1,
+        config::FontPreference::Default => usize::from(has_distinct_default),
         config::FontPreference::File { .. } => custom_index.unwrap_or(0),
         config::FontPreference::System { family } => options
             .iter()
@@ -330,6 +333,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) menu_theme_select: Entity<HeroSelectState>,
     pub(crate) icon_pack: config::IconPack,
     pub(crate) solar_icon_style: config::SolarIconStyle,
+    pub(crate) solar_duotone_color: config::SolarDuotoneColor,
     pub(crate) icon_pack_select: Entity<HeroSelectState>,
     pub(crate) adapt_accent: bool,
     pub(crate) window_opacity: u8,
@@ -406,6 +410,7 @@ impl LynxMenuApp {
         let menu_theme = config.menu_theme;
         let icon_pack = config.icon_pack;
         let solar_icon_style = config.solar_icon_style;
+        let solar_duotone_color = config.solar_duotone_color;
         let diagnostics = registry::collect_diagnostics();
         let brand_icon = decode_brand_icon(cx);
         let focus_handle = cx.focus_handle();
@@ -481,6 +486,7 @@ impl LynxMenuApp {
                 popup_menu::set_edit_button_mode(&handle, edit_button_mode, cx);
                 popup_menu::set_icon_pack(&handle, icon_pack, cx);
                 popup_menu::set_solar_icon_style(&handle, solar_icon_style, cx);
+                popup_menu::set_solar_duotone_color(&handle, solar_duotone_color, cx);
                 popup_menu::set_menu_profile(&handle, initial_profile, cx);
                 let weak_save = weak_warm.clone();
                 popup_menu::set_profile_callback(
@@ -753,6 +759,7 @@ impl LynxMenuApp {
             menu_theme_select,
             icon_pack,
             solar_icon_style,
+            solar_duotone_color,
             icon_pack_select,
             adapt_accent,
             window_opacity,
@@ -1093,6 +1100,23 @@ impl LynxMenuApp {
         let _ = self.config.save();
         if let Some(handle) = self.popup_window.as_ref() {
             popup_menu::set_solar_icon_style(handle, style, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_solar_duotone_color(
+        &mut self,
+        color: config::SolarDuotoneColor,
+        cx: &mut Context<Self>,
+    ) {
+        self.solar_duotone_color = color;
+        self.config.solar_duotone_color = color;
+        let _ = self.config.save();
+        if color == config::SolarDuotoneColor::Accent {
+            self.diagnostics.accent_palette = registry::windows_accent_palette();
+        }
+        if let Some(handle) = self.popup_window.as_ref() {
+            popup_menu::set_solar_duotone_color(handle, color, cx);
         }
         cx.notify();
     }
@@ -1469,6 +1493,7 @@ impl LynxMenuApp {
         });
         self.icon_pack = self.config.icon_pack;
         self.solar_icon_style = self.config.solar_icon_style;
+        self.solar_duotone_color = self.config.solar_duotone_color;
         let icon_pack_items = icon_pack_select_items(self.language);
         let icon_pack_index = config::IconPack::ALL
             .iter()
@@ -1518,6 +1543,7 @@ impl LynxMenuApp {
             popup_menu::set_edit_button_mode(handle, self.edit_button_mode, cx);
             popup_menu::set_icon_pack(handle, self.icon_pack, cx);
             popup_menu::set_solar_icon_style(handle, self.solar_icon_style, cx);
+            popup_menu::set_solar_duotone_color(handle, self.solar_duotone_color, cx);
             popup_menu::sync_popup_theme(handle, cx);
         }
         self.diagnostics = registry::collect_diagnostics();

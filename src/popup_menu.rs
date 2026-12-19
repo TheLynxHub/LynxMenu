@@ -741,6 +741,24 @@ pub fn set_solar_icon_style(
     });
 }
 
+/// Sets the secondary color mode for Solar duotone icons (`CurrentColor`, `Accent`, `WindowsBlue`).
+pub fn set_solar_duotone_color(
+    handle: &PopupWindow,
+    color: crate::config::SolarDuotoneColor,
+    cx: &mut App,
+) {
+    let accent_palette = (color == crate::config::SolarDuotoneColor::Accent)
+        .then(crate::registry::windows_accent_palette)
+        .flatten();
+    handle.update(cx, |coord, cx| {
+        coord.solar_duotone_color = color;
+        if let Some(palette) = accent_palette {
+            coord.accent_palette = Some(palette);
+        }
+        cx.notify();
+    });
+}
+
 /// Loads the saved menu customization profile (ordering, moved items, custom submenus).
 pub fn set_menu_profile(handle: &PopupWindow, profile: crate::config::MenuProfile, cx: &mut App) {
     handle.update(cx, |coord, cx| {
@@ -2405,6 +2423,7 @@ fn render_check_indicator(
             solar_icon_style,
             px(13.),
             icon_color,
+            None,
             cx,
         )
     } else {
@@ -2431,6 +2450,7 @@ fn render_icon_slot(
     separate_check_gutter: bool,
     disabled: bool,
     icon_color: gpui_kit::Hsla,
+    solar_secondary_color: Option<gpui_kit::Hsla>,
     icon_pack: crate::config::IconPack,
     solar_icon_style: crate::config::SolarIconStyle,
     cx: &App,
@@ -2448,11 +2468,27 @@ fn render_icon_slot(
     } else if let Some(MenuIcon::Named(name)) = icon
         && let Some(kind) = crate::icons::MenuIconKind::from_named(name)
     {
-        crate::icons::render_menu_icon(kind, icon_pack, solar_icon_style, px(16.), icon_color, cx)
+        crate::icons::render_menu_icon(
+            kind,
+            icon_pack,
+            solar_icon_style,
+            px(16.),
+            icon_color,
+            solar_secondary_color,
+            cx,
+        )
     } else if !separate_check_gutter && checked {
         return render_check_indicator(checked, radio, icon_color, icon_pack, solar_icon_style, cx);
     } else if !radio && let Some(kind) = crate::icons::MenuIconKind::from_label(label) {
-        crate::icons::render_menu_icon(kind, icon_pack, solar_icon_style, px(16.), icon_color, cx)
+        crate::icons::render_menu_icon(
+            kind,
+            icon_pack,
+            solar_icon_style,
+            px(16.),
+            icon_color,
+            solar_secondary_color,
+            cx,
+        )
     } else {
         div().size(px(16.)).into_any_element()
     };
@@ -2500,6 +2536,7 @@ pub struct PopupCoordinator {
     animation_speed: crate::config::AnimationSpeed,
     icon_pack: crate::config::IconPack,
     solar_icon_style: crate::config::SolarIconStyle,
+    solar_duotone_color: crate::config::SolarDuotoneColor,
     open_seqs: [u64; MAX_LEVELS],
     accent_palette: Option<crate::registry::WindowsAccentPalette>,
     profile: crate::config::MenuProfile,
@@ -2547,6 +2584,7 @@ impl PopupCoordinator {
             animation_speed: crate::config::AnimationSpeed::Snappy,
             icon_pack: crate::config::IconPack::Solar,
             solar_icon_style: crate::config::SolarIconStyle::LineDuotone,
+            solar_duotone_color: crate::config::SolarDuotoneColor::CurrentColor,
             open_seqs: [0; MAX_LEVELS],
             accent_palette: None,
             profile: crate::config::MenuProfile::default(),
@@ -2707,7 +2745,9 @@ impl PopupCoordinator {
 
         // Refresh Windows accent palette on each menu open when adaptation is enabled
         // (covers slideshow wallpaper auto-accent changes automatically).
-        if self.adapt_accent {
+        if self.adapt_accent
+            || self.solar_duotone_color == crate::config::SolarDuotoneColor::Accent
+        {
             self.accent_palette = crate::registry::windows_accent_palette();
         }
 
@@ -5587,6 +5627,7 @@ impl Render for EditPillView {
             font_family,
             icon_pack,
             solar_icon_style,
+            solar_duotone_color,
         ) = {
             let coord = self.coordinator.read(cx);
             (
@@ -5598,8 +5639,15 @@ impl Render for EditPillView {
                 coord.font_family.clone(),
                 coord.icon_pack,
                 coord.solar_icon_style,
+                coord.solar_duotone_color,
             )
         };
+        let solar_secondary_color = crate::icons::resolve_solar_duotone_secondary(
+            solar_duotone_color,
+            accent_palette,
+            is_dark,
+            theme.primary,
+        );
         let palettes = ResolvedThemePalettes {
             m3: M3ExpressivePalette::resolve(is_dark, adapt_accent, accent_palette, menu_opacity),
             bento: BentoGridPalette::resolve(is_dark, adapt_accent, accent_palette, menu_opacity),
@@ -5674,6 +5722,7 @@ impl Render for EditPillView {
                 solar_icon_style,
                 px(11.5),
                 check_fg,
+                solar_secondary_color,
                 cx,
             ))
             .child(s.edit_pill_label)
@@ -5870,6 +5919,7 @@ impl Render for MenuPanelView {
             animation_speed,
             icon_pack,
             solar_icon_style,
+            solar_duotone_color,
             appear_seq,
             anim_dir,
             accent_palette,
@@ -5909,6 +5959,7 @@ impl Render for MenuPanelView {
                 coord.animation_speed,
                 coord.icon_pack,
                 coord.solar_icon_style,
+                coord.solar_duotone_color,
                 coord.open_seqs.get(level).copied().unwrap_or(0),
                 anim_dir,
                 coord.accent_palette,
@@ -5916,6 +5967,12 @@ impl Render for MenuPanelView {
             )
         };
         let speed_mult = animation_speed.multiplier();
+        let solar_secondary_color = crate::icons::resolve_solar_duotone_secondary(
+            solar_duotone_color,
+            accent_palette,
+            is_dark,
+            theme.primary,
+        );
         let anim_duration =
             |base_ms: u64| Duration::from_millis(((base_ms as f32) * speed_mult).round() as u64);
         let show_underline = hotkey_hint_style == crate::config::HotkeyHintStyle::Underline;
@@ -6268,6 +6325,7 @@ impl Render for MenuPanelView {
                             false,
                             action.disabled,
                             btn_icon_color,
+                            solar_secondary_color,
                             icon_pack,
                             solar_icon_style,
                             cx,
@@ -6633,6 +6691,7 @@ impl Render for MenuPanelView {
                                 false,
                                 disabled,
                                 icon_color,
+                                solar_secondary_color,
                                 icon_pack,
                                 solar_icon_style,
                                 cx,
@@ -6680,6 +6739,7 @@ impl Render for MenuPanelView {
                                         solar_icon_style,
                                         px(11.),
                                         secondary_fg,
+                                        None,
                                         cx,
                                     )),
                             );
@@ -6735,6 +6795,7 @@ impl Render for MenuPanelView {
                                 } else {
                                     secondary_fg.opacity(0.65)
                                 },
+                                None,
                                 cx,
                             ));
                         }
@@ -6971,6 +7032,7 @@ impl Render for MenuPanelView {
                                         false,
                                         disabled,
                                         icon_color,
+                                        solar_secondary_color,
                                         icon_pack,
                                         solar_icon_style,
                                         cx,
@@ -6990,6 +7052,7 @@ impl Render for MenuPanelView {
                                         true,
                                         disabled,
                                         icon_color,
+                                        solar_secondary_color,
                                         icon_pack,
                                         solar_icon_style,
                                         cx,
@@ -7161,6 +7224,7 @@ impl Render for MenuPanelView {
                                         false,
                                         !can_open,
                                         icon_color,
+                                        solar_secondary_color,
                                         icon_pack,
                                         solar_icon_style,
                                         cx,
@@ -7180,6 +7244,7 @@ impl Render for MenuPanelView {
                                         separate_check_gutter,
                                         !can_open,
                                         icon_color,
+                                        solar_secondary_color,
                                         icon_pack,
                                         solar_icon_style,
                                         cx,
@@ -7239,6 +7304,7 @@ impl Render for MenuPanelView {
                                     solar_icon_style,
                                     if is_modern { px(13.) } else { px(12.) },
                                     if !can_open { disabled_fg } else { secondary_fg },
+                                    None,
                                     cx,
                                 ))
                             };
@@ -7413,6 +7479,7 @@ impl Render for MenuPanelView {
                                         solar_icon_style,
                                         px(13.),
                                         if creating_submenu { check_fg } else { secondary_fg },
+                                        solar_secondary_color,
                                         cx,
                                     ))
                                     .child(s.menu_edit_new_submenu),
@@ -7501,6 +7568,7 @@ impl Render for MenuPanelView {
                                         solar_icon_style,
                                         px(13.),
                                         secondary_fg,
+                                        solar_secondary_color,
                                         cx,
                                     ))
                                     .child(s.menu_edit_mode),

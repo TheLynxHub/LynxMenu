@@ -11,7 +11,7 @@ use gpui_kit::{
     SvgSize, div, img, size as gpui_size,
 };
 
-use crate::config::{IconPack, SolarIconStyle};
+use crate::config::{IconPack, SolarDuotoneColor, SolarIconStyle};
 
 macro_rules! embedded_pack_assets {
     (
@@ -771,6 +771,161 @@ static WINDOWS_EXPLORER_ICON_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
 static WINDOWS_EXPLORER_SVG_CACHE: OnceLock<Mutex<HashMap<(MenuIconKind, bool), Option<Arc<RenderImage>>>>> =
     OnceLock::new();
 
+type DuotoneCacheKey = (MenuIconKind, SolarIconStyle, (u8, u8, u8), (u8, u8, u8));
+static SOLAR_DUOTONE_SVG_CACHE: OnceLock<Mutex<HashMap<DuotoneCacheKey, Option<Arc<RenderImage>>>>> =
+    OnceLock::new();
+
+const WINDOWS_BLUE_DARK: (u8, u8, u8) = (0x4C, 0xC2, 0xFF);
+const WINDOWS_BLUE_LIGHT: (u8, u8, u8) = (0x00, 0x78, 0xD4);
+const MAX_DUOTONE_CACHE: usize = 256;
+
+fn hsla_to_rgb8(color: Hsla) -> (u8, u8, u8) {
+    let rgba = gpui_kit::Rgba::from(color);
+    (
+        (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+    )
+}
+
+fn rgb8_to_hex((r, g, b): (u8, u8, u8)) -> String {
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+/// Resolves the secondary layer color for Solar duotone icons, or `None` for classic monochrome.
+pub fn resolve_solar_duotone_secondary(
+    mode: SolarDuotoneColor,
+    accent_palette: Option<crate::registry::WindowsAccentPalette>,
+    is_dark: bool,
+    fallback_accent: Hsla,
+) -> Option<Hsla> {
+    let rgb = match mode {
+        SolarDuotoneColor::CurrentColor => return None,
+        SolarDuotoneColor::Accent => {
+            if let Some(palette) = accent_palette {
+                if is_dark {
+                    palette.hint_light
+                } else {
+                    palette.hint_dark
+                }
+            } else {
+                return Some(fallback_accent);
+            }
+        }
+        SolarDuotoneColor::WindowsBlue => {
+            if is_dark {
+                WINDOWS_BLUE_DARK
+            } else {
+                WINDOWS_BLUE_LIGHT
+            }
+        }
+    };
+    Some(
+        gpui_kit::Rgba {
+            r: f32::from(rgb.0) / 255.0,
+            g: f32::from(rgb.1) / 255.0,
+            b: f32::from(rgb.2) / 255.0,
+            a: 1.0,
+        }
+        .into(),
+    )
+}
+
+/// Recolors Solar duotone SVGs by routing `opacity="0.5"` elements (and `<g opacity="0.5">`
+/// subtrees) to `secondary_hex` while mapping remaining `currentColor` references to `primary_hex`.
+fn recolor_solar_duotone_svg(
+    svg: &str,
+    primary_hex: &str,
+    secondary_hex: &str,
+    keep_secondary_opacity: bool,
+) -> String {
+    const OPACITY_ATTR: &str = " opacity=\"0.5\"";
+    let mut out = String::with_capacity(svg.len() + 64);
+    let mut rest = svg;
+    let mut secondary_group_depth: usize = 0;
+
+    while let Some(lt) = rest.find('<') {
+        out.push_str(&rest[..lt]);
+        rest = &rest[lt..];
+        let Some(gt) = rest.find('>') else {
+            out.push_str(rest);
+            return out;
+        };
+        let tag = &rest[..=gt];
+        rest = &rest[gt + 1..];
+
+        if tag.starts_with("</g") {
+            out.push_str(tag);
+            secondary_group_depth = secondary_group_depth.saturating_sub(1);
+            continue;
+        }
+
+        let is_g_open = tag.starts_with("<g ") || tag.starts_with("<g>");
+        let is_secondary_tag = tag.contains(OPACITY_ATTR);
+        let in_secondary = secondary_group_depth > 0 || is_secondary_tag;
+
+        let color = if in_secondary {
+            secondary_hex
+        } else {
+            primary_hex
+        };
+        let mut rewritten = tag.replace("currentColor", color);
+        if is_secondary_tag && !keep_secondary_opacity {
+            rewritten = rewritten.replace(OPACITY_ATTR, "");
+        }
+        out.push_str(&rewritten);
+
+        if is_g_open && (secondary_group_depth > 0 || is_secondary_tag) && !tag.ends_with("/>") {
+            secondary_group_depth += 1;
+        }
+    }
+
+    out.push_str(rest);
+    out
+}
+
+fn load_solar_duotone_icon(
+    kind: MenuIconKind,
+    solar_style: SolarIconStyle,
+    primary_rgb: (u8, u8, u8),
+    secondary_rgb: (u8, u8, u8),
+    cx: &App,
+) -> Option<Arc<RenderImage>> {
+    let key = (kind, solar_style, primary_rgb, secondary_rgb);
+    let cache = SOLAR_DUOTONE_SVG_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(cached) = guard.get(&key)
+    {
+        return cached.clone();
+    }
+
+    let path = kind.solar_path(solar_style);
+    let raw = lookup_pack_svg(path)?;
+    let svg = std::str::from_utf8(raw).ok()?;
+    // Keep 0.5 alpha on filled BoldDuotone backdrops so primary strokes stay legible inside them;
+    // draw LineDuotone secondary strokes at full opacity like Windows 11 Explorer icons.
+    let keep_secondary_opacity = solar_style == SolarIconStyle::BoldDuotone;
+    let recolored = recolor_solar_duotone_svg(
+        svg,
+        &rgb8_to_hex(primary_rgb),
+        &rgb8_to_hex(secondary_rgb),
+        keep_secondary_opacity,
+    );
+    let parsed = cx.svg_renderer().parse_svg(recolored.as_bytes()).ok()?;
+    let rendered = cx
+        .svg_renderer()
+        .render_parsed(&parsed, SvgSize::ExactSize(gpui_size(DevicePixels(64), DevicePixels(64))))
+        .ok();
+
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_DUOTONE_CACHE {
+            guard.clear();
+        }
+        guard.insert(key, rendered.clone());
+    }
+    rendered
+}
+
 /// Locates Windows 11's built-in `FileExplorerExtensions\Assets\images\contrast-standard` directory.
 fn windows_explorer_icon_dir() -> Option<&'static PathBuf> {
     WINDOWS_EXPLORER_ICON_DIR
@@ -850,13 +1005,15 @@ pub fn windows_fluent_font_family(cx: &App) -> Option<SharedString> {
         .clone()
 }
 
-/// Renders a built-in menu icon using the active [`IconPack`] and [`SolarIconStyle`].
+/// Renders a built-in menu icon using the active [`IconPack`], [`SolarIconStyle`], and
+/// optional secondary tint for Solar duotone icons.
 pub fn render_menu_icon(
     kind: MenuIconKind,
     pack: IconPack,
     solar_style: SolarIconStyle,
     size: Pixels,
     color: Hsla,
+    secondary_color: Option<Hsla>,
     cx: &App,
 ) -> AnyElement {
     match pack {
@@ -864,11 +1021,33 @@ pub fn render_menu_icon(
             .size(size)
             .text_color(color)
             .into_any_element(),
-        IconPack::Solar => Icon::default()
-            .path(kind.solar_path(solar_style))
-            .size(size)
-            .text_color(color)
-            .into_any_element(),
+        IconPack::Solar => {
+            if solar_style.is_duotone()
+                && let Some(secondary) = secondary_color
+                && let Some(image) = load_solar_duotone_icon(
+                    kind,
+                    solar_style,
+                    hsla_to_rgb8(color),
+                    hsla_to_rgb8(secondary),
+                    cx,
+                )
+            {
+                let el = img(image)
+                    .size(size)
+                    .flex_shrink_0()
+                    .object_fit(ObjectFit::Contain);
+                return if color.a < 0.99 {
+                    el.opacity(color.a).into_any_element()
+                } else {
+                    el.into_any_element()
+                };
+            }
+            Icon::default()
+                .path(kind.solar_path(solar_style))
+                .size(size)
+                .text_color(color)
+                .into_any_element()
+        }
         IconPack::Pixelarticons => Icon::default()
             .path(kind.pixelarticons_path())
             .size(size)
@@ -990,6 +1169,51 @@ mod tests {
                 has_half,
                 "{path} should contain ~50% opacity duotone secondary layer"
             );
+        }
+    }
+
+    #[test]
+    fn solar_duotone_recoloring_tints_secondary_layers_for_all_icons() {
+        let renderer = SvgRenderer::new(Arc::new(IconAssets));
+        let target = SvgSize::ExactSize(size(DevicePixels(32), DevicePixels(32)));
+
+        for kind in MenuIconKind::ALL {
+            for style in [SolarIconStyle::BoldDuotone, SolarIconStyle::LineDuotone] {
+                let path = kind.solar_path(style);
+                let bytes = IconAssets.load(path).unwrap().unwrap();
+                let raw = std::str::from_utf8(&bytes).unwrap();
+                let recolored = recolor_solar_duotone_svg(
+                    raw,
+                    "#FFFFFF",
+                    "#0078D4",
+                    style == SolarIconStyle::BoldDuotone,
+                );
+                assert!(
+                    !recolored.contains("currentColor"),
+                    "{path} still contains currentColor after recoloring"
+                );
+                assert!(
+                    recolored.contains("#0078D4"),
+                    "{path} should route secondary layer to #0078D4"
+                );
+                if style == SolarIconStyle::LineDuotone {
+                    assert!(
+                        !recolored.contains("opacity=\"0.5\""),
+                        "{path} should strip secondary opacity for crisp LineDuotone strokes"
+                    );
+                }
+                let parsed = renderer
+                    .parse_svg(recolored.as_bytes())
+                    .unwrap_or_else(|err| panic!("failed to parse recolored {path}: {err}"));
+                let img = renderer
+                    .render_parsed(&parsed, target)
+                    .unwrap_or_else(|err| panic!("failed to rasterize recolored {path}: {err}"));
+                let pixels = img.as_bytes(0).unwrap();
+                assert!(
+                    pixels.chunks_exact(4).any(|px| px[3] > 0),
+                    "recolored {path} rasterized blank"
+                );
+            }
         }
     }
 

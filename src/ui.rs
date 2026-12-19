@@ -894,8 +894,85 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                         )
                         .into_any_element(),
                 );
+
+                if app.solar_icon_style.is_duotone() {
+                    icon_rows.push(
+                        v_flex()
+                            .w_full()
+                            .gap_2p5()
+                            .when(!rtl, |this| this.items_start())
+                            .when(rtl, |this| this.items_end())
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .gap_0p5()
+                                    .when(rtl, |this| this.items_end().text_right())
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_medium()
+                                            .text_color(hero.foreground)
+                                            .child(s.solar_duotone_color_title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(hero.muted)
+                                            .child(s.solar_duotone_color_desc),
+                                    ),
+                            )
+                            .child(
+                                HeroTabs::new("solar-duotone-color")
+                                    .compact(true)
+                                    .child(
+                                        HeroTabItem::new(
+                                            "solar-duotone-current",
+                                            s.solar_duotone_current,
+                                        )
+                                        .selected(
+                                            app.solar_duotone_color
+                                                == crate::config::SolarDuotoneColor::CurrentColor,
+                                        ),
+                                    )
+                                    .child(
+                                        HeroTabItem::new(
+                                            "solar-duotone-accent",
+                                            s.solar_duotone_accent,
+                                        )
+                                        .selected(
+                                            app.solar_duotone_color
+                                                == crate::config::SolarDuotoneColor::Accent,
+                                        ),
+                                    )
+                                    .child(
+                                        HeroTabItem::new(
+                                            "solar-duotone-windows-blue",
+                                            s.solar_duotone_windows_blue,
+                                        )
+                                        .selected(
+                                            app.solar_duotone_color
+                                                == crate::config::SolarDuotoneColor::WindowsBlue,
+                                        ),
+                                    )
+                                    .on_select(cx.listener(|this, idx, _, cx| {
+                                        if let Some(&color) =
+                                            crate::config::SolarDuotoneColor::ALL.get(*idx)
+                                        {
+                                            this.set_solar_duotone_color(color, cx);
+                                        }
+                                    })),
+                            )
+                            .into_any_element(),
+                    );
+                }
             }
 
+            let solar_secondary_color = crate::icons::resolve_solar_duotone_secondary(
+                app.solar_duotone_color,
+                app.diagnostics.accent_palette,
+                theme.is_dark(),
+                theme.primary,
+            );
             let preview_strip = h_flex()
                 .gap_2p5()
                 .px_3()
@@ -913,6 +990,7 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                         app.solar_icon_style,
                         px(16.),
                         hero.foreground,
+                        solar_secondary_color,
                         cx,
                     )
                 }));
