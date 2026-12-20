@@ -1,0 +1,110 @@
+name: Release Draft
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build & Draft Release (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read version from Cargo.toml
+        id: version
+        shell: pwsh
+        run: |
+          $raw = Get-Content -Path "Cargo.toml" -Raw
+          if ($raw -notmatch '(?ms)^\[package\].*?^version\s*=\s*"([^"]+)"') {
+            throw "Could not find [package] version in Cargo.toml"
+          }
+          $ver = $Matches[1].Trim()
+          if ($ver -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid semver version in Cargo.toml: $ver"
+          }
+          $tag = "v$ver"
+          Write-Host "Release version: $ver (tag: $tag)"
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+
+      - name: Build & package installer
+        shell: pwsh
+        run: .\scripts\package-installer.ps1
+
+      - name: Run release tests
+        run: cargo test --release --workspace
+
+      - name: Verify release artifacts
+        shell: pwsh
+        run: |
+          $required = @(
+            "dist\LynxMenu-Setup.exe",
+            "dist\LynxMenu-Setup.exe.sha256"
+          )
+          foreach ($f in $required) {
+            if (-not (Test-Path $f) -or (Get-Item $f).Length -eq 0) {
+              throw "Missing or empty release artifact: $f"
+            }
+          }
+          Get-Content "dist\LynxMenu-Setup.exe.sha256"
+
+      - name: Create or update draft GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $assets = @(
+            "dist\LynxMenu-Setup.exe",
+            "dist\LynxMenu-Setup.exe.sha256"
+          )
+
+          $viewJson = gh release view $env:TAG --json isDraft 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            $rel = $viewJson | ConvertFrom-Json
+            if (-not $rel.isDraft) {
+              throw "Release $env:TAG is already published. Bump version in Cargo.toml before running Release Draft."
+            }
+            Write-Host "Updating assets on existing draft release $env:TAG..."
+            gh release upload $env:TAG @assets --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Failed to upload assets to draft $env:TAG" }
+          } else {
+            $notes = @"
+          Short summary of LynxMenu $env:VERSION.
+
+          ### ✨ New Features
+          - 
+
+          ### ⚡ Improvements
+          - 
+
+          ### 🐛 Bug Fixes
+          - 
+
+          ### 📌 Minor Changes
+          - 
+          "@
+            Write-Host "Creating draft release $env:TAG..."
+            gh release create $env:TAG @assets `
+              --draft `
+              --target "$env:GITHUB_SHA" `
+              --title "$env:TAG" `
+              --notes $notes
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create draft release $env:TAG" }
+          }
