@@ -53,7 +53,9 @@ jobs:
         run: |
           $required = @(
             "dist\LynxMenu-Setup.exe",
-            "dist\LynxMenu-Setup.exe.sha256"
+            "dist\LynxMenu-Setup.exe.sha256",
+            "dist\LynxMenu-Portable.zip",
+            "dist\LynxMenu-Portable.zip.sha256"
           )
           foreach ($f in $required) {
             if (-not (Test-Path $f) -or (Get-Item $f).Length -eq 0) {
@@ -61,6 +63,7 @@ jobs:
             }
           }
           Get-Content "dist\LynxMenu-Setup.exe.sha256"
+          Get-Content "dist\LynxMenu-Portable.zip.sha256"
 
       - name: Create or update draft GitHub release
         shell: pwsh
@@ -72,7 +75,9 @@ jobs:
           $ErrorActionPreference = "Stop"
           $assets = @(
             "dist\LynxMenu-Setup.exe",
-            "dist\LynxMenu-Setup.exe.sha256"
+            "dist\LynxMenu-Setup.exe.sha256",
+            "dist\LynxMenu-Portable.zip",
+            "dist\LynxMenu-Portable.zip.sha256"
           )
 
           $viewJson = gh release view $env:TAG --json isDraft 2>$null

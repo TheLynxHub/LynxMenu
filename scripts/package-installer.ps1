@@ -49,6 +49,28 @@ try {
     Write-Host "Packaged standalone installer: $setupPath ($totalMb MB)" -ForegroundColor Green
     Write-Host "  Embedded hook DLL: $([math]::Round($dllBytes.Length / 1KB, 1)) KB" -ForegroundColor DarkGray
     Write-Host "  SHA-256 checksum: $shaPath ($sha256)" -ForegroundColor DarkGray
+
+    # Portable archive: ships an empty `portable` marker instead of `config.json`
+    # so extracting a newer zip over an existing folder never overwrites user settings.
+    $portableStage = Join-Path $targetDir "_portable_staging"
+    $portableZip = Join-Path $targetDir "LynxMenu-Portable.zip"
+    if (Test-Path $portableStage) { Remove-Item -Recurse -Force $portableStage }
+    New-Item -ItemType Directory -Force -Path $portableStage | Out-Null
+    try {
+        Copy-Item $exePath -Destination (Join-Path $portableStage "lynx-menu.exe")
+        Copy-Item $dllPath -Destination (Join-Path $portableStage "lynxmenu_hook.dll")
+        [System.IO.File]::WriteAllText((Join-Path $portableStage "portable"), "")
+        if (Test-Path $portableZip) { Remove-Item -Force $portableZip }
+        Compress-Archive -Path (Join-Path $portableStage "*") -DestinationPath $portableZip -Force
+    } finally {
+        if (Test-Path $portableStage) { Remove-Item -Recurse -Force $portableStage }
+    }
+    $portableMb = [math]::Round((Get-Item $portableZip).Length / 1MB, 2)
+    $portableSha = (Get-FileHash -Path $portableZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    $portableShaPath = "$portableZip.sha256"
+    [System.IO.File]::WriteAllText($portableShaPath, "$portableSha  LynxMenu-Portable.zip`n")
+    Write-Host "Packaged portable archive: $portableZip ($portableMb MB)" -ForegroundColor Green
+    Write-Host "  SHA-256 checksum: $portableShaPath ($portableSha)" -ForegroundColor DarkGray
 } finally {
     Pop-Location
 }

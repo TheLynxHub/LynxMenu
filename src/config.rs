@@ -445,23 +445,28 @@ impl Default for Config {
     }
 }
 
-/// Resolves the `config.json` path: portable file next to the executable if present,
-/// otherwise `%APPDATA%\LynxMenu\config.json`.
+/// Resolves the `config.json` path: next to the executable when `config.json` or an empty
+/// `portable` marker file is present, otherwise `%APPDATA%\LynxMenu\config.json`.
 pub fn config_path() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let appdata = std::env::var_os("APPDATA").or_else(|| std::env::var_os("LOCALAPPDATA"));
+    resolve_config_path(exe_dir.as_deref(), appdata.as_deref())
+}
+
+fn resolve_config_path(exe_dir: Option<&Path>, appdata: Option<&std::ffi::OsStr>) -> PathBuf {
+    if let Some(dir) = exe_dir {
         let portable = dir.join("config.json");
-        if portable.exists() {
+        if portable.exists() || dir.join("portable").exists() {
             return portable;
         }
     }
-    if let Some(appdata) = std::env::var_os("APPDATA").or_else(|| std::env::var_os("LOCALAPPDATA")) {
+    if let Some(appdata) = appdata {
         return PathBuf::from(appdata).join("LynxMenu").join("config.json");
     }
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("config.json")))
+    exe_dir
+        .map(|d| d.join("config.json"))
         .unwrap_or_else(|| PathBuf::from("config.json"))
 }
 
@@ -1424,5 +1429,38 @@ mod tests {
         profile.clear_layout();
         assert!(!profile.has_layout_customizations());
         assert_eq!(labels(&apply_menu_layout(raw, &profile, false)).len(), 7);
+    }
+
+    #[test]
+    fn resolve_config_path_detects_portable_marker_and_config() {
+        let base = std::env::temp_dir().join(format!("lynxmenu-cfg-test-{}", std::process::id()));
+        let appdata = base.join("AppData");
+        let exe_dir = base.join("PortableApp");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&exe_dir).unwrap();
+
+        // No marker or local config -> %APPDATA%\LynxMenu\config.json
+        assert_eq!(
+            resolve_config_path(Some(&exe_dir), Some(appdata.as_os_str())),
+            appdata.join("LynxMenu").join("config.json")
+        );
+
+        // `portable` marker -> local config.json without needing to ship config.json in the zip
+        let marker = exe_dir.join("portable");
+        std::fs::write(&marker, "").unwrap();
+        assert_eq!(
+            resolve_config_path(Some(&exe_dir), Some(appdata.as_os_str())),
+            exe_dir.join("config.json")
+        );
+
+        // Existing local config.json also triggers portable mode without the marker
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::write(exe_dir.join("config.json"), "{}").unwrap();
+        assert_eq!(
+            resolve_config_path(Some(&exe_dir), Some(appdata.as_os_str())),
+            exe_dir.join("config.json")
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
