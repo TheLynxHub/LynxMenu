@@ -15,15 +15,23 @@
 
 <br/>
 
-<!-- Add a hero screenshot here once captured, e.g.:
-![LynxMenu Preview](readme/lynxmenu_screenshot.png)
--->
+<img src="readme/lynxmenu_screenshot.png" alt="LynxMenu Context Menu and Submenu" width="100%">
 
 </div>
 
 Windows 11 splits right-click actions across a slow XAML flyout and a legacy "Show more options" menu, with no way to reorder items, change themes, or isolate misbehaving shell extensions. LynxMenu replaces it with a GPU-accelerated Rust + GPUI popup that keeps your full shell actions, adds live drag-and-drop editing and 8 visual themes, and falls back cleanly to Windows whenever you want.
 
-**Jump to:** [Context Menu & Shell Integration](#context-menu-and-shell-integration) · [Themes, Icons & Motion](#themes-icons-and-motion) · [Live Edit Mode](#live-edit-mode) · [Workspace, Localization & Installer](#workspace-localization-and-installer) · [Installation](#installation) · [Development](#development-and-architecture)
+**Jump to:** [Performance Benchmarks](#performance-benchmarks) · [Context Menu & Shell Integration](#context-menu-and-shell-integration) · [Themes, Icons & Motion](#themes-icons-and-motion) · [Live Edit Mode](#live-edit-mode) · [Workspace & Localization](#workspace-and-localization) · [Installation](#installation) · [Development](#development-and-architecture)
+
+---
+
+## Performance Benchmarks
+
+LynxMenu is built for instant right-clicks with minimal memory overhead inside Explorer. In release benchmarks against Windows 11's classic `IContextMenu` engine (with submenus initialized), it opens **2.2× to 9.4× faster** on the first right-click and shows core actions **4.1× to 24.3× faster** while keeping the in-process hook DLL at **0.27 MB**.
+
+<img src="readme/lynxmenu_benchmark.gif" alt="LynxMenu vs Windows 11 Performance Benchmark" width="100%">
+
+> **Test setup:** Windows 11 Pro 26H2 (Build 26300.10075) · Intel Core i5-8400 (6C/6T) · 15.9 GB RAM · fresh `--release` build (`commit 2beb2e3`). Compared against Windows' public `IContextMenu` engine (not the private Windows 11 XAML flyout). LynxMenu's own hot-path code adds **0.6–1.0 ms** per click; slow placeholder submenus (`WinRAR`, native `New`, `New+`, `Give access to`) load lazily on hover while cached `New ›` and `Send To` items appear immediately.
 
 ---
 
@@ -50,6 +58,10 @@ LynxMenu pairs a tiny, crash-proof hook DLL inside `explorer.exe` with a persist
 ## Themes, Icons, and Motion
 
 Customize both the right-click popup and the Settings window with real-time previews, independent opacity sliders, and Windows accent color adaptation (or a custom RGB tint).
+
+<img src="readme/lynxmenu_themes.png" alt="LynxMenu Themes Showcase" width="100%">
+
+<img src="readme/lynxmenu_appearance.png" alt="LynxMenu Appearance Settings" width="100%">
 
 ### 8 Built-in Menu Themes
 
@@ -78,6 +90,8 @@ Customize both the right-click popup and the Settings window with real-time prev
 
 Organize your context menu directly inside any open right-click popup—no separate config editor or manual registry editing required.
 
+<img src="readme/lynxmenu_live_edit.png" alt="LynxMenu File Context Menu and Live Edit Mode" width="100%">
+
 - **Flexible trigger:** Expose the Edit button as a compact corner pill while holding `Ctrl` (default), as an always-visible footer row, via `Ctrl+E` hotkey only, or disable it completely.
 - **Drag-and-drop layout:** Reorder items inside the root menu or any submenu, and move actions between submenus and the top level.
 - **Custom submenus & hiding:** Create your own nested submenus to group infrequent tools, hide any menu item or top quick-action button, and reset layout customizations at any time.
@@ -85,13 +99,12 @@ Organize your context menu directly inside any open right-click popup—no separ
 
 ---
 
-## Workspace, Localization, and Installer
+## Workspace and Localization
 
 | Area                      | Capabilities                                                                                                                                                                                                            |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Languages & RTL**       | 13 built-in languages—English, Persian (فارسی), Arabic (العربية), Chinese Simplified, Chinese Traditional, Spanish, French, German, Japanese, Korean, Portuguese, Russian, and Turkish—with auto-detection and full RTL layout. |
 | **Per-User Hook Control** | Registers cleanly under `HKCU` without Administrator elevation. Toggle Enable/Disable, Install/Uninstall the shell hook, or restart Explorer directly from Settings or the system tray.                                 |
-| **Standalone Installer**  | Self-extracting `LynxMenu-Setup.exe` with a modern Light/Dark HeroUI wizard, Current User (`HKCU`) or All Users (`HKLM`) scope, custom install directory, silent CLI mode, and clean uninstaller.                        |
 | **Portability & Config**  | Stores settings in `%APPDATA%\LynxMenu\config.json`—or runs portably whenever a `config.json` file sits next to `lynx-menu.exe`.                                                                                        |
 | **Tray & Diagnostics**    | Optional launch at Windows startup, start minimized to tray, close to tray, and toggleable hook debug logs written to `%TEMP%\lynxmenu_hook.log`.                                                                       |
 
@@ -101,11 +114,7 @@ Organize your context menu directly inside any open right-click popup—no separ
 
 Requires **Windows 11 (`x64`)**.
 
-Download `LynxMenu-Setup.exe` from [GitHub Releases](https://github.com/TheLynxHub/LynxMenu/releases/latest) and run the guided installer.
-
-- **Per-user install (default):** Installs to `%LOCALAPPDATA%\Programs\LynxMenu` and registers under `HKCU` with no UAC prompt.
-- **All-users install:** Installs to `C:\Program Files\LynxMenu` with automatic elevation.
-- **Automated / CLI flags:** Supports `--install`, `--uninstall`, `--silent`, `--scope user|all`, and `--dir <path>`.
+Download the latest build from [GitHub Releases](https://github.com/TheLynxHub/LynxMenu/releases/latest), run `lynx-menu.exe`, and enable the hook from **Settings → Integration**.
 
 > [!TIP]
 > Need the original Windows 11 menu for a one-off action? Hold `Ctrl` while right-clicking—LynxMenu bypasses interception for that click and lets Windows show its default menu.
