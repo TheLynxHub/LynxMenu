@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/protocol", "crates/hook"]
+members = [".", "crates/protocol", "crates/hook", "crates/badges"]
 default-members = [".", "crates/hook"]
 exclude = ["vendor/gpui_platform_windows", "vendor/gpui_renderer_d3d11"]
 resolver = "2"

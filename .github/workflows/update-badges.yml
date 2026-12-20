@@ -1,0 +1,34 @@
+name: Update README Badges
+
+on:
+  schedule:
+    - cron: '0 0 * * *' # Daily at 00:00 UTC
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-badges:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Generate badges
+        run: cargo run --release -p lynxmenu-badges
+
+      - name: Commit updated badges if changed
+        run: |
+          if git diff --quiet readme/; then
+            echo "No badge changes."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add readme/badge-*.svg readme/button-*.svg
+          git commit -m "chore(readme): refresh badges"
+          git push

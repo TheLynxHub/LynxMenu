@@ -12,6 +12,12 @@
   <a href="https://github.com/TheLynxHub/LynxMenu/releases"><img src="readme/badge-windows-11.svg" alt="Windows 11 x64" height="22"></a>
   &nbsp;
   <a href="https://github.com/TheLynxHub/LynxMenu/releases/latest"><img src="readme/badge-releases.svg" alt="Releases V0.1.0" height="22"></a>
+  &nbsp;
+  <a href="https://github.com/TheLynxHub/LynxMenu/releases"><img src="readme/badge-updated.svg" alt="Updated" height="22"></a>
+  &nbsp;
+  <a href="https://github.com/TheLynxHub/LynxMenu/releases"><img src="readme/badge-downloads.svg" alt="Downloads" height="22"></a>
+  &nbsp;
+  <a href="./LICENSE"><img src="readme/badge-license.svg" alt="License AGPL-3.0" height="22"></a>
 </p>
 
 <p align="center">
