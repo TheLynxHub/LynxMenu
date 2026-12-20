@@ -1,14 +1,6 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - "**.md"
-      - "LICENSE"
-      - "readme/**"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/pull_request_template.md"
   pull_request:
     branches: [main]
     paths-ignore:
@@ -17,6 +9,7 @@ on:
       - "readme/**"
       - ".github/ISSUE_TEMPLATE/**"
       - ".github/pull_request_template.md"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -37,7 +30,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build workspace
-        run: cargo build --workspace
+        run: >
+          cargo build --workspace
+          --config 'profile.dev.package."*".opt-level=0'
+          --config 'profile.dev.package.gpui.opt-level=0'
+          --config 'profile.dev.package.gpui-component.opt-level=0'
+          --config 'profile.dev.package.gpui-kit.opt-level=0'
+          --config 'profile.dev.package.taffy.opt-level=0'
 
       - name: Run workspace tests
-        run: cargo test --workspace
+        run: >
+          cargo test --workspace
+          --config 'profile.dev.package."*".opt-level=0'
+          --config 'profile.dev.package.gpui.opt-level=0'
+          --config 'profile.dev.package.gpui-component.opt-level=0'
+          --config 'profile.dev.package.gpui-kit.opt-level=0'
+          --config 'profile.dev.package.taffy.opt-level=0'
