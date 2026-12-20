@@ -8,10 +8,15 @@
 
 **Fast, native Windows 11 context menu replacement built with Rust, GPUI, and a crash-safe Explorer hook.**
 
-[![Windows 11](https://img.shields.io/badge/Windows_11-x64-0050EF?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/TheLynxHub/LynxMenu/releases)
-[![Rust](https://img.shields.io/badge/Rust-2024-AA00FF?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Releases](https://img.shields.io/github/v/release/TheLynxHub/LynxMenu?style=for-the-badge&color=00A9FF&label=Releases)](https://github.com/TheLynxHub/LynxMenu/releases/latest)
-[![Discord](https://img.shields.io/badge/Discord-Community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/e8rBzhtcnK)
+<p align="center">
+  <a href="https://github.com/TheLynxHub/LynxMenu/releases"><img src="readme/badge-windows-11.svg" alt="Windows 11 x64" height="22"></a>
+  &nbsp;
+  <a href="https://github.com/TheLynxHub/LynxMenu/releases/latest"><img src="readme/badge-releases.svg" alt="Releases V0.1.0" height="22"></a>
+</p>
+
+<p align="center">
+  <a href="https://discord.gg/e8rBzhtcnK"><img src="readme/button-discord.svg" alt="Discord Community" height="30"></a>
+</p>
 
 <br/>
 
