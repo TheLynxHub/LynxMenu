@@ -43,8 +43,12 @@ try {
     }
 
     $totalMb = [math]::Round((Get-Item $setupPath).Length / 1MB, 2)
+    $sha256 = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $shaPath = "$setupPath.sha256"
+    [System.IO.File]::WriteAllText($shaPath, "$sha256  LynxMenu-Setup.exe`n")
     Write-Host "Packaged standalone installer: $setupPath ($totalMb MB)" -ForegroundColor Green
     Write-Host "  Embedded hook DLL: $([math]::Round($dllBytes.Length / 1KB, 1)) KB" -ForegroundColor DarkGray
+    Write-Host "  SHA-256 checksum: $shaPath ($sha256)" -ForegroundColor DarkGray
 } finally {
     Pop-Location
 }

@@ -179,6 +179,10 @@ fn default_solar_duotone_custom_color() -> [u8; 3] {
     crate::ui_tweaks::LYNX_BLUE_RGB
 }
 
+fn default_auto_check_updates() -> bool {
+    true
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MenuDensity {
@@ -396,6 +400,10 @@ pub struct Config {
     pub start_in_tray: bool,
     pub close_to_tray: bool,
     pub debug_logging: bool,
+    #[serde(default = "default_auto_check_updates")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub skipped_update_version: Option<String>,
     pub active_profile: String,
     pub profiles: BTreeMap<String, MenuProfile>,
     pub exclusions: ExclusionRules,
@@ -428,6 +436,8 @@ impl Default for Config {
             start_in_tray: true,
             close_to_tray: true,
             debug_logging: false,
+            auto_check_updates: true,
+            skipped_update_version: None,
             active_profile: "default".to_string(),
             profiles: BTreeMap::new(),
             exclusions: ExclusionRules::default(),
@@ -537,6 +547,8 @@ impl Config {
         self.start_in_tray = defaults.start_in_tray;
         self.close_to_tray = defaults.close_to_tray;
         self.debug_logging = defaults.debug_logging;
+        self.auto_check_updates = defaults.auto_check_updates;
+        self.skipped_update_version = defaults.skipped_update_version;
         self.save()
     }
 

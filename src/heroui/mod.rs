@@ -11,6 +11,7 @@ pub mod color_picker;
 pub mod color_swatch_picker;
 pub mod kbd;
 pub mod list_box;
+pub mod progress_bar;
 pub mod scroll_shadow;
 pub mod select;
 pub mod slider;
@@ -35,6 +36,8 @@ pub use color_swatch_picker::{
 };
 pub use kbd::HeroKbd;
 pub use list_box::{HeroListBox, HeroListBoxItem, HeroListBoxSection};
+#[allow(unused_imports)]
+pub use progress_bar::{HeroProgressBar, HeroProgressColor, HeroProgressSize};
 pub use scroll_shadow::HeroScrollShadow;
 pub use select::{HeroSelect, HeroSelectEvent, HeroSelectState};
 pub use slider::HeroSlider;

@@ -6,26 +6,27 @@ use gpui_kit::base::{
     StyledExt as _, motion::transition,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Theme, TitleBar, WindowExt as _, button::ButtonVariant, h_flex,
-    notification::Notification, slider::SliderState, status_bar::StatusBar, tooltip::Tooltip,
-    v_flex,
+    ActiveTheme as _, Icon, Sizable as _, Size, Theme, TitleBar, WindowExt as _,
+    button::ButtonVariant, h_flex, notification::Notification, slider::SliderState,
+    status_bar::StatusBar, tooltip::Tooltip, v_flex,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, Context, ElementId, Entity, Hsla,
-    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Rgba, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
-    prelude::FluentBuilder as _, px, rems,
+    Animation, AnimationExt as _, AnyElement, Context, ElementId, Entity, FontStyle, FontWeight,
+    HighlightStyle, Hsla, InteractiveElement as _, InteractiveText, IntoElement, ObjectFit,
+    ParentElement as _, Rgba, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    StrikethroughStyle, Styled as _, StyledImage as _, StyledText, UnderlineStyle, Window, div,
+    img, prelude::FluentBuilder as _, px, relative, rems,
 };
 
 use crate::heroui::{
     HeroAlert, HeroButton, HeroCard, HeroChip, HeroChipColor, HeroChipVariant, HeroColorPicker,
     HeroColorSwatchPicker, HeroDescriptionList, HeroKbd, HeroListBox, HeroListBoxItem,
-    HeroListBoxSection, HeroMotion, HeroScrollShadow, HeroSelect, HeroSlider, HeroSwatchSize,
-    HeroSwitch, HeroTabItem, HeroTabs, HeroTokens,
+    HeroListBoxSection, HeroMotion, HeroProgressBar, HeroProgressColor, HeroScrollShadow,
+    HeroSelect, HeroSlider, HeroSwatchSize, HeroSwitch, HeroTabItem, HeroTabs, HeroTokens,
 };
 use crate::{
     LynxMenuApp, NavAppearance, NavGeneral, NavShortcuts, NavSystem, QuitApp, i18n::Strings,
-    registry,
+    registry, updater,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -228,6 +229,15 @@ fn render_sidebar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElem
                                 .layout_group("lynxmenu-sidebar-list")
                                 .icon(IconName::Activity)
                                 .selected(page == AppPage::Integration)
+                                .when(app.update_state.available_info().is_some(), |item| {
+                                    item.trailing(
+                                        div()
+                                            .size(px(8.))
+                                            .rounded_full()
+                                            .bg(hero.accent)
+                                            .flex_shrink_0(),
+                                    )
+                                })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.select_page(AppPage::Integration, cx);
                                 })),
@@ -1459,12 +1469,13 @@ fn render_integration_page(
     _window: &mut Window,
     cx: &mut Context<LynxMenuApp>,
 ) -> impl IntoElement {
-    let theme = cx.theme();
-    let hero = HeroTokens::for_theme(theme);
     let lang = app.language;
     let s = lang.strings();
     let rtl = app.is_rtl();
+    let updates_card = render_updates_card(app, rtl, cx).into_any_element();
+    let theme = cx.theme();
     let diag = &app.diagnostics;
+    let hero = HeroTokens::for_theme(theme);
     let card_alpha = card_surface_alpha(theme, app.window_opacity);
 
     let dll_path_str = diag.hook_dll_path.display().to_string();
@@ -1530,6 +1541,7 @@ fn render_integration_page(
                     })),
             )
         })
+        .child(updates_card)
         .child(settings_card(
             s.card_shell_hook,
             vec![
@@ -1754,6 +1766,621 @@ fn render_integration_page(
             rtl,
             app.window_opacity,
         ))
+}
+
+fn render_updates_card(
+    app: &LynxMenuApp,
+    rtl: bool,
+    cx: &mut Context<LynxMenuApp>,
+) -> gpui_kit::AnyElement {
+    let theme = cx.theme();
+    let hero = HeroTokens::for_theme(theme);
+    let s = app.language.strings();
+    let is_checking = matches!(app.update_state, updater::UpdateState::Checking);
+    let is_busy = app.update_state.is_busy();
+
+    let status_text = match &app.update_state {
+        updater::UpdateState::Idle => s.update_status_idle.to_string(),
+        updater::UpdateState::Checking => s.update_status_checking.to_string(),
+        updater::UpdateState::UpToDate => s.update_status_up_to_date.to_string(),
+        updater::UpdateState::Available(info) => {
+            format!("{} — v{}", s.update_status_available, info.version)
+        }
+        updater::UpdateState::Downloading { .. } => s.update_status_downloading.to_string(),
+        updater::UpdateState::Verifying { .. } => s.update_status_verifying.to_string(),
+        updater::UpdateState::Error { .. } => s.update_error_title.to_string(),
+    };
+
+    let mut rows: Vec<AnyElement> = vec![
+        setting_row_owned(
+            s.update_current_version_title,
+            format!("v{} · {status_text}", updater::APP_VERSION),
+            HeroButton::new("check-updates")
+                .outline()
+                .sm()
+                .icon(IconName::RefreshCw)
+                .loading(is_checking)
+                .disabled(is_busy)
+                .label(if is_checking {
+                    s.update_checking_btn
+                } else {
+                    s.update_check_btn
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.check_for_updates(true, cx);
+                })),
+            theme,
+            rtl,
+        )
+        .into_any_element(),
+    ];
+
+    if let Some(info) = app.update_state.available_info().cloned() {
+        let can_auto_install = info.setup_url.is_some()
+            && (info.sha256.is_some() || info.sha256_url.is_some());
+        let is_downloading = matches!(app.update_state, updater::UpdateState::Downloading { .. });
+        let is_verifying = matches!(app.update_state, updater::UpdateState::Verifying { .. });
+        let mut meta_parts = Vec::new();
+        if let Some(date) = &info.published_date {
+            meta_parts.push(date.clone());
+        }
+        if let Some(size) = info.setup_size {
+            meta_parts.push(format_bytes(size));
+        }
+        let meta_line = meta_parts.join(" · ");
+
+        let categorized = updater::categorize_release_notes(&info.body);
+        let notes_content = if categorized.sections.is_empty() && categorized.intro.is_empty() {
+            div()
+                .text_size(px(13.))
+                .text_color(hero.muted)
+                .child(s.update_release_notes_empty)
+                .into_any_element()
+        } else {
+            render_release_notes_categories(categorized, s, &hero, theme, rtl).into_any_element()
+        };
+
+        let progress_el = match &app.update_state {
+            updater::UpdateState::Downloading { downloaded, total, .. } => {
+                let (val, output) = match total {
+                    Some(t) if *t > 0 => {
+                        let frac = (*downloaded as f64 / *t as f64).clamp(0.0, 1.0) as f32;
+                        let pct = (frac * 100.0).round() as u32;
+                        (
+                            Some(frac),
+                            format!(
+                                "{pct}% ({} / {})",
+                                format_bytes(*downloaded),
+                                format_bytes(*t)
+                            ),
+                        )
+                    }
+                    _ => (None, format_bytes(*downloaded)),
+                };
+                Some(
+                    HeroProgressBar::new()
+                        .value(val)
+                        .color(HeroProgressColor::Accent)
+                        .label(s.update_status_downloading)
+                        .output(output)
+                        .sm()
+                        .into_any_element(),
+                )
+            }
+            updater::UpdateState::Verifying { .. } => Some(
+                HeroProgressBar::new()
+                    .value(None)
+                    .color(HeroProgressColor::Success)
+                    .label(s.update_status_verifying)
+                    .sm()
+                    .into_any_element(),
+            ),
+            _ => None,
+        };
+
+        let info_install = info.clone();
+        let ver_skip = info.version.clone();
+        let gh_url = info.html_url.clone();
+
+        rows.push(
+            v_flex()
+                .w_full()
+                .gap_3()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .when(rtl, |r| r.flex_row_reverse())
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .when(rtl, |r| r.flex_row_reverse())
+                                .child(
+                                    HeroChip::new(format!("v{}", info.version))
+                                        .color(HeroChipColor::Accent)
+                                        .variant(HeroChipVariant::Soft)
+                                        .sm(),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(hero.foreground)
+                                        .child(s.update_release_notes_title),
+                                ),
+                        )
+                        .when(!meta_line.is_empty(), |r| {
+                            r.child(div().text_xs().text_color(hero.muted).child(meta_line))
+                        }),
+                )
+                .when_some(progress_el, |col, bar| col.child(bar))
+                .when(!can_auto_install, |col| {
+                    col.child(
+                        div()
+                            .text_xs()
+                            .text_color(hero.muted)
+                            .when(rtl, |d| d.text_right())
+                            .child(s.update_sha256_required_note),
+                    )
+                })
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .when(rtl, |r| r.flex_row_reverse())
+                        .when(can_auto_install, |r| {
+                            r.child(
+                                HeroButton::new("download-install-update")
+                                    .primary()
+                                    .sm()
+                                    .icon(IconName::Download)
+                                    .loading(is_downloading || is_verifying)
+                                    .disabled(is_downloading || is_verifying)
+                                    .label(s.update_download_install_btn)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.download_and_install_update(
+                                            info_install.clone(),
+                                            cx,
+                                        );
+                                    })),
+                            )
+                        })
+                        .child(
+                            HeroButton::new("open-release-github")
+                                .sm()
+                                .when(!can_auto_install, |b| b.primary())
+                                .when(can_auto_install, |b| b.outline())
+                                .icon(IconName::ExternalLink)
+                                .label(s.update_open_github_btn)
+                                .on_click(cx.listener(move |this, _, _, _| {
+                                    this.open_releases_page(Some(&gh_url));
+                                })),
+                        )
+                        .child(
+                            HeroButton::new("skip-update-version")
+                                .ghost()
+                                .sm()
+                                .disabled(is_downloading || is_verifying)
+                                .label(s.update_skip_btn)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.skip_update_version(ver_skip.clone(), cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .rounded(hero.radius.lg)
+                        .border_1()
+                        .border_color(hero.separator.opacity(0.6))
+                        .bg(hero.surface.opacity(0.45))
+                        .p_4()
+                        .child(notes_content),
+                )
+                .into_any_element(),
+        );
+    }
+
+    if let updater::UpdateState::Error {
+        message,
+        release_url,
+    } = &app.update_state
+    {
+        let msg = message.clone();
+        let url_opt = release_url.clone();
+        rows.push(
+            HeroAlert::danger("update-error-alert", msg)
+                .title(s.update_error_title)
+                .surface_opacity(card_surface_alpha(theme, app.window_opacity))
+                .action(
+                    HeroButton::new("update-error-github")
+                        .outline()
+                        .sm()
+                        .icon(IconName::ExternalLink)
+                        .label(s.update_open_github_btn)
+                        .on_click(cx.listener(move |this, _, _, _| {
+                            this.open_releases_page(url_opt.as_deref());
+                        })),
+                )
+                .into_any_element(),
+        );
+    }
+
+    rows.push(
+        setting_row(
+            s.update_auto_check_title,
+            s.update_auto_check_desc,
+            HeroSwitch::new("auto-check-updates")
+                .checked(app.auto_check_updates)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_auto_check_updates(*next, cx);
+                })),
+            theme,
+            rtl,
+        )
+        .into_any_element(),
+    );
+
+    settings_card(s.card_updates, rows, theme, rtl, app.window_opacity).into_any_element()
+}
+
+fn build_rich_highlights(
+    rt: &updater::ReleaseRichText,
+    hero: &HeroTokens,
+    _base_color: Hsla,
+) -> (
+    Vec<(std::ops::Range<usize>, HighlightStyle)>,
+    Vec<std::ops::Range<usize>>,
+    Vec<String>,
+) {
+    let mut link_ranges = Vec::new();
+    let mut link_urls = Vec::new();
+    let mut boundaries = vec![0usize, rt.text.len()];
+    for sp in &rt.spans {
+        let s = sp.range.start.min(rt.text.len());
+        let e = sp.range.end.min(rt.text.len());
+        if e > s {
+            boundaries.push(s);
+            boundaries.push(e);
+            if let updater::RichSpanKind::Link(url) = &sp.kind {
+                link_ranges.push(s..e);
+                link_urls.push(url.clone());
+            }
+        }
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+
+    let mut highlights = Vec::new();
+    for pair in boundaries.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if b <= a {
+            continue;
+        }
+        let mut style = HighlightStyle::default();
+        let mut any = false;
+        for sp in &rt.spans {
+            if sp.range.start <= a && sp.range.end >= b {
+                any = true;
+                match &sp.kind {
+                    updater::RichSpanKind::Bold => {
+                        style.font_weight = Some(FontWeight::SEMIBOLD);
+                        if style.color.is_none() {
+                            style.color = Some(hero.foreground);
+                        }
+                    }
+                    updater::RichSpanKind::Italic => {
+                        style.font_style = Some(FontStyle::Italic);
+                    }
+                    updater::RichSpanKind::Strikethrough => {
+                        style.strikethrough = Some(StrikethroughStyle {
+                            thickness: px(1.),
+                            color: None,
+                        });
+                    }
+                    updater::RichSpanKind::Code => {
+                        style.background_color = Some(hero.default);
+                        style.color = Some(hero.foreground);
+                        style.font_weight = Some(FontWeight::MEDIUM);
+                    }
+                    updater::RichSpanKind::Link(_) => {
+                        style.color = Some(hero.accent_soft_foreground);
+                        style.underline = Some(UnderlineStyle {
+                            thickness: px(1.),
+                            color: Some(hero.accent_soft_foreground),
+                            wavy: false,
+                        });
+                    }
+                }
+            }
+        }
+        if any {
+            highlights.push((a..b, style));
+        }
+    }
+
+    (highlights, link_ranges, link_urls)
+}
+
+fn render_rich_text(
+    id: ElementId,
+    rt: updater::ReleaseRichText,
+    hero: &HeroTokens,
+    base_color: Hsla,
+    rtl: bool,
+) -> gpui_kit::AnyElement {
+    let (highlights, link_ranges, link_urls) = build_rich_highlights(&rt, hero, base_color);
+    let styled = StyledText::new(SharedString::from(rt.text)).with_highlights(highlights);
+    let content = if link_ranges.is_empty() {
+        styled.into_any_element()
+    } else {
+        InteractiveText::new(id, styled)
+            .on_click(link_ranges, move |ix, _, _| {
+                if let Some(url) = link_urls.get(ix) {
+                    updater::open_url(url);
+                }
+            })
+            .into_any_element()
+    };
+    div()
+        .w_full()
+        .text_size(px(13.))
+        .line_height(relative(1.45))
+        .text_color(base_color)
+        .when(rtl, |d| d.text_right())
+        .child(content)
+        .into_any_element()
+}
+
+fn render_release_entry(
+    entry: updater::ReleaseEntry,
+    id_seed: usize,
+    s: &'static Strings,
+    hero: &HeroTokens,
+    mono_family: &SharedString,
+    rtl: bool,
+) -> gpui_kit::AnyElement {
+    match entry {
+        updater::ReleaseEntry::Paragraph(rt) => render_rich_text(
+            ("rn-para", id_seed).into(),
+            rt,
+            hero,
+            hero.foreground.opacity(0.88),
+            rtl,
+        ),
+        updater::ReleaseEntry::Bullet { depth, content } => {
+            let marker = match depth {
+                0 => "•",
+                1 => "◦",
+                _ => "▪",
+            };
+            let indent = px(f32::from(depth) * 16.0);
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap_2()
+                .when(rtl, |r| r.flex_row_reverse().pr(indent))
+                .when(!rtl, |r| r.pl(indent))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .line_height(relative(1.45))
+                        .text_color(hero.muted)
+                        .flex_shrink_0()
+                        .child(marker),
+                )
+                .child(div().flex_1().min_w_0().child(render_rich_text(
+                    ("rn-bullet", id_seed).into(),
+                    content,
+                    hero,
+                    hero.muted,
+                    rtl,
+                )))
+                .into_any_element()
+        }
+        updater::ReleaseEntry::Callout { kind, paragraphs } => {
+            let (bar, bg, title_fg, header) = match kind {
+                updater::CalloutKind::Note => (
+                    hero.accent,
+                    hero.accent_soft.opacity(0.55),
+                    hero.accent_soft_foreground,
+                    Some((IconName::Info, s.update_callout_note)),
+                ),
+                updater::CalloutKind::Tip => (
+                    hero.success,
+                    hero.success_soft.opacity(0.55),
+                    hero.success_soft_foreground,
+                    Some((IconName::Star, s.update_callout_tip)),
+                ),
+                updater::CalloutKind::Important => (
+                    hero.accent,
+                    hero.accent_soft.opacity(0.65),
+                    hero.accent_soft_foreground,
+                    Some((IconName::Bell, s.update_callout_important)),
+                ),
+                updater::CalloutKind::Warning => (
+                    hero.warning,
+                    hero.warning_soft.opacity(0.55),
+                    hero.warning_soft_foreground,
+                    Some((IconName::TriangleAlert, s.update_callout_warning)),
+                ),
+                updater::CalloutKind::Caution => (
+                    hero.danger,
+                    hero.danger_soft.opacity(0.55),
+                    hero.danger_soft_foreground,
+                    Some((IconName::CircleX, s.update_callout_caution)),
+                ),
+                updater::CalloutKind::Quote => (
+                    hero.separator,
+                    hero.default.opacity(0.45),
+                    hero.foreground,
+                    None,
+                ),
+            };
+            h_flex()
+                .w_full()
+                .items_stretch()
+                .rounded(hero.radius.md)
+                .bg(bg)
+                .when(rtl, |r| r.flex_row_reverse())
+                .child(
+                    div()
+                        .w(px(3.5))
+                        .flex_shrink_0()
+                        .when(rtl, |d| d.rounded_r(hero.radius.md))
+                        .when(!rtl, |d| d.rounded_l(hero.radius.md))
+                        .bg(bar),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .px_3p5()
+                        .py_2p5()
+                        .gap_1p5()
+                        .when(rtl, |c| c.items_end())
+                        .when_some(header, |col, (icon, label)| {
+                            col.child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .when(rtl, |r| r.flex_row_reverse())
+                                    .text_color(title_fg)
+                                    .child(Icon::new(icon).with_size(Size::Small))
+                                    .child(div().text_size(px(13.)).font_semibold().child(label)),
+                            )
+                        })
+                        .children(paragraphs.into_iter().enumerate().map(|(pi, rt)| {
+                            render_rich_text(
+                                ("rn-callout", id_seed * 100 + pi).into(),
+                                rt,
+                                hero,
+                                hero.foreground.opacity(0.9),
+                                rtl,
+                            )
+                        })),
+                )
+                .into_any_element()
+        }
+        updater::ReleaseEntry::CodeBlock(code) => div()
+            .w_full()
+            .rounded(hero.radius.md)
+            .border_1()
+            .border_color(hero.separator.opacity(0.6))
+            .bg(hero.default.opacity(0.7))
+            .px_3()
+            .py_2()
+            .font_family(mono_family.clone())
+            .text_xs()
+            .text_color(hero.foreground)
+            .child(code)
+            .into_any_element(),
+    }
+}
+
+fn render_release_notes_categories(
+    categorized: updater::CategorizedReleaseNotes,
+    s: &'static Strings,
+    hero: &HeroTokens,
+    theme: &Theme,
+    rtl: bool,
+) -> impl IntoElement {
+    let mono_family = theme.mono_font_family.clone();
+    let mut seed = 1usize;
+
+    let mut container = v_flex().w_full().gap_3().when(rtl, |c| c.items_end());
+
+    if !categorized.intro.is_empty() {
+        let mut intro_col = v_flex().w_full().gap_2().when(rtl, |c| c.items_end());
+        for entry in categorized.intro {
+            seed += 1;
+            intro_col = intro_col.child(render_release_entry(
+                entry,
+                seed,
+                s,
+                hero,
+                &mono_family,
+                rtl,
+            ));
+        }
+        container = container.child(intro_col);
+    }
+
+    for (cat, entries) in categorized.sections {
+        let (label, color, icon) = match cat {
+            updater::ReleaseCategory::NewFeatures => (
+                s.update_cat_new_features,
+                HeroChipColor::Accent,
+                IconName::Star,
+            ),
+            updater::ReleaseCategory::Improvements => (
+                s.update_cat_improvements,
+                HeroChipColor::Success,
+                IconName::SlidersHorizontal,
+            ),
+            updater::ReleaseCategory::BugFixes => (
+                s.update_cat_bug_fixes,
+                HeroChipColor::Warning,
+                IconName::Wrench,
+            ),
+            updater::ReleaseCategory::MinorChanges => (
+                s.update_cat_minor_changes,
+                HeroChipColor::Default,
+                IconName::List,
+            ),
+        };
+        let top_count = entries
+            .iter()
+            .filter(|e| matches!(e, updater::ReleaseEntry::Bullet { depth: 0, .. }))
+            .count();
+        let display_count = if top_count > 0 {
+            top_count
+        } else {
+            entries
+                .iter()
+                .filter(|e| matches!(e, updater::ReleaseEntry::Bullet { .. }))
+                .count()
+        };
+
+        let mut sec = v_flex().w_full().gap_1p5().when(rtl, |c| c.items_end()).child(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .when(rtl, |r| r.flex_row_reverse())
+                .child(
+                    HeroChip::new(label)
+                        .color(color)
+                        .variant(HeroChipVariant::Soft)
+                        .icon(icon)
+                        .sm(),
+                )
+                .when(display_count > 0, |r| {
+                    r.child(
+                        div()
+                            .text_xs()
+                            .text_color(hero.muted)
+                            .child(format!("{display_count}")),
+                    )
+                }),
+        );
+        for entry in entries {
+            seed += 1;
+            sec = sec.child(render_release_entry(
+                entry,
+                seed,
+                s,
+                hero,
+                &mono_family,
+                rtl,
+            ));
+        }
+        container = container.child(sec);
+    }
+
+    container
 }
 
 fn section_block(
