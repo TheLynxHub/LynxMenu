@@ -74,6 +74,7 @@ pub struct InstallOptions {
     pub restart_explorer: bool,
     pub remove_data: bool,
     pub elevated_relaunch: bool,
+    pub portable: bool,
 }
 
 impl Default for InstallOptions {
@@ -91,6 +92,7 @@ impl Default for InstallOptions {
             restart_explorer: false,
             remove_data: false,
             elevated_relaunch: false,
+            portable: false,
         }
     }
 }
@@ -127,6 +129,9 @@ impl InstallOptions {
         }
         if self.silent {
             args.push("--silent".to_string());
+        }
+        if self.portable {
+            args.push("--portable".to_string());
         }
         args.push("--elevated".to_string());
         args
@@ -227,6 +232,7 @@ pub fn parse_args(args: &[String]) -> (bool, InstallOptions) {
             "--no-launch" => opts.launch_after = false,
             "--restart-explorer" => opts.restart_explorer = true,
             "--remove-data" => opts.remove_data = true,
+            "--portable" => opts.portable = true,
             "--elevated" => {
                 triggered = true;
                 opts.elevated_relaunch = true;
@@ -285,7 +291,14 @@ pub fn run_entrypoint(opts: InstallOptions) {
                         let _ = registry::restart_explorer();
                     }
                     if opts.launch_after {
-                        ops::launch_installed_app(&done.exe_path);
+                        if done.dll_locked_pending_restart {
+                            ops::launch_installed_app_args(
+                                &done.exe_path,
+                                &[crate::updater::POST_UPDATE_RESTART_ARG],
+                            );
+                        } else {
+                            ops::launch_installed_app(&done.exe_path);
+                        }
                     }
                 }
                 result.map(|_| ())

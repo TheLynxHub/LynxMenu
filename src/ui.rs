@@ -2049,6 +2049,27 @@ fn render_updates_card(
         );
     }
 
+    if app.post_update_restart_prompt {
+        rows.push(
+            HeroAlert::warning("update-restart-explorer-alert", s.update_restart_explorer_desc)
+                .title(s.update_restart_explorer_title)
+                .surface_opacity(card_surface_alpha(theme, app.window_opacity))
+                .action(
+                    HeroButton::new("update-restart-explorer-btn")
+                        .outline()
+                        .sm()
+                        .icon(IconName::RefreshCw)
+                        .loading(app.restarting_explorer)
+                        .disabled(app.restarting_explorer)
+                        .label(s.restart_explorer_confirm_ok)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.restart_explorer(Some(window), cx);
+                        })),
+                )
+                .into_any_element(),
+        );
+    }
+
     if let updater::UpdateState::Error {
         message,
         release_url,

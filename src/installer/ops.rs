@@ -147,6 +147,11 @@ fn quote_arg(arg: &str) -> String {
 pub fn relaunch_elevated(args: &[String]) -> Result<(), String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("Failed to resolve current executable: {e}"))?;
+    relaunch_elevated_exe(&exe, args)
+}
+
+/// Launches `exe_path` with UAC elevation (`runas`), returning `Err` if cancelled or denied.
+pub fn relaunch_elevated_exe(exe_path: &Path, args: &[String]) -> Result<(), String> {
     let param_str = args
         .iter()
         .map(|a| quote_arg(a))
@@ -154,17 +159,22 @@ pub fn relaunch_elevated(args: &[String]) -> Result<(), String> {
         .join(" ");
 
     let verb = wide_null("runas");
-    let file = wide_null(&exe.to_string_lossy());
+    let file = wide_null(&exe_path.to_string_lossy());
     let params = wide_null(&param_str);
     let ret = unsafe {
-        ShellExecuteW(
+        let coinit_ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let r = ShellExecuteW(
             None,
             PCWSTR(verb.as_ptr()),
             PCWSTR(file.as_ptr()),
             PCWSTR(params.as_ptr()),
             PCWSTR::null(),
             SW_SHOWNORMAL,
-        )
+        );
+        if coinit_ok {
+            CoUninitialize();
+        }
+        r
     };
     if ret.0 as isize > 32 {
         Ok(())
@@ -431,6 +441,22 @@ fn write_file_replacing_locked(dest: &Path, bytes: &[u8]) -> Result<bool, String
     Err(format!("Failed to write {}", dest.display()))
 }
 
+/// Best-effort cleanup of renamed `*.old.<pid>` binaries left behind when Explorer held a DLL lock.
+pub fn cleanup_old_files(dir: &Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            if name.contains(".old.") {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
 /// Removes a file, renaming it aside if locked by `explorer.exe`. Returns `true` if deferred.
 fn remove_file_or_defer(path: &Path) -> bool {
     if !path.exists() {
@@ -662,6 +688,7 @@ pub fn run_install(
 
     std::fs::create_dir_all(target_dir)
         .map_err(|e| format!("Failed to create {}: {e}", target_dir.display()))?;
+    cleanup_old_files(target_dir);
     let exe_path = target_dir.join("lynx-menu.exe");
     let dll_path = target_dir.join("lynxmenu_hook.dll");
 
@@ -670,62 +697,82 @@ pub fn run_install(
         TaskKey::Copy,
         format!("Writing {}", exe_path.display()),
     );
-    let exe_locked = write_file_replacing_locked(&exe_path, &exe_bytes)?;
+    let _exe_locked = write_file_replacing_locked(&exe_path, &exe_bytes)?;
 
-    on_progress(
-        0.58,
-        TaskKey::Copy,
-        format!("Writing {}", dll_path.display()),
-    );
-    let dll_locked = write_file_replacing_locked(&dll_path, &dll_bytes)?;
-
-    // Shortcuts
-    on_progress(0.70, TaskKey::Shortcuts, "Updating shortcuts…".into());
-    if opts.start_menu_shortcut
-        && let Some(lnk) = start_menu_shortcut_path(opts.scope)
-    {
-        create_shortcut(&lnk, &exe_path, "LynxMenu — Modern Windows 11 Context Menu")?;
+    // Skip touching the hook DLL when it is byte-for-byte identical so Explorer keeps no stale mapping.
+    let dll_unchanged = std::fs::read(&dll_path)
+        .ok()
+        .is_some_and(|existing| existing == dll_bytes);
+    let dll_locked = if dll_unchanged {
+        false
+    } else {
         on_progress(
-            0.74,
-            TaskKey::Shortcuts,
-            format!("Created {}", lnk.display()),
+            0.58,
+            TaskKey::Copy,
+            format!("Writing {}", dll_path.display()),
         );
-    }
-    if opts.desktop_shortcut
-        && let Some(lnk) = desktop_shortcut_path(opts.scope)
-    {
-        create_shortcut(&lnk, &exe_path, "LynxMenu — Modern Windows 11 Context Menu")?;
-        on_progress(
-            0.78,
-            TaskKey::Shortcuts,
-            format!("Created {}", lnk.display()),
-        );
-    }
+        write_file_replacing_locked(&dll_path, &dll_bytes)?
+    };
 
-    // Apps & Features + startup Run entry
-    let total_bytes = (exe_bytes.len() + dll_bytes.len()) as u64;
-    on_progress(
-        0.84,
-        TaskKey::Registry,
-        format!(
-            "Registering in {}\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LynxMenu",
-            scope_label(opts.scope)
-        ),
-    );
-    register_uninstall_entry(opts.scope, target_dir, &exe_path, total_bytes)?;
-    sync_startup_for_scope(opts.scope, &exe_path, opts.auto_startup)?;
+    if opts.portable {
+        // Portable updates only replace binaries in place and never add shortcuts, Run entries,
+        // or Uninstall metadata. Only refresh the hook path if it already pointed into this folder.
+        if opts.register_hook
+            && let Some(reg_dll) = registry::registered_dll_path()
+            && std::fs::canonicalize(Path::new(&reg_dll)).ok()
+                == std::fs::canonicalize(&dll_path).ok()
+        {
+            let _ = register_handler_for_scope(InstallScope::CurrentUser, &dll_path);
+        }
+    } else {
+        // Shortcuts
+        on_progress(0.70, TaskKey::Shortcuts, "Updating shortcuts…".into());
+        if opts.start_menu_shortcut
+            && let Some(lnk) = start_menu_shortcut_path(opts.scope)
+        {
+            create_shortcut(&lnk, &exe_path, "LynxMenu — Modern Windows 11 Context Menu")?;
+            on_progress(
+                0.74,
+                TaskKey::Shortcuts,
+                format!("Created {}", lnk.display()),
+            );
+        }
+        if opts.desktop_shortcut
+            && let Some(lnk) = desktop_shortcut_path(opts.scope)
+        {
+            create_shortcut(&lnk, &exe_path, "LynxMenu — Modern Windows 11 Context Menu")?;
+            on_progress(
+                0.78,
+                TaskKey::Shortcuts,
+                format!("Created {}", lnk.display()),
+            );
+        }
 
-    // Context menu hook
-    if opts.register_hook {
+        // Apps & Features + startup Run entry
+        let total_bytes = (exe_bytes.len() + dll_bytes.len()) as u64;
         on_progress(
-            0.94,
-            TaskKey::Hook,
+            0.84,
+            TaskKey::Registry,
             format!(
-                "Registering Explorer context menu handler ({})",
+                "Registering in {}\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LynxMenu",
                 scope_label(opts.scope)
             ),
         );
-        register_handler_for_scope(opts.scope, &dll_path)?;
+        register_uninstall_entry(opts.scope, target_dir, &exe_path, total_bytes)?;
+        sync_startup_for_scope(opts.scope, &exe_path, opts.auto_startup)?;
+
+        // Context menu hook
+        if opts.register_hook {
+            on_progress(
+                0.94,
+                TaskKey::Hook,
+                format!(
+                    "Registering Explorer context menu handler ({})",
+                    scope_label(opts.scope)
+                ),
+            );
+            register_handler_for_scope(opts.scope, &dll_path)?;
+        }
     }
 
     on_progress(
@@ -736,7 +783,7 @@ pub fn run_install(
     Ok(InstallDone {
         install_dir: target_dir.to_path_buf(),
         exe_path,
-        dll_locked_pending_restart: exe_locked || dll_locked,
+        dll_locked_pending_restart: dll_locked,
     })
 }
 
@@ -795,18 +842,7 @@ pub fn run_uninstall(
         false
     };
 
-    if let Ok(entries) = std::fs::read_dir(target_dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            let name = p
-                .file_name()
-                .map(|n| n.to_string_lossy().to_ascii_lowercase())
-                .unwrap_or_default();
-            if name.contains(".old.") {
-                let _ = std::fs::remove_file(&p);
-            }
-        }
-    }
+    cleanup_old_files(target_dir);
 
     if remove_data {
         on_progress(
@@ -835,16 +871,22 @@ pub fn run_uninstall(
     })
 }
 
-/// Launches the newly installed `lynx-menu.exe` detached.
-pub fn launch_installed_app(exe_path: &Path) {
+/// Launches the newly installed `lynx-menu.exe` detached with optional arguments.
+pub fn launch_installed_app_args(exe_path: &Path, args: &[&str]) {
     if !exe_path.exists() {
         return;
     }
     let mut cmd = Command::new(exe_path);
+    cmd.args(args);
     if let Some(dir) = exe_path.parent() {
         cmd.current_dir(dir);
     }
     let _ = cmd.spawn();
+}
+
+/// Launches the newly installed `lynx-menu.exe` detached.
+pub fn launch_installed_app(exe_path: &Path) {
+    launch_installed_app_args(exe_path, &[]);
 }
 
 /// Schedules deletion of the running `lynx-menu.exe` and its folder right after exit.

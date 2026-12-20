@@ -356,6 +356,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) close_to_tray: bool,
     pub(crate) debug_logging: bool,
     pub(crate) auto_check_updates: bool,
+    pub(crate) post_update_restart_prompt: bool,
     pub(crate) update_state: updater::UpdateState,
     pub(crate) diagnostics: registry::DiagnosticsSnapshot,
     pub(crate) brand_icon: Option<Arc<RenderImage>>,
@@ -395,6 +396,7 @@ impl LynxMenuApp {
     fn new(
         config: config::Config,
         rx: async_channel::Receiver<pipe_server::PipeEvent>,
+        post_update_restart_prompt: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -833,9 +835,21 @@ impl LynxMenuApp {
             }
         });
 
+        let active_page = if post_update_restart_prompt {
+            let s = language.strings();
+            window.push_notification(
+                Notification::warning(s.update_restart_explorer_desc)
+                    .title(s.update_restart_explorer_title),
+                cx,
+            );
+            ui::AppPage::Integration
+        } else {
+            ui::AppPage::General
+        };
+
         Self {
             config,
-            active_page: ui::AppPage::General,
+            active_page,
             installed,
             enabled,
             taskbar_menus,
@@ -874,6 +888,7 @@ impl LynxMenuApp {
             close_to_tray,
             debug_logging,
             auto_check_updates,
+            post_update_restart_prompt,
             update_state: updater::initial_state(),
             diagnostics,
             brand_icon,
@@ -1731,12 +1746,13 @@ impl LynxMenuApp {
         enum DownloadMsg {
             Progress(u64, Option<u64>),
             Verifying,
-            Done(Result<std::path::PathBuf, String>),
+            Done(Result<(), String>),
         }
 
         let (tx, rx) = async_channel::unbounded::<DownloadMsg>();
         let info_bg = info.clone();
         let release_url = info.html_url.clone();
+        let auto_startup = self.auto_startup;
         self.update_state = updater::UpdateState::Downloading {
             info: info.clone(),
             downloaded: 0,
@@ -1780,7 +1796,8 @@ impl LynxMenuApp {
                     move || {
                         let _ = tx_ver.send_blocking(DownloadMsg::Verifying);
                     },
-                );
+                )
+                .and_then(|path| updater::launch_silent_update(&path, auto_startup));
                 let _ = tx.send_blocking(DownloadMsg::Done(res));
             });
 
@@ -1800,19 +1817,9 @@ impl LynxMenuApp {
                         app.update_state = updater::UpdateState::Verifying { info: info.clone() };
                         cx.notify();
                     }
-                    DownloadMsg::Done(Ok(path)) => match updater::launch_silent_update(&path) {
-                        Ok(()) => {
-                            app.quit_app(cx);
-                        }
-                        Err(err) => {
-                            app.update_state = updater::UpdateState::Error {
-                                message: err,
-                                release_url: Some(release_url.clone()),
-                            };
-                            app._update_action_task = None;
-                            cx.notify();
-                        }
-                    },
+                    DownloadMsg::Done(Ok(())) => {
+                        app.quit_app(cx);
+                    }
                     DownloadMsg::Done(Err(err)) => {
                         app.update_state = updater::UpdateState::Error {
                             message: err,
@@ -2029,6 +2036,9 @@ impl LynxMenuApp {
             let _ = this.update(cx, |app, cx| {
                 app.restarting_explorer = false;
                 app.diagnostics = diagnostics;
+                if ok {
+                    app.post_update_restart_prompt = false;
+                }
                 if let Err(err) = res {
                     app.hook_error = Some(err);
                 }
@@ -2096,12 +2106,21 @@ fn main() {
         return;
     }
 
+    // Clean up any downloaded setup files and unlocked `.old.<pid>` DLLs from prior updates.
+    updater::cleanup_temp_updates();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        installer::ops::cleanup_old_files(dir);
+    }
+    let post_update_restart = std::env::args_os().any(|a| a == updater::POST_UPDATE_RESTART_ARG);
+
     let cfg = config::Config::load();
     if cfg.auto_startup {
         let _ = registry::sync_auto_startup(true);
     }
     let _ = registry::sync_debug_logging(cfg.debug_logging);
-    let start_in_tray = cfg.start_in_tray;
+    let start_in_tray = cfg.start_in_tray && !post_update_restart;
     let initial_theme = cfg.theme;
     let initial_lang = cfg.language.resolve();
     i18n::set_active_language(initial_lang);
@@ -2135,7 +2154,7 @@ fn main() {
             options.window_background = WindowBackgroundAppearance::Blurred;
 
             gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| LynxMenuApp::new(cfg, pipe_rx, window, cx))
+                cx.new(|cx| LynxMenuApp::new(cfg, pipe_rx, post_update_restart, window, cx))
             })
             .detach_and_log_err(cx);
         });

@@ -37,6 +37,8 @@ pub const SHA256_ASSET_NAME: &str = "LynxMenu-Setup.exe.sha256";
 
 pub const AUTO_CHECK_INITIAL_DELAY_SECS: u64 = 10;
 pub const AUTO_CHECK_INTERVAL_SECS: u64 = 86_400;
+/// Passed when the silent updater relaunches LynxMenu after replacing a locked `lynxmenu_hook.dll`.
+pub const POST_UPDATE_RESTART_ARG: &str = "--post-update-restart-explorer";
 
 const MAX_API_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SHA256_BYTES: usize = 4 * 1024;
@@ -981,7 +983,7 @@ pub fn download_and_verify_installer(
     // Resolve checksum before downloading the full binary so we fail fast on unsigned releases.
     let expected_sha256 = resolve_expected_sha256(info)?;
 
-    let dir = std::env::temp_dir().join("LynxMenu-Update");
+    let dir = temp_update_dir();
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("Failed to create temp update folder: {e}"))?;
     let safe_ver: String = info
@@ -1051,21 +1053,90 @@ pub fn download_and_verify_installer(
     Ok(final_path)
 }
 
-/// Launches the verified installer in silent mode matching the existing install scope and folder.
-/// The caller should quit LynxMenu immediately afterward so the installer can replace files cleanly.
-pub fn launch_silent_update(installer_path: &Path) -> Result<(), String> {
-    let existing = installer::ops::detect_existing_install();
-    let mut cmd = Command::new(installer_path);
-    cmd.arg("--install").arg("--silent");
-    if let Some(ex) = existing {
-        cmd.arg("--scope")
-            .arg(ex.scope.as_arg())
-            .arg("--dir")
-            .arg(ex.install_dir);
+/// Returns `%TEMP%\LynxMenu-Update`.
+pub fn temp_update_dir() -> PathBuf {
+    std::env::temp_dir().join("LynxMenu-Update")
+}
+
+/// Best-effort cleanup of downloaded setup files left in `%TEMP%\LynxMenu-Update`.
+pub fn cleanup_temp_updates() {
+    let dir = temp_update_dir();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
-    cmd.spawn()
-        .map_err(|e| format!("Failed to launch installer: {e}"))?;
-    Ok(())
+    let _ = std::fs::remove_dir(&dir);
+}
+
+fn build_silent_update_args(
+    auto_startup: bool,
+    existing: Option<&installer::ExistingInstall>,
+    start_menu_exists: bool,
+    current_exe_dir: Option<&Path>,
+    already_elevated: bool,
+) -> (bool, Vec<String>) {
+    let mut args = vec!["--install".to_string(), "--silent".to_string()];
+    let mut needs_elevation = false;
+
+    if let Some(ex) = existing {
+        args.push("--scope".to_string());
+        args.push(ex.scope.as_arg().to_string());
+        args.push("--dir".to_string());
+        args.push(ex.install_dir.to_string_lossy().into_owned());
+        if !auto_startup {
+            args.push("--no-startup".to_string());
+        }
+        if !start_menu_exists {
+            args.push("--no-start-menu".to_string());
+        }
+        if ex.scope == installer::InstallScope::AllUsers && !already_elevated {
+            needs_elevation = true;
+            args.push("--elevated".to_string());
+        }
+    } else if let Some(dir) = current_exe_dir {
+        args.push("--portable".to_string());
+        args.push("--dir".to_string());
+        args.push(dir.to_string_lossy().into_owned());
+    }
+
+    (needs_elevation, args)
+}
+
+/// Launches the verified installer in silent mode matching the existing install (or portable folder).
+/// Elevates directly via UAC when updating an `AllUsers` install so cancellation keeps LynxMenu open.
+pub fn launch_silent_update(installer_path: &Path, auto_startup: bool) -> Result<(), String> {
+    let current_exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    // Only treat the registry entry as matching when running from that installed directory;
+    // otherwise treat this copy as portable so updating doesn't clobber another install.
+    let existing = installer::ops::detect_existing_install().filter(|ex| {
+        current_exe_dir.as_deref().is_none_or(|cur| {
+            std::fs::canonicalize(cur).ok() == std::fs::canonicalize(&ex.install_dir).ok()
+        })
+    });
+    let start_menu_exists = existing
+        .as_ref()
+        .and_then(|ex| installer::ops::start_menu_shortcut_path(ex.scope))
+        .is_some_and(|p| p.exists());
+    let (needs_elevation, args) = build_silent_update_args(
+        auto_startup,
+        existing.as_ref(),
+        start_menu_exists,
+        current_exe_dir.as_deref(),
+        installer::ops::is_elevated(),
+    );
+
+    if needs_elevation {
+        installer::ops::relaunch_elevated_exe(installer_path, &args)
+    } else {
+        Command::new(installer_path)
+            .args(&args)
+            .spawn()
+            .map_err(|e| format!("Failed to launch installer: {e}"))?;
+        Ok(())
+    }
 }
 
 /// Opens an `https://` URL in the user's default browser.
@@ -1433,6 +1504,44 @@ mod tests {
             compare_version_change("0.2.0-beta.1", "0.2.0"),
             (UpdateKind::Patch, String::new(), "0.2.0".to_string())
         );
+    }
+
+    #[test]
+    fn builds_silent_update_args_for_installed_and_portable() {
+        let user_install = installer::ExistingInstall {
+            scope: installer::InstallScope::CurrentUser,
+            install_dir: PathBuf::from(r"D:\Apps\LynxMenu"),
+            version: Some("0.1.0".to_string()),
+        };
+        let (elev, args) = build_silent_update_args(
+            false,
+            Some(&user_install),
+            false,
+            Some(Path::new(r"D:\Apps\LynxMenu")),
+            false,
+        );
+        assert!(!elev);
+        assert!(args.contains(&"--no-startup".to_string()));
+        assert!(args.contains(&"--no-start-menu".to_string()));
+        assert!(args.contains(&r"D:\Apps\LynxMenu".to_string()));
+        assert!(!args.contains(&"--portable".to_string()));
+
+        let all_install = installer::ExistingInstall {
+            scope: installer::InstallScope::AllUsers,
+            install_dir: PathBuf::from(r"C:\Program Files\LynxMenu"),
+            version: Some("0.1.0".to_string()),
+        };
+        let (elev, args) = build_silent_update_args(true, Some(&all_install), true, None, false);
+        assert!(elev);
+        assert!(args.contains(&"--elevated".to_string()));
+        assert!(!args.contains(&"--no-startup".to_string()));
+        assert!(!args.contains(&"--no-start-menu".to_string()));
+
+        let (elev, args) =
+            build_silent_update_args(false, None, false, Some(Path::new(r"E:\Portable\Lynx")), false);
+        assert!(!elev);
+        assert!(args.contains(&"--portable".to_string()));
+        assert!(args.contains(&r"E:\Portable\Lynx".to_string()));
     }
 
     #[test]
