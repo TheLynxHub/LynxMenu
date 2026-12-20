@@ -50,8 +50,8 @@ try {
     Write-Host "  Embedded hook DLL: $([math]::Round($dllBytes.Length / 1KB, 1)) KB" -ForegroundColor DarkGray
     Write-Host "  SHA-256 checksum: $shaPath ($sha256)" -ForegroundColor DarkGray
 
-    # Portable archive: ships an empty `portable` marker instead of `config.json`
-    # so extracting a newer zip over an existing folder never overwrites user settings.
+    # Portable archive ships just `lynx-menu.exe` and `lynxmenu_hook.dll`; release builds outside
+    # the registered install folder auto-detect portable mode without any marker file or blank config.
     $portableStage = Join-Path $targetDir "_portable_staging"
     $portableZip = Join-Path $targetDir "LynxMenu-Portable.zip"
     if (Test-Path $portableStage) { Remove-Item -Recurse -Force $portableStage }
@@ -59,7 +59,6 @@ try {
     try {
         Copy-Item $exePath -Destination (Join-Path $portableStage "lynx-menu.exe")
         Copy-Item $dllPath -Destination (Join-Path $portableStage "lynxmenu_hook.dll")
-        [System.IO.File]::WriteAllText((Join-Path $portableStage "portable"), "")
         if (Test-Path $portableZip) { Remove-Item -Force $portableZip }
         Compress-Archive -Path (Join-Path $portableStage "*") -DestinationPath $portableZip -Force
     } finally {
