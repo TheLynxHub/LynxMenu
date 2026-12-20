@@ -164,7 +164,7 @@ Pull requests, theme ideas, translations, and bug reports are welcome:
 - **Translations:** Improvements or new languages in [`src/i18n.rs`](./src/i18n.rs) (including full RTL support).
 - **Issues:** Bug reports and feature requests via [GitHub Issues](https://github.com/TheLynxHub/LynxMenu/issues).
 
-License: *To be finalized* (vendored GPUI Windows crates in `vendor/` retain their upstream `Apache-2.0` license).
+License: [GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)](./LICENSE) (vendored GPUI Windows crates in `vendor/` retain their upstream `Apache-2.0` license).
 
 ---
 
