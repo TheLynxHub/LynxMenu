@@ -1,0 +1,32 @@
+name: Translation / Localization
+description: Fix a translation, add missing strings, report an RTL layout issue, or propose a new language.
+title: "[i18n]: "
+labels: ["i18n"]
+body:
+  - type: input
+    id: language
+    attributes:
+      label: Language
+      description: e.g., Persian (فارسی), Arabic (العربية), Japanese, etc.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: change-type
+    attributes:
+      label: Type of change
+      options:
+        - Fix existing translation
+        - Add missing string
+        - Report RTL layout issue
+        - Propose a new language
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Details / suggested text
+      description: Include the current text, where it appears in LynxMenu, and the suggested translation (or screenshot for RTL issues).
+    validations:
+      required: true

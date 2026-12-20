@@ -1,0 +1,92 @@
+name: Bug Report
+description: Report a crash, missing menu item, visual glitch, or unexpected behavior in LynxMenu.
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Before submitting, please check existing issues and confirm whether holding `Ctrl` while right-clicking falls back to the native Windows menu.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of LynxMenu is affected?
+      options:
+        - Context menu (files, folders, Desktop, drives)
+        - Hook DLL / Explorer crash / bypass
+        - Taskbar / Win+X menu
+        - Settings UI / Themes / Icons
+        - Live Edit Mode
+        - Localization / RTL layout
+        - Installer / Uninstaller
+        - Performance / Memory usage
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the problem clearly and concisely.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Right-click on ...
+        2. Hover or click ...
+        3. See error ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen instead?
+    validations:
+      required: true
+
+  - type: input
+    id: lynxmenu-version
+    attributes:
+      label: LynxMenu version
+      description: Release version or commit hash (e.g., `v0.1.0` or `a1d46fd`).
+      placeholder: v0.1.0
+    validations:
+      required: true
+
+  - type: input
+    id: windows-version
+    attributes:
+      label: Windows 11 version & build
+      description: Run `winver` to check (e.g., `24H2 / Build 26100.2894`).
+      placeholder: 24H2 / Build 26100.xxxx
+    validations:
+      required: true
+
+  - type: input
+    id: extensions
+    attributes:
+      label: Relevant third-party shell extensions (optional)
+      description: List any extensions involved (e.g., WinRAR, 7-Zip, Git, VS Code, PowerToys).
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Debug log excerpt (optional)
+      description: |
+        If reproducible, enable debug logging in **Settings → Integration**, reproduce the issue, and paste the relevant lines from `%TEMP%\lynxmenu_hook.log`. Please review for sensitive file paths before posting.
+      render: text
+
+  - type: textarea
+    id: media
+    attributes:
+      label: Screenshots or recording (optional)
+      description: Drag and drop screenshots or a short screen recording if helpful.
