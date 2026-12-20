@@ -238,6 +238,51 @@ fn cmp_prerelease(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
     }
 }
 
+/// Semantic release level between the installed version and an available update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateKind {
+    Major,
+    Minor,
+    Patch,
+    PreRelease,
+}
+
+/// Classifies an update and splits the normalized candidate version into `(unchanged_prefix, changed_suffix)`
+/// so the UI can highlight the bumped digits (e.g. `("0.", "2.0")` for `0.1.0` -> `0.2.0`).
+pub fn compare_version_change(current: &str, candidate: &str) -> (UpdateKind, String, String) {
+    let clean = normalize_version(candidate);
+    let (Some(cur), Some(cand)) = (parse_version(current), parse_version(clean)) else {
+        return (UpdateKind::Minor, String::new(), clean.to_string());
+    };
+    let kind = if cand.pre.is_some() {
+        UpdateKind::PreRelease
+    } else if cand.major != cur.major {
+        UpdateKind::Major
+    } else if cand.minor != cur.minor {
+        UpdateKind::Minor
+    } else {
+        UpdateKind::Patch
+    };
+    let prefix = if cand.major != cur.major {
+        None
+    } else if cand.minor != cur.minor {
+        Some(format!("{}.", cand.major))
+    } else if cand.patch != cur.patch {
+        Some(format!("{}.{}.", cand.major, cand.minor))
+    } else if cand.pre != cur.pre && cand.pre.is_some() {
+        Some(format!("{}.{}.{}-", cand.major, cand.minor, cand.patch))
+    } else {
+        None
+    };
+    if let Some(p) = prefix
+        && let Some(rest) = clean.strip_prefix(&p)
+    {
+        (kind, p, rest.to_string())
+    } else {
+        (kind, String::new(), clean.to_string())
+    }
+}
+
 /// Returns `true` when `candidate` is strictly newer than `current`.
 pub fn is_newer_version(current: &str, candidate: &str) -> bool {
     let (Some(cur), Some(cand)) = (parse_version(current), parse_version(candidate)) else {
@@ -1356,6 +1401,38 @@ mod tests {
         assert!(!is_newer_version("0.2.0", "0.1.9"));
         assert!(!is_newer_version("0.2.0", "0.2.0-rc.1"));
         assert!(!is_newer_version("0.1.0", "invalid"));
+    }
+
+    #[test]
+    fn classifies_and_splits_version_changes() {
+        assert_eq!(
+            compare_version_change("0.1.0", "v1.0.0"),
+            (UpdateKind::Major, String::new(), "1.0.0".to_string())
+        );
+        assert_eq!(
+            compare_version_change("0.1.0", "0.2.0"),
+            (UpdateKind::Minor, "0.".to_string(), "2.0".to_string())
+        );
+        assert_eq!(
+            compare_version_change("0.1.0", "0.1.1"),
+            (UpdateKind::Patch, "0.1.".to_string(), "1".to_string())
+        );
+        assert_eq!(
+            compare_version_change("0.2.0-beta.1", "0.2.0-beta.2"),
+            (
+                UpdateKind::PreRelease,
+                "0.2.0-".to_string(),
+                "beta.2".to_string()
+            )
+        );
+        assert_eq!(
+            compare_version_change("0.1.0", "0.2.0-rc.1"),
+            (UpdateKind::PreRelease, "0.".to_string(), "2.0-rc.1".to_string())
+        );
+        assert_eq!(
+            compare_version_change("0.2.0-beta.1", "0.2.0"),
+            (UpdateKind::Patch, String::new(), "0.2.0".to_string())
+        );
     }
 
     #[test]

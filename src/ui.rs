@@ -1783,9 +1783,7 @@ fn render_updates_card(
         updater::UpdateState::Idle => s.update_status_idle.to_string(),
         updater::UpdateState::Checking => s.update_status_checking.to_string(),
         updater::UpdateState::UpToDate => s.update_status_up_to_date.to_string(),
-        updater::UpdateState::Available(info) => {
-            format!("{} — v{}", s.update_status_available, info.version)
-        }
+        updater::UpdateState::Available(_) => s.update_status_available.to_string(),
         updater::UpdateState::Downloading { .. } => s.update_status_downloading.to_string(),
         updater::UpdateState::Verifying { .. } => s.update_status_verifying.to_string(),
         updater::UpdateState::Error { .. } => s.update_error_title.to_string(),
@@ -1882,6 +1880,70 @@ fn render_updates_card(
         let ver_skip = info.version.clone();
         let gh_url = info.html_url.clone();
 
+        let (update_kind, ver_prefix, ver_changed) =
+            updater::compare_version_change(updater::APP_VERSION, &info.version);
+        let (kind_chip_color, kind_bg, kind_fg, kind_label) = match update_kind {
+            updater::UpdateKind::Major => (
+                HeroChipColor::Danger,
+                hero.danger_soft,
+                hero.danger_soft_foreground,
+                s.update_kind_major,
+            ),
+            updater::UpdateKind::Minor => (
+                HeroChipColor::Accent,
+                hero.accent_soft,
+                hero.accent_soft_foreground,
+                s.update_kind_minor,
+            ),
+            updater::UpdateKind::Patch => (
+                HeroChipColor::Success,
+                hero.success_soft,
+                hero.success_soft_foreground,
+                s.update_kind_patch,
+            ),
+            updater::UpdateKind::PreRelease => (
+                HeroChipColor::Warning,
+                hero.warning_soft,
+                hero.warning_soft_foreground,
+                s.update_kind_prerelease,
+            ),
+        };
+        // Keep the version transition pill LTR even in RTL locales so dotted numbers read cleanly.
+        let version_diff_pill = h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1p5()
+            .rounded(hero.radius.xxl)
+            .border_1()
+            .border_color(kind_fg.opacity(0.22))
+            .bg(kind_bg)
+            .px_2p5()
+            .py_0p5()
+            .text_xs()
+            .line_height(relative(1.35))
+            .child(
+                div()
+                    .font_medium()
+                    .text_color(hero.muted)
+                    .child(format!("v{}", updater::APP_VERSION)),
+            )
+            .child(
+                Icon::new(IconName::ArrowRight)
+                    .with_size(Size::XSmall)
+                    .text_color(kind_fg.opacity(0.8)),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .font_medium()
+                            .text_color(hero.foreground.opacity(0.75))
+                            .child(format!("v{ver_prefix}")),
+                    )
+                    .child(div().font_bold().text_color(kind_fg).child(ver_changed)),
+            );
+
         rows.push(
             v_flex()
                 .w_full()
@@ -1889,18 +1951,21 @@ fn render_updates_card(
                 .child(
                     h_flex()
                         .w_full()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap_2()
                         .when(rtl, |r| r.flex_row_reverse())
                         .child(
                             h_flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap_2()
                                 .when(rtl, |r| r.flex_row_reverse())
+                                .child(version_diff_pill)
                                 .child(
-                                    HeroChip::new(format!("v{}", info.version))
-                                        .color(HeroChipColor::Accent)
+                                    HeroChip::new(kind_label)
+                                        .color(kind_chip_color)
                                         .variant(HeroChipVariant::Soft)
                                         .sm(),
                                 )
