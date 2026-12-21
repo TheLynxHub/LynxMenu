@@ -20,7 +20,9 @@ use windows::Win32::System::Registry::{
     RegSetValueExW,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetShellWindow, GetWindowThreadProcessId, SW_SHOWNORMAL,
+};
 use windows::core::PCWSTR;
 
 fn wide_null(s: &str) -> Vec<u16> {
@@ -136,6 +138,11 @@ fn set_win11_classic_override(enable: bool) -> Result<(), String> {
 pub fn sync_win11_classic_override(active: bool) -> Result<(), String> {
     if !has_handler_registered() {
         return Ok(());
+    }
+    // On first launch after a machine-wide (All Users) install by another account, `Enabled` has
+    // never been written for this user yet (None, vs explicitly paused Some(0)) — enable cleanly.
+    if active && read_hkcu_dword(REG_CONFIG_KEY, REG_ENABLED_VALUE).is_none() {
+        return set_enabled(true);
     }
     set_win11_classic_override(active && is_enabled())
 }
@@ -536,12 +543,31 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn current_shell_pid() -> u32 {
+    let hwnd = unsafe { GetShellWindow() };
+    if hwnd.is_invalid() {
+        return 0;
+    }
+    let mut pid: u32 = 0;
+    let _ = unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
+    pid
+}
+
 /// Restarts `explorer.exe` so Explorer picks up a freshly installed or uninstalled registration.
 pub fn restart_explorer() -> Result<(), String> {
+    let old_pid = current_shell_pid();
     let _ = Command::new("taskkill")
         .args(["/F", "/IM", "explorer.exe"])
         .output();
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // Winlogon auto-restarts explorer.exe at Medium IL when AutoRestartShell == 1.
+    // Wait briefly for the new shell window so we don't spawn a duplicate or elevated Explorer.
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let pid = current_shell_pid();
+        if pid != 0 && pid != old_pid {
+            return Ok(());
+        }
+    }
     Command::new("explorer.exe")
         .spawn()
         .map_err(|e| format!("Failed to launch explorer.exe: {e}"))?;

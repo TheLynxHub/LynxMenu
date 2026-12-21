@@ -3,9 +3,11 @@ use std::sync::mpsc;
 use lynxmenu_protocol::{MenuRequest, MenuResponse, PIPE_NAME, PipeMessage};
 use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, GENERIC_ALL, HANDLE};
 use windows::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, AddAccessAllowedAce, GetLengthSid, GetTokenInformation,
-    InitializeAcl, InitializeSecurityDescriptor, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
-    SECURITY_DESCRIPTOR, SetSecurityDescriptorDacl, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    ACCESS_ALLOWED_ACE, ACE_FLAGS, ACL, ACL_REVISION, AddAccessAllowedAce, AddMandatoryAce,
+    CreateWellKnownSid, GetLengthSid, GetTokenInformation, InitializeAcl,
+    InitializeSecurityDescriptor, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    SECURITY_DESCRIPTOR, SYSTEM_MANDATORY_LABEL_ACE, SetSecurityDescriptorDacl,
+    SetSecurityDescriptorSacl, TOKEN_QUERY, TOKEN_USER, TokenUser, WinMediumLabelSid,
 };
 use windows::Win32::Storage::FileSystem::{
     FlushFileBuffers, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
@@ -14,7 +16,9 @@ use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
-use windows::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
+use windows::Win32::System::SystemServices::{
+    SECURITY_DESCRIPTOR_REVISION, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
+};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::PCWSTR;
 
@@ -56,10 +60,12 @@ fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Self-contained security descriptor restricting Named Pipe access to the current Windows user.
+/// Self-contained security descriptor restricting Named Pipe access to the current Windows user
+/// while allowing Medium-IL clients (such as `explorer.exe`) even if `lynx-menu.exe` runs elevated.
 struct UserPipeSecurity {
     // Heap-backed buffers whose addresses stay stable for the lifetime of `sd`.
     _acl: Vec<u32>,
+    _sacl: Vec<u32>,
     sd: Box<SECURITY_DESCRIPTOR>,
 }
 
@@ -98,12 +104,50 @@ impl UserPipeSecurity {
             // standby pipe instances and read/write for Explorer + elevated same-user dialogs).
             AddAccessAllowedAce(acl_ptr, ACL_REVISION, GENERIC_ALL.0, user_sid).ok()?;
 
+            // Set a Medium Mandatory Integrity Label SACL so medium-IL explorer.exe can connect
+            // even if lynx-menu.exe is launched elevated, while still blocking low-IL sandboxes.
+            let mut label_sid_buf = [0u8; 68];
+            let mut label_sid_len = label_sid_buf.len() as u32;
+            let label_sid = PSID(label_sid_buf.as_mut_ptr().cast());
+            CreateWellKnownSid(
+                WinMediumLabelSid,
+                None,
+                Some(label_sid),
+                &raw mut label_sid_len,
+            )
+            .ok()?;
+            let sacl_bytes = size_of::<ACL>() + size_of::<SYSTEM_MANDATORY_LABEL_ACE>()
+                - size_of::<u32>()
+                + label_sid_len as usize;
+            let sacl_u32_len = sacl_bytes.div_ceil(size_of::<u32>());
+            let mut sacl = vec![0u32; sacl_u32_len];
+            let sacl_ptr = sacl.as_mut_ptr().cast::<ACL>();
+            InitializeAcl(
+                sacl_ptr,
+                (sacl_u32_len * size_of::<u32>()) as u32,
+                ACL_REVISION,
+            )
+            .ok()?;
+            AddMandatoryAce(
+                sacl_ptr,
+                ACL_REVISION,
+                ACE_FLAGS(0),
+                SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
+                label_sid,
+            )
+            .ok()?;
+
             let mut sd = Box::new(SECURITY_DESCRIPTOR::default());
             let sd_ptr = PSECURITY_DESCRIPTOR((&raw mut *sd).cast());
             InitializeSecurityDescriptor(sd_ptr, SECURITY_DESCRIPTOR_REVISION).ok()?;
             SetSecurityDescriptorDacl(sd_ptr, true, Some(acl_ptr), false).ok()?;
+            SetSecurityDescriptorSacl(sd_ptr, true, Some(sacl_ptr), false).ok()?;
 
-            Some(Self { _acl: acl, sd })
+            Some(Self {
+                _acl: acl,
+                _sacl: sacl,
+                sd,
+            })
         }
     }
 
@@ -360,5 +404,28 @@ mod tests {
         let _ = unsafe { CloseHandle(client) };
         close_pipe(first);
         close_pipe(standby);
+    }
+
+    #[test]
+    fn user_scoped_pipe_includes_medium_mandatory_label_sacl() {
+        use windows::Win32::Security::GetSecurityDescriptorSacl;
+        use windows::core::BOOL;
+
+        let sec = UserPipeSecurity::current_user().expect("build current-user pipe security");
+        let sd_ptr = PSECURITY_DESCRIPTOR((&raw const *sec.sd).cast_mut().cast());
+        let mut sacl_present = BOOL(0);
+        let mut sacl_defaulted = BOOL(0);
+        let mut sacl_ptr = std::ptr::null_mut();
+        unsafe {
+            GetSecurityDescriptorSacl(
+                sd_ptr,
+                &raw mut sacl_present,
+                &raw mut sacl_ptr,
+                &raw mut sacl_defaulted,
+            )
+            .expect("query SACL from UserPipeSecurity");
+        }
+        assert!(sacl_present.as_bool(), "SACL must be present");
+        assert!(!sacl_ptr.is_null(), "SACL pointer must be non-null");
     }
 }

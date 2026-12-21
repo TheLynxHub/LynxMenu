@@ -388,6 +388,7 @@ pub(crate) struct LynxMenuApp {
     _taskbar_task: Task<()>,
     _tray_task: Task<()>,
     _restart_task: Option<Task<()>>,
+    _attach_poll_task: Option<Task<()>>,
     _font_picker_task: Option<Task<()>>,
     _update_auto_task: Task<()>,
     _update_action_task: Option<Task<()>>,
@@ -850,6 +851,12 @@ impl LynxMenuApp {
             ui::AppPage::General
         };
 
+        let startup_attach_poll = if installed && enabled && !diagnostics.explorer_hook_loaded {
+            Some(Self::spawn_attach_poll(cx))
+        } else {
+            None
+        };
+
         Self {
             config,
             active_page,
@@ -922,6 +929,7 @@ impl LynxMenuApp {
             _taskbar_task: taskbar_task,
             _tray_task: tray_task,
             _restart_task: None,
+            _attach_poll_task: startup_attach_poll,
             _font_picker_task: None,
             _update_auto_task: update_auto_task,
             _update_action_task: None,
@@ -1953,6 +1961,31 @@ impl LynxMenuApp {
         cx.notify();
     }
 
+    fn spawn_attach_poll(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            let attached = cx
+                .background_executor()
+                .spawn(async move {
+                    for _ in 0..8 {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        explorer_attach::poke();
+                        if registry::is_explorer_hook_loaded() {
+                            return true;
+                        }
+                    }
+                    false
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if attached {
+                    app.diagnostics.explorer_hook_loaded = true;
+                    cx.notify();
+                }
+                app._attach_poll_task = None;
+            });
+        })
+    }
+
     pub(crate) fn install_hook(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let s = self.language.strings();
         match registry::install_hook() {
@@ -1964,6 +1997,9 @@ impl LynxMenuApp {
                 self.tray.update_status(true, true);
                 explorer_attach::poke();
                 self.diagnostics = registry::collect_diagnostics();
+                if !self.diagnostics.explorer_hook_loaded {
+                    self._attach_poll_task = Some(Self::spawn_attach_poll(cx));
+                }
                 if let Some(window) = window {
                     window.push_notification(
                         Notification::success(s.notif_hook_installed).title(s.card_shell_hook),
@@ -2006,6 +2042,9 @@ impl LynxMenuApp {
         let s = self.language.strings();
         explorer_attach::poke();
         self.diagnostics = registry::collect_diagnostics();
+        if !self.diagnostics.explorer_hook_loaded {
+            self._attach_poll_task = Some(Self::spawn_attach_poll(cx));
+        }
         window.push_notification(
             Notification::info(s.notif_scanned_explorer).title(s.page_integration_title),
             cx,

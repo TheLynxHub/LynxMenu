@@ -10,7 +10,11 @@ use lynxmenu_protocol::{
     REG_UNINSTALL_SUBKEY,
 };
 use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HANDLE, HWND};
-use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows::Win32::Security::{
+    DuplicateTokenEx, GetTokenInformation, SecurityImpersonation, TOKEN_ADJUST_DEFAULT,
+    TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_QUERY,
+    TokenElevation, TokenPrimary,
+};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -25,7 +29,9 @@ use windows::Win32::System::Registry::{
     RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_TERMINATE, TerminateProcess,
+    CREATE_PROCESS_LOGON_FLAGS, CreateProcessWithTokenW, GetCurrentProcess, OpenProcess,
+    OpenProcessToken, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW, TerminateProcess,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_PublicDesktop,
@@ -33,8 +39,10 @@ use windows::Win32::UI::Shell::{
     IShellLinkW, SHCreateItemFromParsingName, SHGetKnownFolderPath, SIGDN_FILESYSPATH,
     ShellExecuteW, ShellLink,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, Interface, PCWSTR};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetShellWindow, GetWindowThreadProcessId, SW_SHOWNORMAL,
+};
+use windows::core::{HSTRING, Interface, PCWSTR, PWSTR};
 
 use super::{APP_VERSION, ExistingInstall, InstallOptions, InstallScope, current_exe_trailer};
 use crate::registry;
@@ -589,6 +597,15 @@ fn register_handler_for_scope(scope: InstallScope, dll_path: &Path) -> Result<()
         write_reg_sz(hkey, sub, None, LYNXMENU_HANDLER_CLSID)?;
     }
 
+    // For AllUsers, remove any stale per-user HKCU handler registration so HKCU never shadows
+    // the fresh HKLM registration in HKCR (e.g. when upgrading from a dev/portable/per-user copy).
+    if scope == InstallScope::AllUsers {
+        for sub in CONTEXT_MENU_SCOPES {
+            let _ = delete_reg_tree(HKEY_CURRENT_USER, sub);
+        }
+        let _ = delete_reg_tree(HKEY_CURRENT_USER, REG_HANDLER_CLSID_SUBKEY);
+    }
+
     // For CurrentUser, reuse `registry::set_enabled(true)` which also sets both Win11 XAML overrides.
     // For AllUsers, we never alter TrustedInstaller ACLs under HKLM; apply HKCU override for the
     // installing user so Explorer switches immediately (other users enable on first launch).
@@ -876,9 +893,97 @@ pub fn run_uninstall(
     })
 }
 
+fn build_command_line(exe_path: &Path, args: &[&str]) -> String {
+    let mut parts = Vec::with_capacity(1 + args.len());
+    parts.push(quote_arg(&exe_path.to_string_lossy()));
+    for arg in args {
+        parts.push(quote_arg(arg));
+    }
+    parts.join(" ")
+}
+
+/// Launches `exe_path` using the desktop shell's non-elevated Medium-IL token so an elevated
+/// installer never starts the resident `lynx-menu.exe` daemon as Administrator.
+fn launch_deelevated(exe_path: &Path, args: &[&str]) -> bool {
+    unsafe {
+        let shell_hwnd = GetShellWindow();
+        if shell_hwnd.is_invalid() {
+            return false;
+        }
+        let mut shell_pid: u32 = 0;
+        let _ = GetWindowThreadProcessId(shell_hwnd, Some(&raw mut shell_pid));
+        if shell_pid == 0 {
+            return false;
+        }
+        let Ok(shell_proc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, shell_pid)
+        else {
+            return false;
+        };
+        let mut shell_token = HANDLE::default();
+        let opened = OpenProcessToken(shell_proc, TOKEN_DUPLICATE, &raw mut shell_token).is_ok();
+        let _ = CloseHandle(shell_proc);
+        if !opened {
+            return false;
+        }
+
+        let mut primary_token = HANDLE::default();
+        let duplicated = DuplicateTokenEx(
+            shell_token,
+            TOKEN_ASSIGN_PRIMARY
+                | TOKEN_DUPLICATE
+                | TOKEN_QUERY
+                | TOKEN_ADJUST_DEFAULT
+                | TOKEN_ADJUST_SESSIONID,
+            None,
+            SecurityImpersonation,
+            TokenPrimary,
+            &raw mut primary_token,
+        )
+        .is_ok();
+        let _ = CloseHandle(shell_token);
+        if !duplicated {
+            return false;
+        }
+
+        let exe_w = wide_null(&exe_path.to_string_lossy());
+        let mut cmd_w = wide_null(&build_command_line(exe_path, args));
+        let dir_w = exe_path.parent().map(|d| wide_null(&d.to_string_lossy()));
+        let dir_ptr = dir_w
+            .as_ref()
+            .map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr()));
+        let si = STARTUPINFOW {
+            cb: size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        };
+        let mut pi = PROCESS_INFORMATION::default();
+        let spawned = CreateProcessWithTokenW(
+            primary_token,
+            CREATE_PROCESS_LOGON_FLAGS(0),
+            PCWSTR(exe_w.as_ptr()),
+            Some(PWSTR(cmd_w.as_mut_ptr())),
+            PROCESS_CREATION_FLAGS(0),
+            None,
+            dir_ptr,
+            &raw const si,
+            &raw mut pi,
+        )
+        .is_ok();
+        let _ = CloseHandle(primary_token);
+        if spawned {
+            let _ = CloseHandle(pi.hThread);
+            let _ = CloseHandle(pi.hProcess);
+        }
+        spawned
+    }
+}
+
 /// Launches the newly installed `lynx-menu.exe` detached with optional arguments.
+/// De-elevates back to the desktop user's Medium-IL token when invoked from an elevated installer.
 pub fn launch_installed_app_args(exe_path: &Path, args: &[&str]) {
     if !exe_path.exists() {
+        return;
+    }
+    if is_elevated() && launch_deelevated(exe_path, args) {
         return;
     }
     let mut cmd = Command::new(exe_path);
@@ -1090,6 +1195,13 @@ mod tests {
         assert_eq!(
             quote_arg(r"C:\Program Files\LynxMenu"),
             "\"C:\\Program Files\\LynxMenu\""
+        );
+        assert_eq!(
+            build_command_line(
+                Path::new(r"C:\Program Files\LynxMenu\lynx-menu.exe"),
+                &["--post-update-restart"],
+            ),
+            "\"C:\\Program Files\\LynxMenu\\lynx-menu.exe\" --post-update-restart"
         );
     }
 

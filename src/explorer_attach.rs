@@ -193,6 +193,7 @@ fn attach_if_explorer(hwnd: HWND) {
         "CabinetWClass"
             | "SHELLDLL_DefView"
             | "Progman"
+            | "WorkerW"
             | "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"
             | "#32770"
@@ -207,14 +208,16 @@ fn attach_if_explorer(hwnd: HWND) {
     }
     match inspect_process(pid) {
         Some(TargetProcess::Explorer) => {
-            if !matches!(
+            // On Win11, Desktop's SHELLDLL_DefView often lives under a WorkerW instead of Progman.
+            let ok = matches!(
                 class.as_str(),
                 "CabinetWClass"
                     | "SHELLDLL_DefView"
                     | "Progman"
                     | "Shell_TrayWnd"
                     | "Shell_SecondaryTrayWnd"
-            ) {
+            ) || (class == "WorkerW" && has_defview_child(hwnd));
+            if !ok {
                 return;
             }
         }
