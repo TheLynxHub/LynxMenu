@@ -116,16 +116,21 @@ Organize your context menu directly inside any open right-click popup—no separ
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Languages & RTL**       | 13 built-in languages—English, Persian (فارسی), Arabic (العربية), Chinese Simplified, Chinese Traditional, Spanish, French, German, Japanese, Korean, Portuguese, Russian, and Turkish—with auto-detection and full RTL layout. |
 | **Per-User Hook Control** | Registers cleanly under `HKCU` without Administrator elevation. Toggle Enable/Disable, Install/Uninstall the shell hook, or restart Explorer directly from Settings or the system tray.                                 |
-| **Portability & Config**  | Stores settings in `%APPDATA%\LynxMenu\config.json`—or runs portably whenever a `config.json` file sits next to `lynx-menu.exe`.                                                                                        |
+| **Portability & Config**  | Stores settings in `%APPDATA%\LynxMenu\config.json` for installed copies—or automatically runs portably (saving `config.json` next to `lynx-menu.exe`) whenever launched outside the installed folder or when a local `config.json` is present. |
 | **Tray & Diagnostics**    | Optional launch at Windows startup, start minimized to tray, close to tray, and toggleable hook debug logs written to `%TEMP%\lynxmenu_hook.log`.                                                                       |
 
 ---
 
 ## Installation
 
-Requires **Windows 11 (`x64`)**.
+Requires **Windows 11 (`x64`)**. Download the latest release from [GitHub Releases](https://github.com/TheLynxHub/LynxMenu/releases/latest):
 
-Download the latest build from [GitHub Releases](https://github.com/TheLynxHub/LynxMenu/releases/latest), run `lynx-menu.exe`, and enable the hook from **Settings → Integration**.
+- **Installer (Recommended) — `LynxMenu-Setup.exe`:** Self-extracting setup wizard with embedded `lynxmenu_hook.dll`, per-user or all-users installation, optional startup and hook registration, and a standard Windows Apps & Features uninstaller.
+- **Portable — `LynxMenu-Portable.zip`:** Standalone archive (`lynx-menu.exe` and `lynxmenu_hook.dll`). Extract to any writable folder, run `lynx-menu.exe`, and enable the hook in **Settings → Integration**. Settings are saved automatically next to the executable.
+
+### Security, SmartScreen & Privacy
+
+Release binaries are currently unsigned and `lynxmenu_hook.dll` hooks `explorer.exe`, so Windows SmartScreen or antivirus heuristics may show a warning on first run. Every release is built publicly via GitHub Actions with `.sha256` checksums attached, or you can build locally from source with `cargo build --release --workspace`. LynxMenu collects no telemetry—its only outbound network request is the optional GitHub Releases update check (`api.github.com`), which can be turned off in **Settings → Integration**.
 
 > [!TIP]
 > Need the original Windows 11 menu for a one-off action? Hold `Ctrl` while right-clicking—LynxMenu bypasses interception for that click and lets Windows show its default menu.
@@ -142,7 +147,7 @@ LynxMenu is written in **Rust (2024 edition)** using **GPUI (`gpui-kit`)**, a cu
 | [`crates/hook/`](./crates/hook)                  | Minimal COM-loaded DLL (`lynxmenu_hook.dll`) inside `explorer.exe`: IAT patches for `NtUserTrackPopupMenuEx`, `IUnknown_QueryService`, and `CoCreateInstance` with crash-safe fallback |
 | [`crates/protocol/`](./crates/protocol)          | Shared IPC protocol structs, label/separator cleanup helpers, and `HKCU` registry/CLSID constants                                 |
 | [`vendor/`](./vendor/README.md)                  | Patched `gpui_platform_windows` and `gpui_renderer_d3d11` crates for 3x ClearType glyph rendering on Acrylic/glass and GPU scroll-edge fades |
-| [`scripts/`](./scripts/package-installer.ps1)    | Packaging script that bundles `lynx-menu.exe` and `lynxmenu_hook.dll` into the self-extracting `dist/LynxMenu-Setup.exe`          |
+| [`scripts/`](./scripts/package-installer.ps1)    | Packaging script that builds release binaries and packages `dist/LynxMenu-Setup.exe`, `dist/LynxMenu-Portable.zip`, and `.sha256` checksums |
 
 ### Quick Start
 
@@ -159,7 +164,7 @@ Useful commands:
 
 - `cargo test --workspace` runs unit tests across the app, protocol, and hook crates.
 - `cargo build --release --workspace` compiles optimized release binaries for both `lynx-menu.exe` and `lynxmenu_hook.dll`.
-- `.\scripts\package-installer.ps1` builds release binaries and packages `dist\LynxMenu-Setup.exe`.
+- `.\scripts\package-installer.ps1` builds release binaries and packages `dist\LynxMenu-Setup.exe`, `dist\LynxMenu-Portable.zip`, and their `.sha256` checksums.
 
 > [!NOTE]
 > While the hook is active, `explorer.exe` holds an open handle on `lynxmenu_hook.dll`. Disable or uninstall the hook from LynxMenu (or rename the old DLL before rebuilding) when iterating on `crates/hook`.
@@ -177,7 +182,15 @@ Pull requests, theme ideas, translations, and bug reports are welcome:
 
 Read [CONTRIBUTING.md](./CONTRIBUTING.md) to get started, follow our [Code of Conduct](./CODE_OF_CONDUCT.md), and see [SECURITY.md](./SECURITY.md) for reporting security vulnerabilities privately.
 
-License: [GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)](./LICENSE) (vendored GPUI Windows crates in `vendor/` retain their upstream `Apache-2.0` license).
+License: [GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)](./LICENSE).
+
+### Third-Party Licenses & Credits
+
+- **Vendored GPUI Windows crates** (`vendor/gpui_platform_windows`, `vendor/gpui_renderer_d3d11`): upstream [zed-industries/gpui](https://github.com/zed-industries/gpui), licensed under [Apache-2.0](./vendor/gpui_platform_windows/LICENSE-APACHE).
+- **Solar Icons** (`assets/icons/packs/solar/`): created by 480 Design, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- **Pixelarticons** (`assets/icons/packs/pixelarticons/`): created by Gerrit Halfmann ([halfmage/pixelarticons](https://github.com/halfmage/pixelarticons)), licensed under the MIT License.
+- **Lucide Icons** (bundled via `gpui-kit`): licensed under the [ISC License](https://lucide.dev/license).
+- **Windows Fluent Icons**: loaded at runtime from the local Windows 11 installation (`FileExplorerExtensions`) and not redistributed in this repository.
 
 ---
 
