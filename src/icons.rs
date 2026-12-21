@@ -252,6 +252,9 @@ pub enum MenuIconKind {
     X,
     ChevronRight,
     ChevronLeft,
+    DiskFormat,
+    Eject,
+    DisconnectDrive,
 }
 
 /// Representative menu icons shown in the Appearance settings live preview strip.
@@ -279,7 +282,7 @@ macro_rules! solar_path_for_style {
 
 impl MenuIconKind {
     #[cfg(test)]
-    pub const ALL: [Self; 59] = [
+    pub const ALL: [Self; 62] = [
         Self::LayoutGrid,
         Self::ArrowUpDown,
         Self::ImagePlay,
@@ -339,6 +342,9 @@ impl MenuIconKind {
         Self::X,
         Self::ChevronRight,
         Self::ChevronLeft,
+        Self::DiskFormat,
+        Self::Eject,
+        Self::DisconnectDrive,
     ];
 
     /// Maps a `MenuIcon::Named` wire key to a canonical `MenuIconKind`.
@@ -403,6 +409,9 @@ impl MenuIconKind {
             "x" => Self::X,
             "chevron-right" => Self::ChevronRight,
             "chevron-left" => Self::ChevronLeft,
+            "disk-format" | "hard-drive" => Self::DiskFormat,
+            "eject" => Self::Eject,
+            "disconnect-drive" => Self::DisconnectDrive,
             _ => return None,
         })
     }
@@ -454,6 +463,9 @@ impl MenuIconKind {
             "minimize" => Self::Minus,
             "maximize" => Self::Square,
             "close" => Self::X,
+            "format" => Self::DiskFormat,
+            "eject" => Self::Eject,
+            "disconnect" | "disconnect network drive" => Self::DisconnectDrive,
             _ => return None,
         })
     }
@@ -519,6 +531,9 @@ impl MenuIconKind {
             Self::X => IconName::X,
             Self::ChevronRight => IconName::ChevronRight,
             Self::ChevronLeft => IconName::ChevronLeft,
+            Self::DiskFormat => IconName::HardDrive,
+            Self::Eject => IconName::ExternalLink,
+            Self::DisconnectDrive => IconName::Link,
         }
     }
 
@@ -583,6 +598,9 @@ impl MenuIconKind {
             Self::X => solar_path_for_style!(style, "close"),
             Self::ChevronRight => solar_path_for_style!(style, "alt-arrow-right"),
             Self::ChevronLeft => solar_path_for_style!(style, "alt-arrow-left"),
+            Self::DiskFormat => solar_path_for_style!(style, "refresh"),
+            Self::Eject => solar_path_for_style!(style, "square-bottom-up"),
+            Self::DisconnectDrive => solar_path_for_style!(style, "link-minimalistic-2"),
         }
     }
 
@@ -648,6 +666,9 @@ impl MenuIconKind {
             Self::X => "icons/pixelarticons/close.svg",
             Self::ChevronRight => "icons/pixelarticons/chevron-right.svg",
             Self::ChevronLeft => "icons/pixelarticons/chevron-left.svg",
+            Self::DiskFormat => "icons/pixelarticons/reload.svg",
+            Self::Eject => "icons/pixelarticons/external-link.svg",
+            Self::DisconnectDrive => "icons/pixelarticons/link.svg",
         }
     }
 
@@ -699,6 +720,9 @@ impl MenuIconKind {
             Self::Ellipsis => "windows.otheractionsflyout.svg",
             Self::Folder => "FolderWithLines.svg",
             Self::X => "windows.close.svg",
+            Self::DiskFormat => "windows.diskformat.svg",
+            Self::Eject => "windows.eject.svg",
+            Self::DisconnectDrive => "windows.disconnectnetworkdrive.svg",
             _ => return None,
         })
     }
@@ -762,6 +786,9 @@ impl MenuIconKind {
             Self::X => "\u{E8BB}",
             Self::ChevronRight => "\u{E76C}",
             Self::ChevronLeft => "\u{E76B}",
+            Self::DiskFormat => "\u{EDA2}",
+            Self::Eject => "\u{E836}",
+            Self::DisconnectDrive => "\u{E8CD}",
         }
     }
 }

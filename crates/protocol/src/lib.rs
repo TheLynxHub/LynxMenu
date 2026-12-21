@@ -266,6 +266,85 @@ pub fn tidy_entries(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
     out
 }
 
+/// Encodes bottom-up 32-bit BGRA pixels (handling Win32 `PARGB32` premultiplied alpha and legacy
+/// all-zero-alpha bitmaps) into a minimal 1-image `.ico` buffer.
+pub fn encode_bgra_as_ico(width: u32, height: u32, bgra: &mut [u8]) -> Option<Vec<u8>> {
+    if width == 0 || height == 0 || width > 256 || height > 256 {
+        return None;
+    }
+    if bgra.len() != (width * height * 4) as usize {
+        return None;
+    }
+
+    let mut any_alpha = false;
+    let mut any_rgb = false;
+    for px in bgra.chunks_exact(4) {
+        if px[3] != 0 {
+            any_alpha = true;
+        }
+        if px[0] != 0 || px[1] != 0 || px[2] != 0 {
+            any_rgb = true;
+        }
+    }
+    if !any_alpha && !any_rgb {
+        return None;
+    }
+
+    if !any_alpha {
+        // Legacy 24/32-bit opaque GDI bitmap without alpha channel.
+        for px in bgra.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+    } else {
+        // Win32 menu bitmaps (Vista+) are typically premultiplied PARGB32; un-premultiply for
+        // straight-alpha decoding when all channels fit within their pixel's alpha.
+        let looks_premultiplied = bgra
+            .chunks_exact(4)
+            .all(|px| px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3]);
+        if looks_premultiplied {
+            for px in bgra.chunks_exact_mut(4) {
+                let a = u32::from(px[3]);
+                if a > 0 && a < 255 {
+                    px[0] = ((u32::from(px[0]) * 255 + a / 2) / a).min(255) as u8;
+                    px[1] = ((u32::from(px[1]) * 255 + a / 2) / a).min(255) as u8;
+                    px[2] = ((u32::from(px[2]) * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+        }
+    }
+
+    let and_stride = (width as usize).div_ceil(32) * 4;
+    let and_size = and_stride * height as usize;
+    let image_size = 40 + bgra.len() + and_size;
+
+    let mut out = Vec::with_capacity(22 + image_size);
+    // ICONDIR (6 bytes): reserved=0, type=1 (ICO), count=1
+    out.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
+    // ICONDIRENTRY (16 bytes)
+    out.push(if width == 256 { 0 } else { width as u8 });
+    out.push(if height == 256 { 0 } else { height as u8 });
+    out.push(0); // color count
+    out.push(0); // reserved
+    out.extend_from_slice(&1u16.to_le_bytes()); // planes
+    out.extend_from_slice(&32u16.to_le_bytes()); // bit count
+    out.extend_from_slice(&(image_size as u32).to_le_bytes());
+    out.extend_from_slice(&22u32.to_le_bytes()); // image offset
+
+    // BITMAPINFOHEADER (40 bytes)
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(width as i32).to_le_bytes());
+    out.extend_from_slice(&((height * 2) as i32).to_le_bytes()); // XOR + AND height
+    out.extend_from_slice(&1u16.to_le_bytes()); // planes
+    out.extend_from_slice(&32u16.to_le_bytes()); // bit count
+    out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+    out.extend_from_slice(&((bgra.len() + and_size) as u32).to_le_bytes());
+    out.extend_from_slice(&[0u8; 16]); // ppm + colors
+
+    out.extend_from_slice(bgra);
+    out.resize(out.len() + and_size, 0);
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

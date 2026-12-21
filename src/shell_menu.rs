@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 
 use lynxmenu_protocol::{
-    FALLBACK_CONTEXTMENU_MSG, MenuEntry, MenuIcon, MenuRequest, TopAction, parse_menu_label,
-    tidy_entries,
+    FALLBACK_CONTEXTMENU_MSG, MenuEntry, MenuIcon, MenuRequest, TopAction, encode_bgra_as_ico,
+    parse_menu_label, tidy_entries,
 };
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{
@@ -732,6 +732,8 @@ pub(crate) struct HoistedSlots {
     pub(crate) favorites: Option<MenuEntry>,
     pub(crate) share_id: Option<u32>,
     pub(crate) terminal_icon: Option<MenuIcon>,
+    #[serde(default)]
+    pub(crate) drive_actions: Vec<MenuEntry>,
     pub(crate) primary_app_verbs: Vec<MenuEntry>,
     pub(crate) app_extensions: Vec<MenuEntry>,
 }
@@ -909,26 +911,36 @@ fn build_menu_with_hoisted_mode(
 
     let single = target.selected.len() == 1;
     let single_dir = single && target.selected[0].is_dir();
+    let single_drive = single_dir && target.selected[0].parent().is_none();
 
-    // Windows 11 top command bar: Cut | Copy | Rename (single) | Share (files) | Delete.
-    let mut top_actions = vec![
-        top_action(CMD_CUT, "Cut", false, "scissors"),
-        top_action(CMD_COPY, "Copy", false, "copy"),
-    ];
-    if single {
-        top_actions.push(top_action(CMD_RENAME, "Rename", false, "text-cursor-input"));
-    }
-    if !single_dir {
-        match hoisted {
-            None => top_actions.push(top_action(CMD_SHARE, "Share", false, "share")),
-            Some(h) => {
-                if let Some(share_id) = h.share_id {
-                    top_actions.push(top_action(share_id, "Share", false, "share"));
+    // Windows 11 top command bar: drives expose Copy | Rename; files/folders expose Cut | Copy | Rename | Share | Delete.
+    let mut top_actions = if single_drive {
+        vec![
+            top_action(CMD_COPY, "Copy", false, "copy"),
+            top_action(CMD_RENAME, "Rename", false, "text-cursor-input"),
+        ]
+    } else {
+        let mut actions = vec![
+            top_action(CMD_CUT, "Cut", false, "scissors"),
+            top_action(CMD_COPY, "Copy", false, "copy"),
+        ];
+        if single {
+            actions.push(top_action(CMD_RENAME, "Rename", false, "text-cursor-input"));
+        }
+        if !single_dir {
+            match hoisted {
+                None => actions.push(top_action(CMD_SHARE, "Share", false, "share")),
+                Some(h) => {
+                    if let Some(share_id) = h.share_id {
+                        actions.push(top_action(share_id, "Share", false, "share"));
+                    }
                 }
             }
         }
-    }
-    top_actions.push(top_action(CMD_DELETE, "Delete", false, "trash"));
+        actions.push(top_action(CMD_DELETE, "Delete", false, "trash"));
+        actions
+    };
+    let _ = &mut top_actions;
 
     let open_icon = target.view.open_icon.clone().or_else(|| {
         Some(MenuIcon::Named(
@@ -1012,60 +1024,62 @@ fn build_menu_with_hoisted_mode(
         }
     }
 
-    let direct_send_to = crate::shell_send_to::cached_targets_only()
-        .filter(|list| !list.is_empty())
-        .map(|list| crate::shell_send_to::build_submenu(&list));
+    if !single_drive {
+        let direct_send_to = crate::shell_send_to::cached_targets_only()
+            .filter(|list| !list.is_empty())
+            .map(|list| crate::shell_send_to::build_submenu(&list));
 
-    if let Some((send_to_entry, _, _)) = &direct_send_to {
-        entries.push(send_to_entry.clone());
-    } else {
-        match hoisted {
-            None => entries.push(MenuEntry::Submenu {
-                label: "Send to".into(),
-                disabled: false,
-                icon: Some(MenuIcon::Named("forward".into())),
-                mnemonic: Some('n'),
-                children: vec![loading_placeholder()],
-            }),
-            Some(h) => {
-                if let Some(st) = &h.send_to {
-                    entries.push(st.clone());
+        if let Some((send_to_entry, _, _)) = &direct_send_to {
+            entries.push(send_to_entry.clone());
+        } else {
+            match hoisted {
+                None => entries.push(MenuEntry::Submenu {
+                    label: "Send to".into(),
+                    disabled: false,
+                    icon: Some(MenuIcon::Named("forward".into())),
+                    mnemonic: Some('n'),
+                    children: vec![loading_placeholder()],
+                }),
+                Some(h) => {
+                    if let Some(st) = &h.send_to {
+                        entries.push(st.clone());
+                    }
                 }
             }
         }
-    }
 
-    match hoisted {
-        None => {
-            if let Some((_, _, Some(zip_id))) = &direct_send_to {
-                entries.push(MenuEntry::Submenu {
-                    label: "Compress to".into(),
-                    disabled: false,
-                    icon: Some(MenuIcon::Named("folder-archive".into())),
-                    mnemonic: Some('c'),
-                    children: vec![item(*zip_id, "&ZIP file", None, false, "file-archive")],
-                });
-            } else {
-                entries.push(MenuEntry::Submenu {
-                    label: "Compress to".into(),
-                    disabled: false,
-                    icon: Some(MenuIcon::Named("folder-archive".into())),
-                    mnemonic: Some('c'),
-                    children: vec![loading_placeholder()],
-                });
+        match hoisted {
+            None => {
+                if let Some((_, _, Some(zip_id))) = &direct_send_to {
+                    entries.push(MenuEntry::Submenu {
+                        label: "Compress to".into(),
+                        disabled: false,
+                        icon: Some(MenuIcon::Named("folder-archive".into())),
+                        mnemonic: Some('c'),
+                        children: vec![item(*zip_id, "&ZIP file", None, false, "file-archive")],
+                    });
+                } else {
+                    entries.push(MenuEntry::Submenu {
+                        label: "Compress to".into(),
+                        disabled: false,
+                        icon: Some(MenuIcon::Named("folder-archive".into())),
+                        mnemonic: Some('c'),
+                        children: vec![loading_placeholder()],
+                    });
+                }
             }
-        }
-        Some(h) => {
-            if let Some(comp) = &h.compress_to {
-                entries.push(comp.clone());
-            } else if let Some((_, _, Some(zip_id))) = &direct_send_to {
-                entries.push(MenuEntry::Submenu {
-                    label: "Compress to".into(),
-                    disabled: false,
-                    icon: Some(MenuIcon::Named("folder-archive".into())),
-                    mnemonic: Some('c'),
-                    children: vec![item(*zip_id, "&ZIP file", None, false, "file-archive")],
-                });
+            Some(h) => {
+                if let Some(comp) = &h.compress_to {
+                    entries.push(comp.clone());
+                } else if let Some((_, _, Some(zip_id))) = &direct_send_to {
+                    entries.push(MenuEntry::Submenu {
+                        label: "Compress to".into(),
+                        disabled: false,
+                        icon: Some(MenuIcon::Named("folder-archive".into())),
+                        mnemonic: Some('c'),
+                        children: vec![item(*zip_id, "&ZIP file", None, false, "file-archive")],
+                    });
+                }
             }
         }
     }
@@ -1114,6 +1128,10 @@ fn build_menu_with_hoisted_mode(
                 }
             }
         }
+    }
+
+    if single_drive && let Some(h) = hoisted {
+        entries.extend(h.drive_actions.iter().cloned());
     }
 
     entries.push(item(
@@ -1282,6 +1300,11 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
                 | "unpin from start"
                 | "add to favorites"
                 | "remove from favorites"
+                | "format"
+                | "eject"
+                | "disconnect"
+                | "map network drive"
+                | "disconnect network drive"
                 | "open in terminal"
                 | "properties"
         ) {
@@ -1739,7 +1762,6 @@ fn resolve_via_shell_windows(
     let folder_pidl = unsafe { folder_persist.GetCurFolder() }.ok()?;
     let folder_path = pidl_to_fs_path(folder_pidl);
     unsafe { CoTaskMemFree(Some(folder_pidl.cast())) };
-    let folder = folder_path?;
 
     let mut selected = Vec::new();
     if let Ok(items) = unsafe { view.Items::<IShellItemArray>(SVGIO_SELECTION) } {
@@ -1753,6 +1775,17 @@ fn resolve_via_shell_windows(
             selected.push(path);
         }
     }
+
+    // Virtual containers (This PC, Home, Search Results) have no filesystem folder path: empty
+    // space falls back to Explorer's classic menu, while selected real items (drives like `C:\`
+    // in This PC, or files/folders in Home) use the fast instant path.
+    let folder = match folder_path {
+        Some(f) => f,
+        None => {
+            let first = selected.first()?;
+            first.parent().unwrap_or(first).to_path_buf()
+        }
+    };
 
     let mut snapshot = ViewSnapshot::default();
     if selected.is_empty() {
@@ -2530,6 +2563,34 @@ pub(crate) fn partition_ext_entries(target: &ExplorerTarget, tagged: Vec<TaggedE
             continue;
         }
 
+        if (verb_str == "format" || norm == "format")
+            && matches!(entry, MenuEntry::Item { .. })
+            && seen_ext_labels.insert("format".to_owned())
+        {
+            hoisted
+                .drive_actions
+                .push(with_slot_defaults(entry, "disk-format", 'a'));
+            continue;
+        }
+        if (verb_str == "eject" || norm == "eject")
+            && matches!(entry, MenuEntry::Item { .. })
+            && seen_ext_labels.insert("eject".to_owned())
+        {
+            hoisted
+                .drive_actions
+                .push(with_slot_defaults(entry, "eject", 'j'));
+            continue;
+        }
+        if (verb_str == "disconnect" || norm == "disconnect")
+            && matches!(entry, MenuEntry::Item { .. })
+            && seen_ext_labels.insert("disconnect".to_owned())
+        {
+            hoisted
+                .drive_actions
+                .push(with_slot_defaults(entry, "disconnect-drive", 'd'));
+            continue;
+        }
+
         // 2. Drop all built-in / classic system entries so `App extensions` never duplicates them.
         if is_builtin_or_classic_verb(verb_str) || is_builtin_or_classic_label(&norm) {
             continue;
@@ -3266,85 +3327,6 @@ fn hbitmap_to_ico_dc(hdc: HDC, hbmp: HBITMAP) -> Option<Vec<u8>> {
     encode_bgra_as_ico(w, h, &mut pixels)
 }
 
-/// Encodes bottom-up 32-bit BGRA pixels (handling Win32 `PARGB32` premultiplied alpha and legacy
-/// all-zero-alpha bitmaps) into a minimal 1-image `.ico` buffer.
-fn encode_bgra_as_ico(width: u32, height: u32, bgra: &mut [u8]) -> Option<Vec<u8>> {
-    if width == 0 || height == 0 || width > 256 || height > 256 {
-        return None;
-    }
-    if bgra.len() != (width * height * 4) as usize {
-        return None;
-    }
-
-    let mut any_alpha = false;
-    let mut any_rgb = false;
-    for px in bgra.chunks_exact(4) {
-        if px[3] != 0 {
-            any_alpha = true;
-        }
-        if px[0] != 0 || px[1] != 0 || px[2] != 0 {
-            any_rgb = true;
-        }
-    }
-    if !any_alpha && !any_rgb {
-        return None;
-    }
-
-    if !any_alpha {
-        // Legacy 24/32-bit opaque GDI bitmap without alpha channel.
-        for px in bgra.chunks_exact_mut(4) {
-            px[3] = 255;
-        }
-    } else {
-        // Win32 menu bitmaps (Vista+) are typically premultiplied PARGB32; un-premultiply for
-        // straight-alpha decoding when all channels fit within their pixel's alpha.
-        let looks_premultiplied = bgra
-            .chunks_exact(4)
-            .all(|px| px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3]);
-        if looks_premultiplied {
-            for px in bgra.chunks_exact_mut(4) {
-                let a = u32::from(px[3]);
-                if a > 0 && a < 255 {
-                    px[0] = ((u32::from(px[0]) * 255 + a / 2) / a).min(255) as u8;
-                    px[1] = ((u32::from(px[1]) * 255 + a / 2) / a).min(255) as u8;
-                    px[2] = ((u32::from(px[2]) * 255 + a / 2) / a).min(255) as u8;
-                }
-            }
-        }
-    }
-
-    let and_stride = (width as usize).div_ceil(32) * 4;
-    let and_size = and_stride * height as usize;
-    let image_size = 40 + bgra.len() + and_size;
-
-    let mut out = Vec::with_capacity(22 + image_size);
-    // ICONDIR (6 bytes): reserved=0, type=1 (ICO), count=1
-    out.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
-    // ICONDIRENTRY (16 bytes)
-    out.push(if width == 256 { 0 } else { width as u8 });
-    out.push(if height == 256 { 0 } else { height as u8 });
-    out.push(0); // color count
-    out.push(0); // reserved
-    out.extend_from_slice(&1u16.to_le_bytes()); // planes
-    out.extend_from_slice(&32u16.to_le_bytes()); // bit count
-    out.extend_from_slice(&(image_size as u32).to_le_bytes());
-    out.extend_from_slice(&22u32.to_le_bytes()); // image offset
-
-    // BITMAPINFOHEADER (40 bytes)
-    out.extend_from_slice(&40u32.to_le_bytes());
-    out.extend_from_slice(&(width as i32).to_le_bytes());
-    out.extend_from_slice(&((height * 2) as i32).to_le_bytes()); // XOR + AND height
-    out.extend_from_slice(&1u16.to_le_bytes()); // planes
-    out.extend_from_slice(&32u16.to_le_bytes()); // bit count
-    out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
-    out.extend_from_slice(&((bgra.len() + and_size) as u32).to_le_bytes());
-    out.extend_from_slice(&[0u8; 16]); // ppm + colors
-
-    out.extend_from_slice(bgra);
-    out.resize(out.len() + and_size, 0);
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3820,5 +3802,99 @@ mod tests {
             })
             .collect();
         assert_eq!(labels, vec!["Rename with PowerRename", "Open with Zed"]);
+    }
+
+    #[test]
+    fn drive_menu_hoists_format_out_of_app_extensions_with_icon() {
+        let target = ExplorerTarget {
+            folder: PathBuf::from(r"C:\"),
+            selected: vec![PathBuf::from(r"C:\")],
+            is_desktop: false,
+            defview_hwnd: 0,
+            top_hwnd: 0,
+            source_hwnd: 0,
+            lparam: 0,
+            view: ViewSnapshot::default(),
+        };
+        let tagged = vec![
+            TaggedEntry {
+                entry: MenuEntry::Item {
+                    id: CMD_SHELL_EXT_BASE + 1,
+                    label: "Format...".into(),
+                    shortcut: None,
+                    disabled: false,
+                    checked: false,
+                    radio: false,
+                    icon: None,
+                    mnemonic: Some('a'),
+                },
+                verb: Some("format".into()),
+            },
+            TaggedEntry {
+                entry: MenuEntry::Item {
+                    id: CMD_SHELL_EXT_BASE + 2,
+                    label: "Search Everything...".into(),
+                    shortcut: None,
+                    disabled: false,
+                    checked: false,
+                    radio: false,
+                    icon: None,
+                    mnemonic: None,
+                },
+                verb: None,
+            },
+        ];
+        let hoisted = partition_ext_entries(&target, tagged);
+        assert_eq!(hoisted.drive_actions.len(), 1);
+        assert!(matches!(
+            &hoisted.drive_actions[0],
+            MenuEntry::Item { label, icon: Some(MenuIcon::Named(n)), .. }
+                if label == "Format..." && n == "disk-format"
+        ));
+        assert_eq!(hoisted.app_extensions.len(), 1);
+
+        let menu = build_menu_with_hoisted(&target, false, Some(&hoisted));
+        let top_labels: Vec<&str> = menu.top_actions.iter().map(|a| a.label.as_str()).collect();
+        assert_eq!(top_labels, vec!["Copy", "Rename"]);
+        assert!(menu.items.iter().any(|e| matches!(
+            e,
+            MenuEntry::Item { label, .. } if label == "Format..."
+        )));
+        let ext = menu
+            .items
+            .iter()
+            .find_map(|e| match e {
+                MenuEntry::Submenu { label, children, .. } if label == APP_EXTENSIONS_LABEL => {
+                    Some(children)
+                }
+                _ => None,
+            })
+            .expect("App extensions submenu");
+        assert!(ext.iter().all(|e| !matches!(
+            e,
+            MenuEntry::Item { label, .. } if label == "Format..."
+        )));
+
+        // Classic fallback organization also keeps Format... in the main menu.
+        let classic_req = MenuRequest {
+            x: 0,
+            y: 0,
+            top_actions: Vec::new(),
+            items: vec![
+                item(1, "Open", None, false, "folder-open"),
+                item(2, "Pin to Quick access", None, false, "pin"),
+                item(3, "Search Everything...", None, false, "search"),
+                item(4, "Format...", None, false, "disk-format"),
+                item(5, "Copy", None, false, "copy"),
+                item(6, "Properties", None, false, "wrench"),
+            ],
+            is_shell_menu: true,
+            tpm_align: 0,
+        };
+        let (org, _) = organize_classic_shell_menu(classic_req);
+        assert!(org.items.iter().any(|e| matches!(
+            e,
+            MenuEntry::Item { label, .. } if label == "Format..."
+        )));
     }
 }

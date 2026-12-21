@@ -77,6 +77,8 @@ enum CachedEntry {
 struct KindSnapshot {
     key: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    drive_actions: Vec<CachedEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     primary_app_verbs: Vec<CachedEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     app_extensions: Vec<CachedEntry>,
@@ -399,6 +401,11 @@ impl CacheState {
     fn upsert_kind(&mut self, key: &str, hoisted: &HoistedSlots, is_user_click: bool) -> bool {
         let snap = KindSnapshot {
             key: key.to_owned(),
+            drive_actions: hoisted
+                .drive_actions
+                .iter()
+                .filter_map(|e| to_cached_entry(e, &mut self.icons, 0))
+                .collect(),
             primary_app_verbs: hoisted
                 .primary_app_verbs
                 .iter()
@@ -517,6 +524,7 @@ impl CacheState {
         };
 
         for k in &self.kinds {
+            collect_entry_icons(&k.drive_actions, &mut keep_icon);
             collect_entry_icons(&k.primary_app_verbs, &mut keep_icon);
             collect_entry_icons(&k.app_extensions, &mut keep_icon);
             if let Some(e) = &k.open_with {
@@ -553,6 +561,11 @@ impl KindSnapshot {
         cached_labels: &mut Vec<String>,
     ) -> HoistedSlots {
         HoistedSlots {
+            drive_actions: self
+                .drive_actions
+                .iter()
+                .filter_map(|e| from_cached_entry(e, icons, "", cached_labels))
+                .collect(),
             primary_app_verbs: self
                 .primary_app_verbs
                 .iter()

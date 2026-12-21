@@ -756,6 +756,7 @@ pub fn move_custom_submenu(
 
 /// Applies the full profile layout: custom submenus, cross-menu moves, hidden items, and ordering.
 /// When `include_empty_custom` is `false` (normal mode), hidden items and empty custom submenus stay hidden.
+#[cfg(test)]
 pub fn apply_menu_layout(
     entries: Vec<MenuEntry>,
     profile: &MenuProfile,

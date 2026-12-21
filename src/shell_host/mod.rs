@@ -1186,6 +1186,7 @@ fn index_entries(entries: &[MenuEntry], parent_path: &str, out: &mut HashMap<Str
 
 fn index_live_items(hoisted: &HoistedSlots, classic_items: &[MenuEntry]) -> HashMap<String, u32> {
     let mut map = HashMap::new();
+    index_entries(&hoisted.drive_actions, "", &mut map);
     index_entries(&hoisted.primary_app_verbs, "", &mut map);
     if let Some(e) = &hoisted.open_with {
         index_entries(std::slice::from_ref(e), "", &mut map);

@@ -3,12 +3,16 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use lynxmenu_protocol::{
-    FALLBACK_CONTEXTMENU_MSG, MenuEntry, MenuRequest, MenuResponse, PIPE_NAME, PipeMessage,
-    TPM_ALIGN_MASK, parse_menu_label, tidy_entries,
+    FALLBACK_CONTEXTMENU_MSG, MenuEntry, MenuIcon, MenuRequest, MenuResponse, PIPE_NAME,
+    PipeMessage, TPM_ALIGN_MASK, encode_bgra_as_ico, parse_menu_label, tidy_entries,
 };
 use windows::Win32::Foundation::{
     CloseHandle, E_FAIL, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT,
     REGDB_E_CLASSNOTREG, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, GetDIBits, GetObjectW,
+    HBITMAP, HDC, HGDIOBJ, ReleaseDC,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING, ReadFile, WriteFile,
@@ -23,8 +27,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetMenuItemCount, GetMenuItemInfoW, GetParent,
     GetSystemMenu, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, GWL_STYLE, HMENU,
     HTCAPTION, HTSYSMENU, IsIconic, IsZoomed, MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED,
-    MFS_GRAYED, MFT_RADIOCHECK, MFT_SEPARATOR, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING,
-    MIIM_SUBMENU, PostMessageW, RegisterWindowMessageW, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE,
+    MFS_GRAYED, MFT_RADIOCHECK, MFT_SEPARATOR, MIIM_BITMAP, MIIM_CHECKMARKS, MIIM_FTYPE, MIIM_ID,
+    MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, PostMessageW, RegisterWindowMessageW, SC_KEYMENU,
+    SC_MAXIMIZE, SC_MINIMIZE,
     SC_MOUSEMENU, SC_MOVE, SC_RESTORE, SC_SIZE, SendMessageW, TPM_NONOTIFY, TPM_RETURNCMD,
     TPMPARAMS, WM_COMMAND, WM_CONTEXTMENU, WM_INITMENU, WM_INITMENUPOPUP, WM_NCDESTROY,
     WM_NCHITTEST, WM_SYSCOMMAND, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME, WindowFromPoint,
@@ -820,11 +825,92 @@ pub unsafe extern "system" fn hooked_track_popup_menu_ex(
     }
 }
 
+struct ScreenDc(HDC);
+
+impl ScreenDc {
+    fn acquire() -> Self {
+        Self(unsafe { GetDC(None) })
+    }
+}
+
+impl Drop for ScreenDc {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe { ReleaseDC(None, self.0) };
+        }
+    }
+}
+
+fn is_valid_menu_bitmap(raw: isize) -> bool {
+    !(-1..=11).contains(&raw)
+}
+
+fn hbitmap_to_ico_dc(hdc: HDC, hbmp: HBITMAP) -> Option<Vec<u8>> {
+    if hdc.is_invalid() || !is_valid_menu_bitmap(hbmp.0 as isize) {
+        return None;
+    }
+    let mut bm = BITMAP::default();
+    let got = unsafe {
+        GetObjectW(
+            HGDIOBJ(hbmp.0),
+            size_of::<BITMAP>() as i32,
+            Some((&raw mut bm).cast()),
+        )
+    };
+    if got == 0 || bm.bmWidth <= 0 || bm.bmHeight == 0 {
+        return None;
+    }
+    let w = bm.bmWidth as u32;
+    let h = bm.bmHeight.unsigned_abs();
+    if w > 128 || h > 128 {
+        return None;
+    }
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w as i32,
+            biHeight: h as i32,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let lines = unsafe {
+        GetDIBits(
+            hdc,
+            hbmp,
+            0,
+            h,
+            Some(pixels.as_mut_ptr().cast()),
+            &raw mut bmi,
+            DIB_RGB_COLORS,
+        )
+    };
+    if lines == 0 {
+        return None;
+    }
+    encode_bgra_as_ico(w, h, &mut pixels)
+}
+
 unsafe fn read_hmenu(
     hmenu: HMENU,
     depth: usize,
     budget: &mut usize,
     init_hwnd: Option<HWND>,
+) -> Vec<MenuEntry> {
+    let dc = ScreenDc::acquire();
+    unsafe { read_hmenu_with_dc(hmenu, depth, budget, init_hwnd, dc.0) }
+}
+
+unsafe fn read_hmenu_with_dc(
+    hmenu: HMENU,
+    depth: usize,
+    budget: &mut usize,
+    init_hwnd: Option<HWND>,
+    hdc: HDC,
 ) -> Vec<MenuEntry> {
     if hmenu.is_invalid() || depth > MAX_MENU_DEPTH || *budget == 0 {
         return Vec::new();
@@ -842,7 +928,13 @@ unsafe fn read_hmenu(
         }
         let mut info = MENUITEMINFOW {
             cbSize: size_of::<MENUITEMINFOW>() as u32,
-            fMask: MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_STRING,
+            fMask: MIIM_FTYPE
+                | MIIM_STATE
+                | MIIM_ID
+                | MIIM_SUBMENU
+                | MIIM_STRING
+                | MIIM_BITMAP
+                | MIIM_CHECKMARKS,
             dwTypeData: PWSTR(stack_buf.as_mut_ptr()),
             cch: stack_buf.len() as u32,
             ..Default::default()
@@ -892,6 +984,9 @@ unsafe fn read_hmenu(
         let disabled = (info.fState & (MFS_DISABLED | MFS_GRAYED)).0 != 0;
         let checked = (info.fState & MFS_CHECKED) == MFS_CHECKED;
         let radio = (info.fType & MFT_RADIOCHECK) == MFT_RADIOCHECK;
+        let icon = hbitmap_to_ico_dc(hdc, info.hbmpItem)
+            .or_else(|| (!checked).then(|| hbitmap_to_ico_dc(hdc, info.hbmpUnchecked)).flatten())
+            .map(MenuIcon::Ico);
         *budget -= 1;
 
         if !info.hSubMenu.is_invalid() {
@@ -912,12 +1007,13 @@ unsafe fn read_hmenu(
                     continue;
                 }
             }
-            let children = unsafe { read_hmenu(info.hSubMenu, depth + 1, budget, init_hwnd) };
+            let children =
+                unsafe { read_hmenu_with_dc(info.hSubMenu, depth + 1, budget, init_hwnd, hdc) };
             out.push(MenuEntry::Submenu {
                 label,
                 disabled,
                 children,
-                icon: None,
+                icon,
                 mnemonic,
             });
         } else {
@@ -928,7 +1024,7 @@ unsafe fn read_hmenu(
                 disabled,
                 checked,
                 radio,
-                icon: None,
+                icon,
                 mnemonic,
             });
         }
