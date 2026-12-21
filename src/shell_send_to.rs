@@ -44,6 +44,16 @@ pub fn cached_targets_only() -> Option<Vec<SendToTarget>> {
     CACHE.lock().ok()?.as_ref().map(|(_, _, list)| list.clone())
 }
 
+/// Caches the Send To targets reported by `--shell-host` inside `lynx-menu.exe` for `t = 0 ms`
+/// instant menus and hydrated menu rebuilds.
+pub fn store_cached_targets(targets: Vec<SendToTarget>) {
+    if !targets.is_empty()
+        && let Ok(mut guard) = CACHE.lock()
+    {
+        *guard = Some((PathBuf::new(), SystemTime::UNIX_EPOCH, targets));
+    }
+}
+
 type CachedDrives = (u32, Instant, Vec<SendToTarget>);
 static DRIVES_CACHE: Mutex<Option<CachedDrives>> = Mutex::new(None);
 const DRIVES_CACHE_FOR: Duration = Duration::from_secs(5);

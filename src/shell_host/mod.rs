@@ -21,9 +21,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use lynxmenu_protocol::{MenuEntry, TopAction};
+use lynxmenu_protocol::MenuEntry;
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, PROPERTYKEY};
 use windows::Win32::System::Com::CLSCTX_LOCAL_SERVER;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
@@ -34,13 +34,14 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::{IShellWindows, ShellWindows};
 use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+use windows::core::GUID;
 
 use crate::shell_host::learned::{StandIn, Warmer};
 use crate::shell_menu::{
-    ExplorerTarget, ExtSession, ShellMenuUpdate, ViewSnapshot, build_classic_entries,
-    build_ext_session_with_defer, build_menu_with_hoisted, create_ext_owner_window,
-    fill_deferred_submenu, invoke_ext_command, normalize_label, partition_ext_entries,
-    pump_sta_messages,
+    ExplorerTarget, ExtSession, HoistedSlots, ShellMenuUpdate, ViewSnapshot,
+    build_classic_entries, build_ext_session_with_defer, build_menu_with_hoisted,
+    create_ext_owner_window, fill_deferred_submenu, invoke_ext_command, normalize_label,
+    partition_ext_entries, pump_sta_messages,
 };
 use crate::shell_send_to::{self, SendToTarget};
 use crate::shell_sources::{self, SourceItem, SourceKind};
@@ -69,6 +70,9 @@ struct TargetWire {
     top_hwnd: isize,
     source_hwnd: isize,
     lparam: isize,
+    view_mode: Option<(i32, i32)>,
+    folder_flags: u32,
+    sort_col: Option<(u32, u16, u16, [u8; 8], u32, i32)>,
     has_slideshow: bool,
 }
 
@@ -82,6 +86,18 @@ impl TargetWire {
             top_hwnd: t.top_hwnd,
             source_hwnd: t.source_hwnd,
             lparam: t.lparam,
+            view_mode: t.view.view_mode,
+            folder_flags: t.view.folder_flags,
+            sort_col: t.view.sort_col.map(|(pk, dir)| {
+                (
+                    pk.fmtid.data1,
+                    pk.fmtid.data2,
+                    pk.fmtid.data3,
+                    pk.fmtid.data4,
+                    pk.pid,
+                    dir,
+                )
+            }),
             has_slideshow: t.view.has_slideshow,
         }
     }
@@ -96,8 +112,19 @@ impl TargetWire {
             source_hwnd: self.source_hwnd,
             lparam: self.lparam,
             view: ViewSnapshot {
+                view_mode: self.view_mode,
+                folder_flags: self.folder_flags,
+                sort_col: self.sort_col.map(|(d1, d2, d3, d4, pid, dir)| {
+                    (
+                        PROPERTYKEY {
+                            fmtid: GUID::from_values(d1, d2, d3, d4),
+                            pid,
+                        },
+                        dir,
+                    )
+                }),
                 has_slideshow: self.has_slideshow,
-                ..Default::default()
+                open_icon: None,
             },
         }
     }
@@ -160,14 +187,10 @@ enum Reply {
     },
     Menu {
         seq: u64,
-        top_actions: Vec<TopAction>,
-        items: Vec<MenuEntry>,
+        hoisted: Box<HoistedSlots>,
         classic_items: Vec<MenuEntry>,
         lazy_submenus: Vec<String>,
         slow_submenus: Vec<String>,
-        primary_app_verb: Option<MenuEntry>,
-        has_open_with: bool,
-        terminal_icon_ico: Option<Vec<u8>>,
         elapsed_ms: u64,
     },
     Sources {
@@ -612,32 +635,15 @@ fn handle_sta_request(
 
             let classic_items = build_classic_entries(&target, can_paste, &tagged);
             let hoisted = partition_ext_entries(&target, tagged);
-            let primary_app_verb = hoisted.primary_app_verbs.first().cloned();
-            let has_open_with = hoisted.open_with.is_some();
-            let terminal_icon_ico = hoisted.terminal_icon.as_ref().and_then(|i| match i {
-                lynxmenu_protocol::MenuIcon::Ico(b) => Some(b.clone()),
-                _ => None,
-            });
-            let hydrated = build_menu_with_hoisted(&target, can_paste, Some(&hoisted));
-            let active_lazy: Vec<String> = lazy_submenus
-                .into_iter()
-                .filter(|l| {
-                    has_submenu_label(&hydrated.items, l) || has_submenu_label(&classic_items, l)
-                })
-                .collect();
 
             send_reply(&HostReply {
                 id,
                 result: Ok(Reply::Menu {
                     seq,
-                    top_actions: hydrated.top_actions,
-                    items: hydrated.items,
+                    hoisted: Box::new(hoisted),
                     classic_items,
-                    lazy_submenus: active_lazy,
+                    lazy_submenus,
                     slow_submenus,
-                    primary_app_verb,
-                    has_open_with,
-                    terminal_icon_ico,
                     elapsed_ms,
                 }),
             });
@@ -1145,14 +1151,10 @@ fn handle_reply_msg(
     match reply {
         Reply::Menu {
             seq,
-            top_actions,
-            items,
+            hoisted,
             classic_items,
             lazy_submenus,
             slow_submenus,
-            primary_app_verb,
-            has_open_with,
-            terminal_icon_ico,
             elapsed_ms: _,
         } => {
             if let Ok(mut f) = in_flight.lock()
@@ -1165,47 +1167,51 @@ fn handle_reply_msg(
             for s in slow_submenus {
                 learned::record_slow_submenu(&s);
             }
-            if let Some(ico) = terminal_icon_ico {
-                let _ = crate::shell_menu::terminal_icon(Some(lynxmenu_protocol::MenuIcon::Ico(ico)));
+            if let Some(ico @ lynxmenu_protocol::MenuIcon::Ico(_)) = &hoisted.terminal_icon {
+                let _ = crate::shell_menu::terminal_icon(Some(ico.clone()));
             }
             let Ok(g) = inner_arc.lock() else {
                 return;
             };
-            if let Some((last_seq, ref target, _)) = g.last_target
-                && last_seq == seq
-            {
-                if target.selected.is_empty() {
-                    let app_ext = items.iter().find_map(|e| match e {
-                        MenuEntry::Submenu {
-                            label, children, ..
-                        } if label == crate::i18n::active_language().strings().menu_app_extensions => {
-                            Some(children.clone())
-                        }
-                        _ => None,
-                    });
-                    if let Some(children) = app_ext {
-                        crate::shell_menu::store_bg_slots_cache(
-                            target.is_desktop,
-                            &crate::shell_menu::HoistedSlots {
-                                app_extensions: children,
-                                ..Default::default()
-                            },
-                        );
-                    }
-                } else if target.selected.len() == 1 && !target.selected[0].is_dir() {
-                    crate::shell_menu::store_primary_app_verb(
-                        &target.selected[0],
-                        primary_app_verb.as_ref(),
-                    );
-                    crate::shell_menu::store_open_with_support(&target.selected[0], has_open_with);
-                }
+            let Some((last_seq, ref target, can_paste)) = g.last_target else {
+                return;
+            };
+            if last_seq != seq {
+                return;
             }
+            if target.selected.is_empty() {
+                crate::shell_menu::store_bg_slots_cache(
+                    target.is_desktop,
+                    &HoistedSlots {
+                        app_extensions: hoisted.app_extensions.clone(),
+                        ..Default::default()
+                    },
+                );
+            } else if target.selected.len() == 1 && !target.selected[0].is_dir() {
+                crate::shell_menu::store_primary_app_verb(
+                    &target.selected[0],
+                    hoisted.primary_app_verbs.first(),
+                );
+                crate::shell_menu::store_open_with_support(
+                    &target.selected[0],
+                    hoisted.open_with.is_some(),
+                );
+            }
+            // Build hydrated menu in `lynx-menu.exe` so `target.view` (`open_icon`, view/sort
+            // flags), active UI language, and direct ShellNew/SendTo caches stay intact.
+            let hydrated = build_menu_with_hoisted(target, can_paste, Some(hoisted.as_ref()));
+            let active_lazy: Vec<String> = lazy_submenus
+                .into_iter()
+                .filter(|l| {
+                    has_submenu_label(&hydrated.items, l) || has_submenu_label(&classic_items, l)
+                })
+                .collect();
             let _ = g.update_tx.send_blocking(ShellMenuUpdate {
                 seq,
-                top_actions,
-                items,
+                top_actions: hydrated.top_actions,
+                items: hydrated.items,
                 classic_items,
-                lazy_submenus,
+                lazy_submenus: active_lazy,
             });
         }
         Reply::Sources {
@@ -1216,6 +1222,7 @@ fn handle_reply_msg(
             if let Some(targets) = send_to
                 && let Ok(mut g) = inner_arc.lock()
             {
+                shell_send_to::store_cached_targets(targets.clone());
                 g.send_to_targets.insert(seq, targets.clone());
                 let _ = g.send_to_tx.send_blocking(SendToUpdate { seq, targets });
             }
@@ -1242,3 +1249,96 @@ fn handle_reply_msg(
 }
 
 use std::collections::HashMap;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lynxmenu_protocol::MenuIcon;
+
+    #[test]
+    fn target_wire_preserves_view_snapshot_and_reply_keeps_open_icon() {
+        let custom_ico = MenuIcon::Ico(vec![0, 0, 1, 0, 1, 0]);
+        let pk = PROPERTYKEY {
+            fmtid: GUID::from_u128(0xb725f130_47ef_101a_a5f1_02608c9eebac),
+            pid: 10,
+        };
+        let target = ExplorerTarget {
+            folder: PathBuf::from(r"C:\Users\Test\Desktop"),
+            selected: vec![PathBuf::from(r"C:\Users\Test\Desktop\App.lnk")],
+            is_desktop: true,
+            defview_hwnd: 1,
+            top_hwnd: 2,
+            source_hwnd: 3,
+            lparam: 4,
+            view: ViewSnapshot {
+                view_mode: Some((4, 32)),
+                folder_flags: 0x0000_0005,
+                sort_col: Some((pk, -1)),
+                has_slideshow: true,
+                open_icon: Some(custom_ico.clone()),
+            },
+        };
+
+        let wire = TargetWire::from_target(&target);
+        let roundtrip = wire.into_target();
+        assert_eq!(roundtrip.view.view_mode, Some((4, 32)));
+        assert_eq!(roundtrip.view.folder_flags, 0x0000_0005);
+        assert_eq!(roundtrip.view.sort_col, Some((pk, -1)));
+        assert!(roundtrip.view.has_slideshow);
+        assert!(roundtrip.view.open_icon.is_none());
+
+        let (update_tx, update_rx) = async_channel::unbounded();
+        let (submenu_tx, _submenu_rx) = async_channel::unbounded();
+        let (send_to_tx, _send_to_rx) = async_channel::unbounded();
+        let inner = Arc::new(Mutex::new(Inner {
+            active: None,
+            spare: None,
+            next_id: 1,
+            last_target: Some((7, target, false)),
+            send_to_targets: HashMap::new(),
+            update_tx,
+            submenu_tx,
+            send_to_tx,
+        }));
+        let in_flight = Arc::new(Mutex::new(None));
+        let hoisted = HoistedSlots {
+            primary_app_verbs: vec![MenuEntry::Item {
+                id: 900,
+                label: "Edit with Notepad++".into(),
+                shortcut: None,
+                disabled: false,
+                checked: false,
+                radio: false,
+                icon: None,
+                mnemonic: Some('n'),
+            }],
+            ..Default::default()
+        };
+
+        handle_reply_msg(
+            HostReply {
+                id: 1,
+                result: Ok(Reply::Menu {
+                    seq: 7,
+                    hoisted: Box::new(hoisted),
+                    classic_items: Vec::new(),
+                    lazy_submenus: Vec::new(),
+                    slow_submenus: Vec::new(),
+                    elapsed_ms: 10,
+                }),
+            },
+            &in_flight,
+            &inner,
+        );
+
+        let update = update_rx.try_recv().expect("hydrated menu update");
+        assert!(matches!(
+            update.items.first(),
+            Some(MenuEntry::Item { icon: Some(ic), .. }) if *ic == custom_ico
+        ));
+        assert!(update.items.iter().any(|e| matches!(
+            e,
+            MenuEntry::Item { label, mnemonic: Some('n'), .. } if label == "Edit with Notepad++"
+        )));
+    }
+}

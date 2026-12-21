@@ -8,6 +8,7 @@ use lynxmenu_protocol::{
     FALLBACK_CONTEXTMENU_MSG, MenuEntry, MenuIcon, MenuRequest, TopAction, parse_menu_label,
     tidy_entries,
 };
+use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{
     E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, HANDLE, HWND, LPARAM, PROPERTYKEY, WPARAM,
 };
@@ -152,11 +153,13 @@ enum TerminalIconCache {
     Cached(Option<MenuIcon>),
 }
 
+type CachedPrimaryVerb = (String, Option<MenuIcon>, Option<char>);
+
 #[derive(Default)]
 struct PrimaryVerbCache {
-    by_ext: HashMap<String, Option<(String, Option<MenuIcon>)>>,
+    by_ext: HashMap<String, Option<CachedPrimaryVerb>>,
     open_with_by_ext: HashMap<String, bool>,
-    common_fallback: Option<(String, Option<MenuIcon>)>,
+    common_fallback: Option<CachedPrimaryVerb>,
     last_seen_label: Option<String>,
 }
 
@@ -174,7 +177,7 @@ fn file_ext_key(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn cached_primary_app_verb(path: &Path) -> Option<(String, Option<MenuIcon>)> {
+fn cached_primary_app_verb(path: &Path) -> Option<CachedPrimaryVerb> {
     let key = file_ext_key(path);
     PRIMARY_APP_VERB_CACHE.lock().ok().and_then(|guard| {
         let cache = guard.as_ref()?;
@@ -187,7 +190,12 @@ fn cached_primary_app_verb(path: &Path) -> Option<(String, Option<MenuIcon>)> {
 
 pub(crate) fn store_primary_app_verb(path: &Path, entry: Option<&MenuEntry>) {
     let val = match entry {
-        Some(MenuEntry::Item { label, icon, .. }) => Some((label.clone(), icon.clone())),
+        Some(MenuEntry::Item {
+            label,
+            icon,
+            mnemonic,
+            ..
+        }) => Some((label.clone(), icon.clone(), *mnemonic)),
         _ => None,
     };
     if let Ok(mut guard) = PRIMARY_APP_VERB_CACHE.lock() {
@@ -196,9 +204,9 @@ pub(crate) fn store_primary_app_verb(path: &Path, entry: Option<&MenuEntry>) {
             cache.by_ext.clear();
         }
         match &val {
-            Some((lbl, icon)) => {
+            Some((lbl, icon, mnemonic)) => {
                 if cache.last_seen_label.as_deref() == Some(lbl.as_str()) {
-                    cache.common_fallback = Some((lbl.clone(), icon.clone()));
+                    cache.common_fallback = Some((lbl.clone(), icon.clone(), *mnemonic));
                 }
                 cache.last_seen_label = Some(lbl.clone());
             }
@@ -785,10 +793,10 @@ fn build_sort_submenu(target: &ExplorerTarget) -> MenuEntry {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct HoistedSlots {
     pub(crate) new_children: Option<Vec<MenuEntry>>,
-    pub(crate) undo_item: Option<(u32, String)>,
+    pub(crate) undo_item: Option<(u32, String, Option<char>)>,
     pub(crate) next_wallpaper_id: Option<u32>,
     pub(crate) open_with: Option<MenuEntry>,
     pub(crate) send_to: Option<MenuEntry>,
@@ -862,10 +870,19 @@ pub(crate) fn build_menu_with_hoisted(
             }
         };
 
-        let (undo_id, undo_label) = hoisted
-            .and_then(|h| h.undo_item.as_ref())
-            .map(|(id, lbl)| (*id, lbl.as_str()))
-            .unwrap_or((CMD_UNDO, "&Undo"));
+        let undo_entry = match hoisted.and_then(|h| h.undo_item.as_ref()) {
+            Some((id, lbl, mnemonic)) => MenuEntry::Item {
+                id: *id,
+                label: lbl.clone(),
+                shortcut: Some("Ctrl+Z".into()),
+                disabled: false,
+                checked: false,
+                radio: false,
+                icon: Some(MenuIcon::Named("undo-2".into())),
+                mnemonic: resolve_slot_mnemonic(lbl, *mnemonic, 'u'),
+            },
+            None => item(CMD_UNDO, "&Undo", Some("Ctrl+Z"), false, "undo-2"),
+        };
 
         let mut entries = vec![
             build_view_submenu(target),
@@ -890,7 +907,7 @@ pub(crate) fn build_menu_with_hoisted(
         }
 
         entries.extend([
-            item(undo_id, undo_label, Some("Ctrl+Z"), false, "undo-2"),
+            undo_entry,
             MenuEntry::Submenu {
                 label: NEW_MENU_LABEL.into(),
                 disabled: false,
@@ -1164,9 +1181,18 @@ pub(crate) fn build_menu_with_hoisted(
     } else if let Some(h) = hoisted {
         entries.extend(h.primary_app_verbs.iter().cloned());
     } else if single
-        && let Some((label, icon)) = cached_primary_app_verb(&target.selected[0])
+        && let Some((label, icon, mnemonic)) = cached_primary_app_verb(&target.selected[0])
     {
-        entries.push(item_with_icon(0, &label, None, false, icon));
+        entries.push(MenuEntry::Item {
+            id: 0,
+            label,
+            shortcut: None,
+            disabled: false,
+            checked: false,
+            radio: false,
+            icon,
+            mnemonic,
+        });
     }
 
     if show_app_extensions {
@@ -2273,7 +2299,21 @@ fn is_builtin_or_classic_label(norm: &str) -> bool {
     )
 }
 
-fn with_fallback_icon(entry: MenuEntry, fallback_icon: &str) -> MenuEntry {
+/// Keeps the instant menu's mnemonic on hydrated built-in slots whenever the label contains it,
+/// avoiding hotkey underline jumps after `IContextMenu` finishes while preserving localized Win32 mnemonics.
+fn resolve_slot_mnemonic(label: &str, existing: Option<char>, preferred: char) -> Option<char> {
+    if label.chars().any(|c| c.eq_ignore_ascii_case(&preferred)) {
+        Some(preferred)
+    } else {
+        existing
+    }
+}
+
+fn with_slot_defaults(
+    entry: MenuEntry,
+    fallback_icon: &str,
+    preferred_mnemonic: char,
+) -> MenuEntry {
     match entry {
         MenuEntry::Item {
             id,
@@ -2284,29 +2324,35 @@ fn with_fallback_icon(entry: MenuEntry, fallback_icon: &str) -> MenuEntry {
             radio,
             icon,
             mnemonic,
-        } => MenuEntry::Item {
-            id,
-            label,
-            shortcut,
-            disabled,
-            checked,
-            radio,
-            icon: icon.or_else(|| Some(MenuIcon::Named(fallback_icon.into()))),
-            mnemonic,
-        },
+        } => {
+            let mnemonic = resolve_slot_mnemonic(&label, mnemonic, preferred_mnemonic);
+            MenuEntry::Item {
+                id,
+                label,
+                shortcut,
+                disabled,
+                checked,
+                radio,
+                icon: icon.or_else(|| Some(MenuIcon::Named(fallback_icon.into()))),
+                mnemonic,
+            }
+        }
         MenuEntry::Submenu {
             label,
             disabled,
             children,
             icon,
             mnemonic,
-        } => MenuEntry::Submenu {
-            label,
-            disabled,
-            children,
-            icon: icon.or_else(|| Some(MenuIcon::Named(fallback_icon.into()))),
-            mnemonic,
-        },
+        } => {
+            let mnemonic = resolve_slot_mnemonic(&label, mnemonic, preferred_mnemonic);
+            MenuEntry::Submenu {
+                label,
+                disabled,
+                children,
+                icon: icon.or_else(|| Some(MenuIcon::Named(fallback_icon.into()))),
+                mnemonic,
+            }
+        }
         MenuEntry::Separator => MenuEntry::Separator,
     }
 }
@@ -2349,11 +2395,20 @@ pub(crate) fn partition_ext_entries(target: &ExplorerTarget, tagged: Vec<TaggedE
         }
 
         let verb_str = verb.as_deref().unwrap_or("");
-        let (label_str, entry_id, entry_icon) = match &entry {
+        let (label_str, entry_id, entry_icon, entry_mnemonic) = match &entry {
             MenuEntry::Item {
-                id, label, icon, ..
-            } => (label.as_str(), Some(*id), icon.clone()),
-            MenuEntry::Submenu { label, icon, .. } => (label.as_str(), None, icon.clone()),
+                id,
+                label,
+                icon,
+                mnemonic,
+                ..
+            } => (label.as_str(), Some(*id), icon.clone(), *mnemonic),
+            MenuEntry::Submenu {
+                label,
+                icon,
+                mnemonic,
+                ..
+            } => (label.as_str(), None, icon.clone(), *mnemonic),
             MenuEntry::Separator => continue,
         };
         let norm = normalize_label(label_str);
@@ -2370,7 +2425,7 @@ pub(crate) fn partition_ext_entries(target: &ExplorerTarget, tagged: Vec<TaggedE
             && hoisted.undo_item.is_none()
             && let Some(id) = entry_id
         {
-            hoisted.undo_item = Some((id, label_str.to_owned()));
+            hoisted.undo_item = Some((id, label_str.to_owned(), entry_mnemonic));
             continue;
         }
         if (verb_str == "nextbackground" || norm == "next desktop background")
@@ -2389,7 +2444,7 @@ pub(crate) fn partition_ext_entries(target: &ExplorerTarget, tagged: Vec<TaggedE
         if (verb_str == "openas" || verb_str == "windows.openwith" || norm == "open with")
             && hoisted.open_with.is_none()
         {
-            hoisted.open_with = Some(with_fallback_icon(entry, "app-window"));
+            hoisted.open_with = Some(with_slot_defaults(entry, "app-window", 'h'));
             continue;
         }
         if (verb_str == "sendto" || verb_str == "windows.sendto" || norm == "send to")
@@ -2406,13 +2461,13 @@ pub(crate) fn partition_ext_entries(target: &ExplorerTarget, tagged: Vec<TaggedE
                     children: vec![item(zip_id, "&ZIP file", None, false, "file-archive")],
                 });
             }
-            hoisted.send_to = Some(with_fallback_icon(entry, "forward"));
+            hoisted.send_to = Some(with_slot_defaults(entry, "forward", 'n'));
             continue;
         }
         if (verb_str == "windows.compress" || norm == "compress to")
             && matches!(entry, MenuEntry::Submenu { .. })
         {
-            hoisted.compress_to = Some(with_fallback_icon(entry, "folder-archive"));
+            hoisted.compress_to = Some(with_slot_defaults(entry, "folder-archive", 'c'));
             continue;
         }
         if (verb_str == "opennewtab"
@@ -2420,7 +2475,8 @@ pub(crate) fn partition_ext_entries(target: &ExplorerTarget, tagged: Vec<TaggedE
             || norm == "open in new tab")
             && hoisted.open_new_tab.is_none()
         {
-            hoisted.open_new_tab = Some(with_fallback_icon(entry, "square-arrow-out-up-right"));
+            hoisted.open_new_tab =
+                Some(with_slot_defaults(entry, "square-arrow-out-up-right", 't'));
             continue;
         }
         if (verb_str == "opennewwindow"
@@ -2428,7 +2484,7 @@ pub(crate) fn partition_ext_entries(target: &ExplorerTarget, tagged: Vec<TaggedE
             || norm == "open in new window")
             && hoisted.open_new_window.is_none()
         {
-            hoisted.open_new_window = Some(with_fallback_icon(entry, "external-link"));
+            hoisted.open_new_window = Some(with_slot_defaults(entry, "external-link", 'w'));
             continue;
         }
         if (verb_str == "pintohome"
@@ -2438,7 +2494,7 @@ pub(crate) fn partition_ext_entries(target: &ExplorerTarget, tagged: Vec<TaggedE
             || norm == "unpin from quick access")
             && hoisted.pin_quick_access.is_none()
         {
-            hoisted.pin_quick_access = Some(with_fallback_icon(entry, "pin"));
+            hoisted.pin_quick_access = Some(with_slot_defaults(entry, "pin", 'q'));
             continue;
         }
         if (verb_str == "pintostartscreen"
@@ -2448,7 +2504,7 @@ pub(crate) fn partition_ext_entries(target: &ExplorerTarget, tagged: Vec<TaggedE
             || norm == "unpin from start")
             && hoisted.pin_start.is_none()
         {
-            hoisted.pin_start = Some(with_fallback_icon(entry, "pin"));
+            hoisted.pin_start = Some(with_slot_defaults(entry, "pin", 's'));
             continue;
         }
         if (verb_str == "pintofavorites"
@@ -2457,7 +2513,7 @@ pub(crate) fn partition_ext_entries(target: &ExplorerTarget, tagged: Vec<TaggedE
             || norm == "remove from favorites")
             && hoisted.favorites.is_none()
         {
-            hoisted.favorites = Some(with_fallback_icon(entry, "star"));
+            hoisted.favorites = Some(with_slot_defaults(entry, "star", 'f'));
             continue;
         }
         if (verb_str == "share"
@@ -3332,20 +3388,42 @@ mod tests {
         assert!(file_menu.items.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "Compress to")));
         assert!(file_menu.items.iter().any(|e| matches!(e, MenuEntry::Item { label, .. } if label == "Add to Favorites")));
 
-        // Cached primary "Edit with ..." verb appears in instant menu for subsequent clicks.
-        let edit_entry = item(900, "Edit with Notepad++", None, false, "file-pen");
+        // Cached primary "Edit with ..." verb appears in instant menu with its mnemonic preserved.
+        let edit_entry = item(900, "Edit with &Notepad++", None, false, "file-pen");
         store_primary_app_verb(&file.selected[0], Some(&edit_entry));
         let cached_file_menu = build_instant_menu(&file, false);
-        assert!(cached_file_menu.items.iter().any(|e| matches!(e, MenuEntry::Item { label, .. } if label == "Edit with Notepad++")));
+        assert!(cached_file_menu.items.iter().any(|e| matches!(
+            e,
+            MenuEntry::Item { label, mnemonic: Some('n'), .. } if label == "Edit with Notepad++"
+        )));
 
-        // Seeing the same verb on a second extension promotes it as the fallback for unseen extensions.
+        // Hydrating with the same ExplorerTarget preserves the file's real Open icon.
+        let custom_ico = MenuIcon::Ico(vec![0, 0, 1, 0, 1, 0]);
+        let mut with_open_icon = file.clone();
+        with_open_icon.view.open_icon = Some(custom_ico.clone());
+        let instant_open = build_instant_menu(&with_open_icon, false);
+        let hydrated_open =
+            build_menu_with_hoisted(&with_open_icon, false, Some(&HoistedSlots::default()));
+        assert!(matches!(
+            instant_open.items.first(),
+            Some(MenuEntry::Item { id: CMD_OPEN, icon: Some(ic), .. }) if *ic == custom_ico
+        ));
+        assert!(matches!(
+            hydrated_open.items.first(),
+            Some(MenuEntry::Item { id: CMD_OPEN, icon: Some(ic), .. }) if *ic == custom_ico
+        ));
+
+        // Seeing the same verb on a second extension promotes it (with mnemonic) as fallback.
         let mut second = file.clone();
         second.selected = vec![PathBuf::from(r"C:\Temp\Cargo.toml")];
         store_primary_app_verb(&second.selected[0], Some(&edit_entry));
         let mut unseen = file;
         unseen.selected = vec![PathBuf::from(r"C:\Temp\Cargo.lock")];
         let unseen_menu = build_instant_menu(&unseen, false);
-        assert!(unseen_menu.items.iter().any(|e| matches!(e, MenuEntry::Item { label, .. } if label == "Edit with Notepad++")));
+        assert!(unseen_menu.items.iter().any(|e| matches!(
+            e,
+            MenuEntry::Item { label, mnemonic: Some('n'), .. } if label == "Edit with Notepad++"
+        )));
 
         // Seeing None (e.g. software uninstalled) clears the fallback for unseen extensions.
         store_primary_app_verb(&unseen.selected[0], None);
@@ -3451,6 +3529,55 @@ mod tests {
         assert_eq!(hoisted.share_id, Some(CMD_SHELL_EXT_BASE + 10));
         assert!(hoisted.send_to.is_some());
         assert!(hoisted.compress_to.is_some());
+
+        // Hoisted folder/background slots keep the instant menu's mnemonics even when Windows
+        // returns different or missing `&` accelerators.
+        let folder_raw = vec![
+            TaggedEntry {
+                entry: item(CMD_SHELL_EXT_BASE + 30, "Open in &new tab", None, false, "file"),
+                verb: Some("opennewtab".into()),
+            },
+            TaggedEntry {
+                entry: item(CMD_SHELL_EXT_BASE + 31, "Open in new window", None, false, "file"),
+                verb: Some("opennewwindow".into()),
+            },
+            TaggedEntry {
+                entry: item(CMD_SHELL_EXT_BASE + 32, "&Pin to Quick access", None, false, "pin"),
+                verb: Some("pintohome".into()),
+            },
+            TaggedEntry {
+                entry: item(CMD_SHELL_EXT_BASE + 33, "&Pin to Start", None, false, "pin"),
+                verb: Some("pintostartscreen".into()),
+            },
+            TaggedEntry {
+                entry: item(CMD_SHELL_EXT_BASE + 34, "Undo Copy", None, false, "undo-2"),
+                verb: Some("undo".into()),
+            },
+        ];
+        let folder_hoisted = partition_ext_entries(&target_desktop(), folder_raw);
+        assert!(matches!(
+            folder_hoisted.open_new_tab,
+            Some(MenuEntry::Item { mnemonic: Some('t'), .. })
+        ));
+        assert!(matches!(
+            folder_hoisted.open_new_window,
+            Some(MenuEntry::Item { mnemonic: Some('w'), .. })
+        ));
+        assert!(matches!(
+            folder_hoisted.pin_quick_access,
+            Some(MenuEntry::Item { mnemonic: Some('q'), .. })
+        ));
+        assert!(matches!(
+            folder_hoisted.pin_start,
+            Some(MenuEntry::Item { mnemonic: Some('s'), .. })
+        ));
+        let bg_hydrated = build_menu_with_hoisted(&target_desktop(), false, Some(&folder_hoisted));
+        assert!(bg_hydrated.items.iter().any(|e| matches!(
+            e,
+            MenuEntry::Item { label, mnemonic: Some('u'), .. } if label == "Undo Copy"
+        )));
+        // Localized labels without the English character still preserve their Win32 mnemonic.
+        assert_eq!(resolve_slot_mnemonic("Rückgängig", Some('r'), 'u'), Some('r'));
     }
 
     #[test]
