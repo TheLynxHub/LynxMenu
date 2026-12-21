@@ -522,13 +522,16 @@ pub fn dismiss_popup(handle: &PopupWindow, cx: &mut App) {
 pub fn show_menu_popup(
     handle: &PopupWindow,
     seq: u64,
+    menu_context: impl Into<String>,
     req: MenuRequest,
     classic_items: Option<Vec<MenuEntry>>,
     reply: mpsc::SyncSender<u32>,
     cx: &mut App,
 ) {
-    let root_handle =
-        handle.update(cx, |coord, cx| coord.show_menu(seq, req, classic_items, reply, cx));
+    let menu_context = menu_context.into();
+    let root_handle = handle.update(cx, |coord, cx| {
+        coord.show_menu(seq, menu_context, req, classic_items, reply, cx)
+    });
     if let Some(root) = root_handle {
         let _ = root.update(cx, |view, window, cx| {
             window.focus(&view.focus, cx);
@@ -2542,6 +2545,7 @@ enum SessionMode {
     Hidden,
     Ready {
         seq: u64,
+        menu_context: String,
         anchor: (i32, i32),
         flip: FlipLock,
         levels: Vec<OpenLevel>,
@@ -2772,6 +2776,7 @@ impl PopupCoordinator {
     fn show_menu(
         &mut self,
         seq: u64,
+        menu_context: String,
         req: MenuRequest,
         classic_items: Option<Vec<MenuEntry>>,
         reply: mpsc::SyncSender<u32>,
@@ -2807,7 +2812,12 @@ impl PopupCoordinator {
         let raw_top_actions = req.top_actions;
         let top_actions = visible_top_actions(&raw_top_actions, &self.profile, false);
         let raw_items = req.items;
-        let ordered_items = crate::config::apply_menu_layout(raw_items.clone(), &self.profile, false);
+        let ordered_items = crate::config::apply_menu_layout_for_context(
+            raw_items.clone(),
+            &self.profile,
+            &menu_context,
+            false,
+        );
         let logical_width = estimate_width(
             &top_actions,
             &ordered_items,
@@ -2859,6 +2869,7 @@ impl PopupCoordinator {
         crate::taskbar_menu::set_popup_open(true);
         self.mode = SessionMode::Ready {
             seq,
+            menu_context,
             anchor: (anchor_x, anchor_y),
             flip,
             levels: vec![OpenLevel {
@@ -2937,7 +2948,16 @@ impl PopupCoordinator {
                 }
             }
         }
-        let items = crate::config::apply_menu_layout(raw_items.clone(), &profile, edit_mode);
+        let menu_context = match &self.mode {
+            SessionMode::Ready { menu_context, .. } => menu_context.clone(),
+            _ => String::new(),
+        };
+        let items = crate::config::apply_menu_layout_for_context(
+            raw_items.clone(),
+            &profile,
+            &menu_context,
+            edit_mode,
+        );
         let mut rebuilt_edit_items: Option<Vec<EditRow>> = None;
         let mut rebuilt_l1_edit_items: Option<Vec<EditRow>> = None;
         {
@@ -3184,6 +3204,7 @@ impl PopupCoordinator {
                 ..
             } = self;
             let SessionMode::Ready {
+                menu_context,
                 anchor,
                 flip,
                 levels,
@@ -3207,9 +3228,21 @@ impl PopupCoordinator {
             let work = root.work;
             let metrics = MenuMetrics::for_style(*compact, *menu_theme);
             let show_keycaps = *hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
+            let classic_ctx = if menu_context.is_empty() {
+                "classic".to_string()
+            } else if menu_context.starts_with("classic:") {
+                menu_context.clone()
+            } else {
+                format!("classic:{menu_context}")
+            };
             let raw_classic = classic;
-            let ordered_classic =
-                crate::config::apply_menu_layout(raw_classic.clone(), &self.profile, false);
+            let ordered_classic = crate::config::apply_menu_layout_for_context(
+                raw_classic.clone(),
+                &self.profile,
+                &classic_ctx,
+                false,
+            );
+            *menu_context = classic_ctx;
             let w_px = (estimate_width(
                 &[],
                 &ordered_classic,
@@ -4109,6 +4142,7 @@ impl PopupCoordinator {
                 ..
             } = self;
             let SessionMode::Ready {
+                menu_context,
                 anchor,
                 flip,
                 levels,
@@ -4121,7 +4155,12 @@ impl PopupCoordinator {
             let Some(raw_root) = levels.first().map(|r| r.raw_items.clone()) else {
                 return;
             };
-            let laid_out = crate::config::apply_menu_layout(raw_root, &profile, edit_mode);
+            let laid_out = crate::config::apply_menu_layout_for_context(
+                raw_root,
+                &profile,
+                menu_context,
+                edit_mode,
+            );
 
             // Walk down open levels and re-sync each one from the rebuilt tree.
             let mut cur_items = laid_out;
@@ -4627,11 +4666,16 @@ impl PopupCoordinator {
             return;
         }
 
-        let src_parent = match &self.mode {
-            SessionMode::Ready { levels, .. } => {
-                submenu_path_key(levels, drag.source_level).unwrap_or_default()
-            }
-            _ => String::new(),
+        let (src_parent, menu_context) = match &self.mode {
+            SessionMode::Ready {
+                levels,
+                menu_context,
+                ..
+            } => (
+                submenu_path_key(levels, drag.source_level).unwrap_or_default(),
+                menu_context.clone(),
+            ),
+            _ => (String::new(), String::new()),
         };
 
         // Case 1: Dropped INTO a submenu row.
@@ -4699,8 +4743,7 @@ impl PopupCoordinator {
                     .insert(drag.key, dest_path.clone());
             }
             if dest_path.is_empty() {
-                self.profile.item_order =
-                    crate::config::merge_item_order(&self.profile.item_order, &dest_keys);
+                self.profile.save_root_order(&menu_context, &dest_keys);
             } else {
                 let existing = self
                     .profile
@@ -4732,8 +4775,7 @@ impl PopupCoordinator {
         };
         match sub_key {
             None => {
-                self.profile.item_order =
-                    crate::config::merge_item_order(&self.profile.item_order, &menu_keys);
+                self.profile.save_root_order(&menu_context, &menu_keys);
             }
             Some(key) => {
                 let existing = self

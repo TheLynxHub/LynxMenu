@@ -67,6 +67,67 @@ actions!(
 
 const APP_ICON_ICO: &[u8] = include_bytes!("../assets/icons/lynxmenu.ico");
 
+fn menu_context_for_target(target: &shell_menu::ExplorerTarget) -> &'static str {
+    if target.selected.is_empty() {
+        return if target.is_desktop {
+            "desktop_bg"
+        } else {
+            "folder_bg"
+        };
+    }
+    if target.selected.len() > 1 {
+        return if target.selected.iter().all(|p| p.is_dir()) {
+            "multi_folder"
+        } else {
+            "multi_file"
+        };
+    }
+    let path = &target.selected[0];
+    if path.parent().is_none() && path.is_dir() {
+        "drive"
+    } else if path.is_dir() {
+        "folder"
+    } else {
+        "file"
+    }
+}
+
+fn menu_context_for_request(req: &MenuRequest) -> &'static str {
+    let mut has_bg_verb = false;
+    let mut has_open = false;
+    let mut has_recycle = false;
+    let mut has_drive = false;
+    let mut has_sysmenu = false;
+    for entry in &req.items {
+        let label = match entry {
+            MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => label,
+            MenuEntry::Separator => continue,
+        };
+        let norm = shell_menu::normalize_label(label);
+        match norm.as_str() {
+            "view" | "sort by" | "group by" | "refresh" | "add a network location" => {
+                has_bg_verb = true;
+            }
+            "open" | "select" => has_open = true,
+            "empty recycle bin" => has_recycle = true,
+            "format" | "eject" => has_drive = true,
+            "restore" | "minimize" | "maximize" => has_sysmenu = true,
+            _ => {}
+        }
+    }
+    if !req.is_shell_menu {
+        if has_sysmenu { "sysmenu" } else { "tray" }
+    } else if has_bg_verb && !has_open {
+        "virtual_bg"
+    } else if has_recycle {
+        "recycle_bin"
+    } else if has_drive {
+        "drive"
+    } else {
+        "shell_item"
+    }
+}
+
 pub(crate) fn apply_font_preference(
     pref: &config::FontPreference,
     lang: i18n::Language,
@@ -1046,7 +1107,7 @@ impl LynxMenuApp {
         };
 
         let (ui_reply_tx, ui_reply_rx) = mpsc::sync_channel::<u32>(1);
-        popup_menu::show_menu_popup(&handle, 0, request, None, ui_reply_tx, cx);
+        popup_menu::show_menu_popup(&handle, 0, "lynx_tray", request, None, ui_reply_tx, cx);
 
         cx.spawn(async move |this, cx| {
             let selected = cx
@@ -1121,11 +1182,13 @@ impl LynxMenuApp {
                 let Some(handle) = app.popup_window.clone() else {
                     return;
                 };
+                let menu_context = menu_context_for_target(&target);
                 app.shell_backend
                     .load_shell_extensions(seq, target.clone(), can_paste, extended);
                 popup_menu::show_menu_popup(
                     &handle,
                     seq,
+                    menu_context,
                     MenuRequest {
                         x,
                         y,
@@ -1180,13 +1243,22 @@ impl LynxMenuApp {
             return;
         };
 
+        let menu_context = menu_context_for_request(&request);
         let (request, classic_items) = if request.is_shell_menu {
             shell_menu::organize_classic_shell_menu(request)
         } else {
             (request, None)
         };
         let (ui_reply_tx, ui_reply_rx) = mpsc::sync_channel::<u32>(1);
-        popup_menu::show_menu_popup(&handle, seq, request, classic_items, ui_reply_tx, cx);
+        popup_menu::show_menu_popup(
+            &handle,
+            seq,
+            menu_context,
+            request,
+            classic_items,
+            ui_reply_tx,
+            cx,
+        );
 
         cx.spawn(async move |_this, cx| {
             let selected = cx
@@ -1215,8 +1287,16 @@ impl LynxMenuApp {
             } => (kind, taskbar_menu::build_menu_request(kind, x, y, tpm_align)),
         };
 
+        let menu_context = match kind {
+            taskbar_menu::TaskbarMenuKind::WinX => "winx",
+            taskbar_menu::TaskbarMenuKind::Taskbar => "taskbar",
+            taskbar_menu::TaskbarMenuKind::Clock => "taskbar_clock",
+            taskbar_menu::TaskbarMenuKind::Network => "taskbar_network",
+            taskbar_menu::TaskbarMenuKind::Sound => "taskbar_sound",
+            taskbar_menu::TaskbarMenuKind::ShowDesktop => "taskbar_show_desktop",
+        };
         let (ui_reply_tx, ui_reply_rx) = mpsc::sync_channel::<u32>(1);
-        popup_menu::show_menu_popup(&handle, 0, request, None, ui_reply_tx, cx);
+        popup_menu::show_menu_popup(&handle, 0, menu_context, request, None, ui_reply_tx, cx);
 
         cx.background_executor()
             .spawn(async move {

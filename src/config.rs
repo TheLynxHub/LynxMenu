@@ -300,6 +300,9 @@ pub enum EditButtonMode {
 pub struct MenuProfile {
     pub hidden_items: Vec<String>,
     pub item_order: Vec<String>,
+    /// Per-context root item order (e.g. `"drive"`, `"desktop_bg"`, `"folder_bg"`, `"virtual_bg"`, `"file"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub context_orders: BTreeMap<String, Vec<String>>,
     pub submenu_orders: BTreeMap<String, Vec<String>>,
     /// Maps normalized item/submenu label -> target menu path (`""` = root, `"view"` = submenu).
     pub item_moves: BTreeMap<String, String>,
@@ -312,6 +315,7 @@ impl MenuProfile {
     pub fn has_layout_customizations(&self) -> bool {
         !self.hidden_items.is_empty()
             || !self.item_order.is_empty()
+            || !self.context_orders.is_empty()
             || !self.submenu_orders.is_empty()
             || !self.item_moves.is_empty()
             || !self.custom_submenus.is_empty()
@@ -320,9 +324,32 @@ impl MenuProfile {
     pub fn clear_layout(&mut self) {
         self.hidden_items.clear();
         self.item_order.clear();
+        self.context_orders.clear();
         self.submenu_orders.clear();
         self.item_moves.clear();
         self.custom_submenus.clear();
+    }
+
+    pub fn root_order(&self, context: &str) -> &[String] {
+        if !context.is_empty()
+            && let Some(order) = self.context_orders.get(context)
+        {
+            return order.as_slice();
+        }
+        self.item_order.as_slice()
+    }
+
+    pub fn save_root_order(&mut self, context: &str, menu_keys: &[String]) {
+        if context.is_empty() {
+            self.item_order = merge_item_order(&self.item_order, menu_keys);
+        } else {
+            let existing = self
+                .context_orders
+                .get(context)
+                .map_or(&[] as &[String], Vec::as_slice);
+            let merged = merge_item_order(existing, menu_keys);
+            self.context_orders.insert(context.to_string(), merged);
+        }
     }
 
     pub fn is_item_hidden(&self, label: &str) -> bool {
@@ -734,6 +761,16 @@ pub fn apply_menu_layout(
     profile: &MenuProfile,
     include_empty_custom: bool,
 ) -> Vec<MenuEntry> {
+    apply_menu_layout_for_context(entries, profile, "", include_empty_custom)
+}
+
+/// Applies the full profile layout using the root order scoped to `menu_context`.
+pub fn apply_menu_layout_for_context(
+    entries: Vec<MenuEntry>,
+    profile: &MenuProfile,
+    menu_context: &str,
+    include_empty_custom: bool,
+) -> Vec<MenuEntry> {
     if !profile.has_layout_customizations() {
         return entries;
     }
@@ -822,6 +859,7 @@ pub fn apply_menu_layout(
     fn finalize_level(
         mut entries: Vec<MenuEntry>,
         current_path: &str,
+        menu_context: &str,
         profile: &MenuProfile,
         moved_buckets: &mut HashMap<String, Vec<MenuEntry>>,
         include_empty_custom: bool,
@@ -885,6 +923,7 @@ pub fn apply_menu_layout(
                         let final_children = finalize_level(
                             children,
                             &sub_path,
+                            menu_context,
                             profile,
                             moved_buckets,
                             include_empty_custom,
@@ -911,7 +950,7 @@ pub fn apply_menu_layout(
         }
 
         let order: &[String] = if current_path.is_empty() {
-            profile.item_order.as_slice()
+            profile.root_order(menu_context)
         } else {
             profile
                 .submenu_orders
@@ -924,6 +963,7 @@ pub fn apply_menu_layout(
     finalize_level(
         root_entries,
         "",
+        menu_context,
         profile,
         &mut moved_buckets,
         include_empty_custom,
@@ -931,26 +971,51 @@ pub fn apply_menu_layout(
     )
 }
 
-/// Replaces ordering for keys present in `menu_keys` while keeping unseen keys from `existing`.
+/// Updates ordering for keys present in `menu_keys` while keeping unseen keys from `existing`
+/// in place so edits to one variant don't push unrelated items to the bottom.
 pub fn merge_item_order(existing: &[String], menu_keys: &[String]) -> Vec<String> {
-    let mut seen = HashSet::with_capacity(existing.len() + menu_keys.len());
-    let mut out = Vec::with_capacity(existing.len() + menu_keys.len());
+    let mut menu_norm = Vec::with_capacity(menu_keys.len());
+    let mut menu_set = HashSet::with_capacity(menu_keys.len());
     for key in menu_keys {
         let norm = normalize_item_key(key);
-        if !norm.is_empty() && seen.insert(norm.clone()) {
-            out.push(norm);
+        if !norm.is_empty() && menu_set.insert(norm.clone()) {
+            menu_norm.push(norm);
         }
     }
+    let mut existing_norm = Vec::with_capacity(existing.len());
+    let mut existing_set = HashSet::with_capacity(existing.len());
     for key in existing {
         let norm = normalize_item_key(key);
-        if !norm.is_empty() && seen.insert(norm.clone()) {
-            out.push(norm);
+        if !norm.is_empty() && existing_set.insert(norm.clone()) {
+            existing_norm.push(norm);
         }
+    }
+
+    let mut out = Vec::with_capacity(existing_norm.len() + menu_norm.len());
+    let mut mi = 0usize;
+    for ek in existing_norm {
+        if !menu_set.contains(&ek) {
+            out.push(ek);
+            continue;
+        }
+        while mi < menu_norm.len() && !existing_set.contains(&menu_norm[mi]) {
+            out.push(menu_norm[mi].clone());
+            mi += 1;
+        }
+        if mi < menu_norm.len() {
+            out.push(menu_norm[mi].clone());
+            mi += 1;
+        }
+    }
+    while mi < menu_norm.len() {
+        out.push(menu_norm[mi].clone());
+        mi += 1;
     }
     out
 }
 
-/// Applies saved `item_order` to a root menu while preserving clean group separators.
+/// Applies saved `item_order` to a menu while preserving clean group separators and keeping
+/// unmatched items in their original slots.
 pub fn apply_item_order(entries: Vec<MenuEntry>, order: &[String]) -> Vec<MenuEntry> {
     if order.is_empty() {
         return entries;
@@ -963,9 +1028,10 @@ pub fn apply_item_order(entries: Vec<MenuEntry>, order: &[String]) -> Vec<MenuEn
         }
     }
 
-    let mut items: Vec<(usize, bool, MenuEntry, Option<usize>)> = Vec::with_capacity(entries.len());
+    let mut slots: Vec<(bool, Option<MenuEntry>)> = Vec::with_capacity(entries.len());
+    let mut matched_slots: Vec<usize> = Vec::new();
+    let mut matched_items: Vec<(usize, usize, bool, MenuEntry)> = Vec::new();
     let mut had_sep_before = false;
-    let mut matched = 0usize;
     for entry in entries {
         match entry {
             MenuEntry::Separator => {
@@ -978,11 +1044,14 @@ pub fn apply_item_order(entries: Vec<MenuEntry>, order: &[String]) -> Vec<MenuEn
                     }
                     MenuEntry::Separator => unreachable!(),
                 };
-                let r = rank.get(&key).copied();
-                if r.is_some() {
-                    matched += 1;
+                let slot_idx = slots.len();
+                if let Some(&r) = rank.get(&key) {
+                    matched_slots.push(slot_idx);
+                    matched_items.push((r, slot_idx, had_sep_before, item));
+                    slots.push((false, None));
+                } else {
+                    slots.push((had_sep_before, Some(item)));
                 }
-                items.push((items.len(), had_sep_before, item, r));
                 had_sep_before = false;
             }
         }
@@ -990,21 +1059,20 @@ pub fn apply_item_order(entries: Vec<MenuEntry>, order: &[String]) -> Vec<MenuEn
 
     // Require at least two matching items so an unrelated menu sharing one generic label
     // (such as "Properties") never gets scrambled by another context's saved order.
-    if matched < 2 {
-        let mut rebuilt = Vec::with_capacity(items.len() * 2);
-        for (_, sep, item, _) in items {
-            if sep {
-                rebuilt.push(MenuEntry::Separator);
-            }
-            rebuilt.push(item);
+    if matched_items.len() < 2 {
+        for (_, slot_idx, sep, item) in matched_items {
+            slots[slot_idx] = (sep, Some(item));
         }
-        return tidy_entries(rebuilt);
+    } else {
+        matched_items.sort_by_key(|(r, orig_idx, _, _)| (*r, *orig_idx));
+        for (slot_idx, (_, _, sep, item)) in matched_slots.into_iter().zip(matched_items) {
+            slots[slot_idx] = (sep, Some(item));
+        }
     }
 
-    items.sort_by_key(|(orig_idx, _, _, r)| (r.unwrap_or(usize::MAX), *orig_idx));
-
-    let mut out = Vec::with_capacity(items.len() * 2);
-    for (_, sep, item, _) in items {
+    let mut out = Vec::with_capacity(slots.len() * 2);
+    for (sep, item) in slots {
+        let Some(item) = item else { continue };
         if sep && !out.is_empty() {
             out.push(MenuEntry::Separator);
         }
@@ -1109,6 +1177,9 @@ mod tests {
         let mut profile = MenuProfile::default();
         profile.hidden_items.push("Share".to_string());
         profile.item_order.push("Open".to_string());
+        profile
+            .context_orders
+            .insert("drive".to_string(), vec!["open".into(), "properties".into()]);
         profile
             .submenu_orders
             .insert("view".to_string(), vec!["details".into(), "list".into()]);
@@ -1263,12 +1334,156 @@ mod tests {
         );
         assert_eq!(labels(&ordered), vec!["Properties", "Edit", "Open", "---", "Copy", "Extra"]);
 
-        // Merging preserves unseen keys from other menu contexts.
+        // Merging preserves unseen keys in place without pulling later keys ahead of them.
         let merged = merge_item_order(
             &["view".into(), "copy".into(), "refresh".into()],
             &["Properties".into(), "Copy".into()],
         );
-        assert_eq!(merged, vec!["properties", "copy", "view", "refresh"]);
+        assert_eq!(merged, vec!["view", "properties", "copy", "refresh"]);
+
+        // Reordering a drive menu must NOT push unmatched background items to the bottom
+        // even under a shared/legacy order, and per-context orders isolate menus completely.
+        let empty_space = vec![
+            item(10, "View"),
+            item(11, "Sort by"),
+            item(12, "Group by"),
+            item(13, "Refresh"),
+            MenuEntry::Separator,
+            item(14, "Open in Terminal"),
+            item(15, "App extensions"),
+            MenuEntry::Separator,
+            item(16, "Properties"),
+            item(17, "Show more options"),
+        ];
+        let drive_order: Vec<String> = [
+            "pin to quick access",
+            "open",
+            "open in terminal",
+            "app extensions",
+            "properties",
+            "show more options",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let after_legacy = apply_item_order(empty_space.clone(), &drive_order);
+        assert_eq!(
+            labels(&after_legacy),
+            vec![
+                "View",
+                "Sort by",
+                "Group by",
+                "Refresh",
+                "---",
+                "Open in Terminal",
+                "App extensions",
+                "---",
+                "Properties",
+                "Show more options",
+            ]
+        );
+
+        // Moving Properties to the very top of a Drive menu must not affect This PC empty space.
+        let mut profile = MenuProfile::default();
+        profile.save_root_order(
+            "drive",
+            &[
+                "properties".into(),
+                "open".into(),
+                "open in terminal".into(),
+                "app extensions".into(),
+                "show more options".into(),
+            ],
+        );
+        let empty_after_drive =
+            apply_menu_layout_for_context(empty_space.clone(), &profile, "virtual_bg", false);
+        assert_eq!(labels(&empty_after_drive), labels(&empty_space));
+
+        // While the Drive menu itself DOES apply its saved order.
+        let drive_raw = vec![
+            item(20, "Open"),
+            item(21, "Open in Terminal"),
+            item(22, "App extensions"),
+            item(23, "Properties"),
+            item(24, "Show more options"),
+        ];
+        let drive_after = apply_menu_layout_for_context(drive_raw, &profile, "drive", false);
+        assert_eq!(
+            labels(&drive_after),
+            vec![
+                "Properties",
+                "Open",
+                "Open in Terminal",
+                "App extensions",
+                "Show more options",
+            ]
+        );
+
+        // Editing Desktop after Drive keeps both contexts completely independent, and editing
+        // one file variant (.txt) keeps extra items from another (.png) in their original slots.
+        profile.save_root_order(
+            "desktop_bg",
+            &[
+                "refresh".into(),
+                "view".into(),
+                "sort by".into(),
+                "properties".into(),
+                "show more options".into(),
+            ],
+        );
+        let drive_still = apply_menu_layout_for_context(
+            vec![
+                item(20, "Open"),
+                item(21, "Open in Terminal"),
+                item(22, "App extensions"),
+                item(23, "Properties"),
+                item(24, "Show more options"),
+            ],
+            &profile,
+            "drive",
+            false,
+        );
+        assert_eq!(
+            labels(&drive_still),
+            vec![
+                "Properties",
+                "Open",
+                "Open in Terminal",
+                "App extensions",
+                "Show more options",
+            ]
+        );
+
+        profile.save_root_order(
+            "file",
+            &[
+                "open with".into(),
+                "open".into(),
+                "properties".into(),
+                "show more options".into(),
+            ],
+        );
+        let png_menu = vec![
+            item(30, "Open"),
+            item(31, "Set as desktop background"),
+            item(32, "Rotate right"),
+            MenuEntry::Separator,
+            item(33, "Open with"),
+            item(34, "Properties"),
+            item(35, "Show more options"),
+        ];
+        let png_after = apply_menu_layout_for_context(png_menu, &profile, "file", false);
+        assert_eq!(
+            labels(&png_after),
+            vec![
+                "Open with",
+                "Set as desktop background",
+                "Rotate right",
+                "Open",
+                "Properties",
+                "Show more options",
+            ]
+        );
     }
 
     #[test]
