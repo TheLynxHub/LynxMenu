@@ -24,6 +24,22 @@
   <a href="https://discord.gg/e8rBzhtcnK"><img src="readme/button-discord.svg" alt="Discord Community" height="30"></a>
 </p>
 
+<p align="center">
+  <b>English</b> ·
+  <a href="readme/README.fa.md">فارسی</a> ·
+  <a href="readme/README.ar.md">العربية</a> ·
+  <a href="readme/README.zh-CN.md">简体中文</a> ·
+  <a href="readme/README.zh-TW.md">繁體中文</a> ·
+  <a href="readme/README.es.md">Español</a> ·
+  <a href="readme/README.fr.md">Français</a> ·
+  <a href="readme/README.de.md">Deutsch</a> ·
+  <a href="readme/README.ja.md">日本語</a> ·
+  <a href="readme/README.ko.md">한국어</a> ·
+  <a href="readme/README.pt.md">Português</a> ·
+  <a href="readme/README.ru.md">Русский</a> ·
+  <a href="readme/README.tr.md">Türkçe</a>
+</p>
+
 <br/>
 
 <img src="readme/lynxmenu_screenshot.png" alt="LynxMenu Context Menu and Submenu" width="100%">
@@ -79,13 +95,13 @@ Customize both the right-click popup and the Settings window with real-time prev
 | Theme                   | Surface & Rendering Style                                                        |
 | ----------------------- | -------------------------------------------------------------------------------- |
 | **Windows 11**          | Native DWM Acrylic translucent surface matched to Windows 11 Fluent styling      |
-| **Lynx**                | Native DWM Acrylic with Lynx brand accents and elevated HeroUI-inspired contrast |
+| **Lynx**                | Native DWM Acrylic with Lynx brand accents and higher HeroUI-inspired contrast   |
 | **Liquid Glass**        | Custom optical glass refraction & 6-level mip blur renderer over live backdrop   |
-| **Spatial UI**          | Deep translucent glass panels with generous floating elevation shadows           |
+| **Spatial UI**          | Deep translucent glass panels with wide drop shadows                             |
 | **Material 3 Expressive** | Tonal Material surface hierarchy with adaptive accent tinting                  |
 | **Bento Grid**          | Structured high-contrast card surfaces with clean modular separation             |
-| **Minimalist**          | Calm, distraction-free translucent surface with understated borders              |
-| **Terminal Mono**       | Sharp zero-radius aesthetic designed for monospace and developer setups          |
+| **Minimalist**          | Plain translucent surface with thin borders                                      |
+| **Terminal Mono**       | Square corners built for monospace fonts and developer setups                    |
 
 ### Icon Packs, Typography & Animations
 
@@ -114,9 +130,9 @@ Organize your context menu directly inside any open right-click popup, without a
 
 | Area                      | Capabilities                                                                                                                                                                                                            |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Languages & RTL**       | 13 built-in languages—English, Persian (فارسی), Arabic (العربية), Chinese Simplified, Chinese Traditional, Spanish, French, German, Japanese, Korean, Portuguese, Russian, and Turkish—with auto-detection and full RTL layout. |
+| **Languages & RTL**       | 13 built-in languages: English, Persian (فارسی), Arabic (العربية), Chinese Simplified, Chinese Traditional, Spanish, French, German, Japanese, Korean, Portuguese, Russian, and Turkish, with auto-detection and full RTL layout. |
 | **Per-User Hook Control** | Registers cleanly under `HKCU` without Administrator elevation. Toggle Enable/Disable, Install/Uninstall the shell hook, or restart Explorer directly from Settings or the system tray.                                 |
-| **Portability & Config**  | Stores settings in `%APPDATA%\LynxMenu\config.json` for installed copies—or automatically runs portably (saving `config.json` next to `lynx-menu.exe`) whenever launched outside the installed folder or when a local `config.json` is present. |
+| **Portability & Config**  | Stores settings in `%APPDATA%\LynxMenu\config.json` for installed copies, or runs portably (saving `config.json` next to `lynx-menu.exe`) when launched outside the installed folder or when a local `config.json` is present. |
 | **Tray & Diagnostics**    | Optional launch at Windows startup, start minimized to tray, close to tray, and toggleable hook debug logs written to `%TEMP%\lynxmenu_hook.log`.                                                                       |
 
 ---
@@ -125,15 +141,15 @@ Organize your context menu directly inside any open right-click popup, without a
 
 Requires **Windows 11 (`x64`)**. Download the latest release from [GitHub Releases](https://github.com/TheLynxHub/LynxMenu/releases/latest):
 
-- **Installer (Recommended) — `LynxMenu-Setup.exe`:** Self-extracting setup wizard with embedded `lynxmenu_hook.dll`, per-user or all-users installation, optional startup and hook registration, and a standard Windows Apps & Features uninstaller.
-- **Portable — `LynxMenu-Portable.zip`:** Standalone archive (`lynx-menu.exe` and `lynxmenu_hook.dll`). Extract to any writable folder, run `lynx-menu.exe`, and enable the hook in **Settings → Integration**. Settings are saved automatically next to the executable.
+- **Installer (Recommended, `LynxMenu-Setup.exe`):** Self-extracting setup wizard with embedded `lynxmenu_hook.dll`, per-user or all-users installation, optional startup and hook registration, and a standard Windows Apps & Features uninstaller.
+- **Portable (`LynxMenu-Portable.zip`):** Standalone archive (`lynx-menu.exe` and `lynxmenu_hook.dll`). Extract to any writable folder, run `lynx-menu.exe`, and enable the hook in **Settings → Integration**. Settings are saved automatically next to the executable.
 
 ### Security, SmartScreen & Privacy
 
 Release binaries are currently unsigned and `lynxmenu_hook.dll` hooks `explorer.exe`, so Windows SmartScreen or antivirus heuristics may show a warning on first run. Every release is built publicly via GitHub Actions with `.sha256` checksums attached, or you can build locally from source with `cargo build --release --workspace`. LynxMenu collects no telemetry. Its only outbound network request is the optional GitHub Releases update check (`api.github.com`), which can be turned off in **Settings → Integration**.
 
 > [!TIP]
-> Need the original Windows 11 menu for a one-off action? Hold `Ctrl` while right-clicking—LynxMenu bypasses interception for that click and lets Windows show its default menu.
+> Hold `Ctrl` while right-clicking to open the original Windows 11 menu for a single click. LynxMenu skips interception for that click and lets Windows show its default menu.
 
 ---
 
