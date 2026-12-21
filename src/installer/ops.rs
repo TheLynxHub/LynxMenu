@@ -889,19 +889,26 @@ pub fn launch_installed_app(exe_path: &Path) {
     launch_installed_app_args(exe_path, &[]);
 }
 
-/// Schedules deletion of the running `lynx-menu.exe` and its folder right after exit.
-pub fn schedule_self_delete(install_dir: &Path, exe_path: &Path) {
+fn spawn_self_delete_cmd(install_dir: &Path, exe_path: &Path, delay_pings: u32) -> std::io::Result<std::process::Child> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let cmd_str = format!(
-        "ping -n 3 127.0.0.1 >nul & del /f /q \"{}\" & rmdir \"{}\"",
-        exe_path.display(),
-        install_dir.display()
+    // Pass paths through env vars + raw_arg so Rust doesn't backslash-escape quotes for cmd.exe
+    // and special path characters (`&`, `%`, `!`, spaces) never break shell parsing.
+    let raw = format!(
+        r#"/D /C "ping -n {delay_pings} 127.0.0.1 >nul & del /f /q "%LYNX_DEL_EXE%" & rmdir "%LYNX_DEL_DIR%"""#
     );
-    let _ = Command::new("cmd.exe")
-        .args(["/C", &cmd_str])
+    Command::new("cmd.exe")
+        .current_dir(std::env::temp_dir())
+        .env("LYNX_DEL_EXE", exe_path)
+        .env("LYNX_DEL_DIR", install_dir)
+        .raw_arg(raw)
         .creation_flags(CREATE_NO_WINDOW)
-        .spawn();
+        .spawn()
+}
+
+/// Schedules deletion of the running `lynx-menu.exe` and its folder right after exit.
+pub fn schedule_self_delete(install_dir: &Path, exe_path: &Path) {
+    let _ = spawn_self_delete_cmd(install_dir, exe_path, 3);
 }
 
 fn read_reg_sz(root: HKEY, subkey: &str, value_name: Option<&str>) -> Option<String> {
@@ -1085,5 +1092,23 @@ mod tests {
     fn default_dirs_end_with_app_name() {
         assert!(default_install_dir(InstallScope::CurrentUser).ends_with(APP_NAME));
         assert!(default_install_dir(InstallScope::AllUsers).ends_with(APP_NAME));
+    }
+
+    #[test]
+    fn self_delete_cmd_removes_file_and_dir_with_special_chars() {
+        let dir = std::env::temp_dir().join(format!(
+            "lynxmenu & 100%! self-del-{}",
+            std::process::id()
+        ));
+        let exe = dir.join("lynx-menu.exe");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&exe, b"test").unwrap();
+
+        let mut child = spawn_self_delete_cmd(&dir, &exe, 1).unwrap();
+        let status = child.wait().unwrap();
+        assert!(status.success(), "self-delete cmd exited with {status:?}");
+        assert!(!exe.exists(), "dummy exe should be deleted");
+        assert!(!dir.exists(), "install dir should be removed");
     }
 }
