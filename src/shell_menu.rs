@@ -34,7 +34,8 @@ use windows::Win32::UI::Shell::{
     FVM_DETAILS, FVM_ICON, FVM_LIST, FVM_SMALLICON, FVM_TILE, FWF_AUTOARRANGE, FWF_NOICONS,
     FWF_SNAPTOGRID, GCS_VERBA, GCS_VERBW, IContextMenu, IContextMenu2, IContextMenu3,
     IDesktopWallpaper, IFolderView2, IPersistFolder2, IShellBrowser, IShellFolder, IShellItem,
-    IShellItemArray, IShellWindows, SEE_MASK_UNICODE, SHBindToObject, SHCreateItemFromIDList,
+    IShellItemArray, IShellWindows, SEE_MASK_UNICODE, SHBindToObject, SHBindToParent,
+    SHCreateItemFromIDList,
     SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGetFileInfoW, SHParseDisplayName,
     SID_STopLevelBrowser, SIGDN_FILESYSPATH, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN,
     SVGIO_SELECTION, SVSI_DESELECTOTHERS, SVSI_EDIT, SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT,
@@ -1034,14 +1035,6 @@ fn build_menu_with_hoisted_mode(
         }
     }
 
-    entries.push(item(
-        CMD_COPY_PATH,
-        "Copy as &path",
-        Some("Ctrl+Shift+C"),
-        false,
-        "link",
-    ));
-
     match hoisted {
         None => {
             if let Some((_, _, Some(zip_id))) = &direct_send_to {
@@ -1076,6 +1069,8 @@ fn build_menu_with_hoisted_mode(
             }
         }
     }
+
+    entries.push(MenuEntry::Separator);
 
     if single_dir {
         match hoisted {
@@ -1120,6 +1115,14 @@ fn build_menu_with_hoisted_mode(
             }
         }
     }
+
+    entries.push(item(
+        CMD_COPY_PATH,
+        "Copy as &path",
+        Some("Ctrl+Shift+C"),
+        false,
+        "link",
+    ));
 
     entries.push(item(
         CMD_PROPERTIES,
@@ -2091,15 +2094,25 @@ pub(crate) fn build_classic_entries(
         && target.view.has_slideshow
         && !has_tagged("nextbackground", "next desktop background");
 
+    let mut seen_labels: HashSet<String> = HashSet::new();
+    for entry in &out {
+        if let MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } = entry {
+            let norm = normalize_label(label);
+            if !norm.is_empty() {
+                seen_labels.insert(norm);
+            }
+        }
+    }
+
     for t in tagged {
+        let norm = match &t.entry {
+            MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
+                normalize_label(label)
+            }
+            MenuEntry::Separator => String::new(),
+        };
         if is_bg && target.is_desktop {
             let verb = t.verb.as_deref().unwrap_or("");
-            let norm = match &t.entry {
-                MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
-                    normalize_label(label)
-                }
-                MenuEntry::Separator => String::new(),
-            };
             // Desktop binds the filesystem Desktop folder; drop folder-only items Windows omits on Desktop.
             if norm == "give access to" || verb == "properties" || norm == "properties" {
                 continue;
@@ -2118,6 +2131,11 @@ pub(crate) fn build_classic_entries(
                 out.push(MenuEntry::Separator);
                 need_next_bg = false;
             }
+        }
+        // Windows 11 surfaces both legacy COM and modern MSIX verbs for apps like PowerToys;
+        // keep only the first occurrence per normalized label in Show more options.
+        if !norm.is_empty() && !seen_labels.insert(norm) {
+            continue;
         }
         out.push(t.entry.clone());
     }
@@ -2690,27 +2708,36 @@ fn query_context_menu_interface(
     target: &ExplorerTarget,
     top_hwnd: HWND,
 ) -> Option<IContextMenu> {
-    let folder_pidl = parse_pidl(&target.folder)?;
-    let folder: IShellFolder = unsafe { SHBindToObject(None, folder_pidl.ptr, None) }.ok()?;
-
     if target.selected.is_empty() {
+        let folder_pidl = parse_pidl(&target.folder)?;
+        let folder: IShellFolder = unsafe { SHBindToObject(None, folder_pidl.ptr, None) }.ok()?;
         return unsafe { folder.CreateViewObject::<IContextMenu>(top_hwnd) }.ok();
     }
 
-    // Parse full PIDLs for all selected items; keep them alive while child pointers reference them.
+    // Parse full PIDLs and bind to item 0's true shell parent via `SHBindToParent` so drive
+    // roots (`C:\` -> This PC), folders, and files all resolve their parent IShellFolder cleanly.
     let mut owned_pidls = Vec::with_capacity(target.selected.len());
-    let mut child_ptrs: Vec<*const ITEMIDLIST> = Vec::with_capacity(target.selected.len());
     for path in &target.selected {
-        let full = parse_pidl(path)?;
+        owned_pidls.push(parse_pidl(path)?);
+    }
+    let mut first_child: *mut ITEMIDLIST = std::ptr::null_mut();
+    let parent: IShellFolder =
+        unsafe { SHBindToParent(owned_pidls[0].ptr, Some(&raw mut first_child)) }.ok()?;
+    if first_child.is_null() {
+        return None;
+    }
+
+    let mut child_ptrs: Vec<*const ITEMIDLIST> = Vec::with_capacity(owned_pidls.len());
+    child_ptrs.push(first_child.cast_const());
+    for full in &owned_pidls[1..] {
         let last = il_find_last_id(full.ptr);
         if last.is_null() {
             return None;
         }
         child_ptrs.push(last);
-        owned_pidls.push(full);
     }
 
-    let cm = unsafe { folder.GetUIObjectOf::<IContextMenu>(top_hwnd, &child_ptrs, None) }.ok();
+    let cm = unsafe { parent.GetUIObjectOf::<IContextMenu>(top_hwnd, &child_ptrs, None) }.ok();
     drop(owned_pidls);
     cm
 }
@@ -3756,5 +3783,42 @@ mod tests {
         let (unchanged, col_classic) = organize_classic_shell_menu(col_req);
         assert!(col_classic.is_none());
         assert_eq!(unchanged.items.len(), 4);
+    }
+
+    #[test]
+    fn classic_entries_deduplicate_repeated_extension_labels() {
+        let target = ExplorerTarget {
+            folder: PathBuf::from(r"C:\Temp"),
+            selected: vec![PathBuf::from(r"C:\Temp\demo.txt")],
+            is_desktop: false,
+            defview_hwnd: 0,
+            top_hwnd: 0,
+            source_hwnd: 0,
+            lparam: 0,
+            view: ViewSnapshot::default(),
+        };
+        let tagged = vec![
+            TaggedEntry {
+                entry: item(10, "Rename with PowerRename", None, false, "edit"),
+                verb: None,
+            },
+            TaggedEntry {
+                entry: item(11, "Open with Zed", None, false, "code"),
+                verb: None,
+            },
+            TaggedEntry {
+                entry: item(12, "&Rename with PowerRename", None, false, "edit"),
+                verb: None,
+            },
+        ];
+        let classic = build_classic_entries(&target, false, &tagged);
+        let labels: Vec<&str> = classic
+            .iter()
+            .filter_map(|e| match e {
+                MenuEntry::Item { label, .. } => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels, vec!["Rename with PowerRename", "Open with Zed"]);
     }
 }

@@ -59,7 +59,7 @@ const BASE_MENU_WIDTH: f32 = 220.0;
 const MIN_SUBMENU_WIDTH: f32 = 120.0;
 const MIN_EDIT_SUBMENU_WIDTH: f32 = 176.0;
 const MIN_EDIT_ROOT_WIDTH: f32 = 248.0;
-const MAX_MENU_WIDTH: f32 = 328.0;
+const MAX_MENU_WIDTH: f32 = 360.0;
 const TOP_BAR_HEIGHT: f32 = 54.0;
 const ROW_HEIGHT: f32 = 30.0;
 const SEP_HEIGHT: f32 = 7.0;
@@ -1591,14 +1591,14 @@ fn estimate_width(
     }
 
     let (theme_extra_x, base_char_w) = match menu_theme {
-        crate::config::MenuTheme::Windows11 => (0.0, 6.6),
-        crate::config::MenuTheme::Lynx => (8.0, 6.6),
-        crate::config::MenuTheme::LiquidGlass => (20.0, 6.6),
-        crate::config::MenuTheme::SpatialUi => (24.0, 6.7),
-        crate::config::MenuTheme::Material3Expressive => (28.0, 7.3),
-        crate::config::MenuTheme::BentoGrid => (24.0, 6.7),
-        crate::config::MenuTheme::Minimalist => (10.0, 6.6),
-        crate::config::MenuTheme::TerminalMono => (16.0, 7.9),
+        crate::config::MenuTheme::Windows11 => (0.0, 7.5),
+        crate::config::MenuTheme::Lynx => (8.0, 7.5),
+        crate::config::MenuTheme::LiquidGlass => (20.0, 7.5),
+        crate::config::MenuTheme::SpatialUi => (24.0, 7.6),
+        crate::config::MenuTheme::Material3Expressive => (28.0, 7.8),
+        crate::config::MenuTheme::BentoGrid => (24.0, 7.6),
+        crate::config::MenuTheme::Minimalist => (10.0, 7.5),
+        crate::config::MenuTheme::TerminalMono => (16.0, 8.2),
     };
     let char_w = if edit_mode { base_char_w + 0.5 } else { base_char_w };
     let leading_chrome = theme_extra_x
@@ -8218,17 +8218,38 @@ mod tests {
             panel_leading_layout(&desktop_sort_items),
             LeadingLayout::None
         );
-        assert_eq!(
-            estimate_width(
-                &[],
-                &desktop_sort_items,
-                false,
-                false,
-                crate::config::MenuTheme::Windows11,
-                false,
-            ),
-            120.0
+        let sort_w = estimate_width(
+            &[],
+            &desktop_sort_items,
+            false,
+            false,
+            crate::config::MenuTheme::Windows11,
+            false,
         );
+        assert!(
+            (MIN_SUBMENU_WIDTH..=140.0).contains(&sort_w),
+            "unexpected desktop sort submenu width {sort_w}"
+        );
+        // Long shell labels like "Microsoft Word Document" must not clip at BASE_MENU_WIDTH.
+        let long_new = vec![MenuEntry::Item {
+            id: 7,
+            label: "Microsoft Word Document".into(),
+            shortcut: None,
+            disabled: false,
+            checked: false,
+            radio: false,
+            icon: Some(MenuIcon::Named("file".into())),
+            mnemonic: None,
+        }];
+        let long_w = estimate_width(
+            &[],
+            &long_new,
+            false,
+            false,
+            crate::config::MenuTheme::Windows11,
+            false,
+        );
+        assert!(long_w >= 225.0 && long_w <= MAX_MENU_WIDTH, "unexpected width {long_w}");
         // Edit mode expands submenu width to fit drag grip, icon slot, and full label.
         let edit_w = estimate_width(
             &[],

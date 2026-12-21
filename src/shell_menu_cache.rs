@@ -156,6 +156,9 @@ pub(crate) fn cache_key_for_target(target: &ExplorerTarget) -> String {
         };
     }
     let path = &target.selected[0];
+    if path.parent().is_none() && path.is_dir() {
+        return "drive".into();
+    }
     if path.is_dir() {
         return "folder".into();
     }
@@ -1024,5 +1027,32 @@ mod tests {
             .find(|k| k.key == ".lnk")
             .unwrap();
         assert_eq!(snap.primary_app_verbs.len(), 1);
+    }
+
+    #[test]
+    fn cache_key_distinguishes_drives_from_folders() {
+        let drive = ExplorerTarget {
+            folder: PathBuf::from(r"C:\"),
+            selected: vec![PathBuf::from(r"C:\")],
+            is_desktop: false,
+            defview_hwnd: 0,
+            top_hwnd: 0,
+            source_hwnd: 0,
+            lparam: 0,
+            view: crate::shell_menu::ViewSnapshot::default(),
+        };
+        assert_eq!(cache_key_for_target(&drive), "drive");
+
+        let folder = ExplorerTarget {
+            folder: PathBuf::from(r"C:\"),
+            selected: vec![PathBuf::from(r"C:\Windows")],
+            is_desktop: false,
+            defview_hwnd: 0,
+            top_hwnd: 0,
+            source_hwnd: 0,
+            lparam: 0,
+            view: crate::shell_menu::ViewSnapshot::default(),
+        };
+        assert_eq!(cache_key_for_target(&folder), "folder");
     }
 }

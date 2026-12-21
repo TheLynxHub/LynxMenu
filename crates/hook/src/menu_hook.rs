@@ -21,12 +21,13 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindow
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, EnumChildWindows, GA_ROOT, GetAncestor, GetClassNameW,
     GetCursorPos, GetForegroundWindow, GetMenuItemCount, GetMenuItemInfoW, GetParent,
-    GetSystemMenu, GetWindowRect, GetWindowThreadProcessId, HMENU, HTCAPTION, HTSYSMENU,
-    MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_RADIOCHECK, MFT_SEPARATOR,
-    MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, PostMessageW,
-    RegisterWindowMessageW, SC_KEYMENU, SC_MOUSEMENU, SendMessageW, TPM_NONOTIFY, TPM_RETURNCMD,
+    GetSystemMenu, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, GWL_STYLE, HMENU,
+    HTCAPTION, HTSYSMENU, IsIconic, IsZoomed, MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED,
+    MFS_GRAYED, MFT_RADIOCHECK, MFT_SEPARATOR, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING,
+    MIIM_SUBMENU, PostMessageW, RegisterWindowMessageW, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE,
+    SC_MOUSEMENU, SC_MOVE, SC_RESTORE, SC_SIZE, SendMessageW, TPM_NONOTIFY, TPM_RETURNCMD,
     TPMPARAMS, WM_COMMAND, WM_CONTEXTMENU, WM_INITMENU, WM_INITMENUPOPUP, WM_NCDESTROY,
-    WM_NCHITTEST, WM_SYSCOMMAND, WindowFromPoint,
+    WM_NCHITTEST, WM_SYSCOMMAND, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME, WindowFromPoint,
 };
 use windows::core::{BOOL as CoreBOOL, GUID, HRESULT, PCWSTR, PWSTR};
 
@@ -617,6 +618,24 @@ fn take_or_next_seq() -> u64 {
     MENU_SEQ.fetch_add(1, Ordering::AcqRel) + 1
 }
 
+fn sync_sysmenu_item_states(items: &mut [MenuEntry], zoomed: bool, iconic: bool, style: u32) {
+    let can_size = (style & WS_THICKFRAME.0) != 0;
+    let can_min = (style & WS_MINIMIZEBOX.0) != 0;
+    let can_max = (style & WS_MAXIMIZEBOX.0) != 0;
+    for entry in items {
+        if let MenuEntry::Item { id, disabled, .. } = entry {
+            match *id & 0xFFF0 {
+                x if x == SC_RESTORE => *disabled = !zoomed && !iconic,
+                x if x == SC_MOVE => *disabled = zoomed || iconic,
+                x if x == SC_SIZE => *disabled = !can_size || zoomed || iconic,
+                x if x == SC_MINIMIZE => *disabled = !can_min || iconic,
+                x if x == SC_MAXIMIZE => *disabled = !can_max || zoomed,
+                _ => {}
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn query_hmenu_popup(
     hwnd: HWND,
@@ -672,7 +691,15 @@ fn query_hmenu_popup(
     let seq = take_or_next_seq();
     let mut budget = MAX_MENU_ITEMS;
     let init_hwnd = (!is_sysmenu && notify).then_some(hwnd);
-    let items = tidy_entries(unsafe { read_hmenu(hmenu, 0, &mut budget, init_hwnd) });
+    let mut items = tidy_entries(unsafe { read_hmenu(hmenu, 0, &mut budget, init_hwnd) });
+    if is_sysmenu {
+        // Intercepting WM_POPUPSYSTEMMENU / SC_KEYMENU skips win32kfull's SetSysMenu pass, so
+        // mirror Win32's window-state rules onto the parsed system menu entries.
+        let zoomed = unsafe { IsZoomed(hwnd) }.as_bool();
+        let iconic = unsafe { IsIconic(hwnd) }.as_bool();
+        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+        sync_sysmenu_item_states(&mut items, zoomed, iconic, style);
+    }
     trace(&format!(
         "HMENU popup intercepted seq={seq} class={owner_class} armed={armed} sysmenu={is_sysmenu} at ({x},{y}) flags=0x{flags:X} items={}",
         items.len()
@@ -1202,5 +1229,48 @@ mod tests {
                     if label == "View" && children.len() == 1
             ));
         }
+    }
+
+    #[test]
+    fn sync_sysmenu_states_matches_normal_and_maximized_windows() {
+        let make = |id: u32| MenuEntry::Item {
+            id,
+            label: format!("cmd-{id}"),
+            shortcut: None,
+            disabled: false,
+            checked: false,
+            radio: false,
+            icon: None,
+            mnemonic: None,
+        };
+        let style = WS_THICKFRAME.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0;
+
+        let mut normal = vec![
+            make(SC_RESTORE),
+            make(SC_MOVE),
+            make(SC_SIZE),
+            make(SC_MINIMIZE),
+            make(SC_MAXIMIZE),
+        ];
+        sync_sysmenu_item_states(&mut normal, false, false, style);
+        let flags: Vec<bool> = normal
+            .iter()
+            .map(|e| matches!(e, MenuEntry::Item { disabled: true, .. }))
+            .collect();
+        assert_eq!(flags, vec![true, false, false, false, false]);
+
+        let mut max = vec![
+            make(SC_RESTORE),
+            make(SC_MOVE),
+            make(SC_SIZE),
+            make(SC_MINIMIZE),
+            make(SC_MAXIMIZE),
+        ];
+        sync_sysmenu_item_states(&mut max, true, false, style);
+        let max_flags: Vec<bool> = max
+            .iter()
+            .map(|e| matches!(e, MenuEntry::Item { disabled: true, .. }))
+            .collect();
+        assert_eq!(max_flags, vec![false, true, true, false, true]);
     }
 }
