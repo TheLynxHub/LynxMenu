@@ -86,9 +86,11 @@ jobs:
             if (-not $rel.isDraft) {
               throw "Release $env:TAG is already published. Bump version in Cargo.toml before running Release Draft."
             }
-            Write-Host "Updating assets on existing draft release $env:TAG..."
+            Write-Host "Updating assets and target commit on existing draft release $env:TAG..."
             gh release upload $env:TAG @assets --clobber
             if ($LASTEXITCODE -ne 0) { throw "Failed to upload assets to draft $env:TAG" }
+            gh release edit $env:TAG --target "$env:GITHUB_SHA"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to update target commit on draft $env:TAG" }
           } else {
             $notes = @"
           Short summary of LynxMenu $env:VERSION.
