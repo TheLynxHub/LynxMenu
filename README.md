@@ -204,13 +204,9 @@ License: [GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)](.
 
 Thanks to everyone who has helped build and translate LynxMenu:
 
-<!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->
-<!-- prettier-ignore-start -->
-<!-- markdownlint-disable -->
-
-<!-- markdownlint-restore -->
-<!-- prettier-ignore-end -->
-<!-- ALL-CONTRIBUTORS-LIST:END -->
+<a href="https://github.com/TheLynxHub/LynxMenu/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=TheLynxHub/LynxMenu" alt="LynxMenu contributors" />
+</a>
 
 ### Third-Party Licenses & Credits
 
