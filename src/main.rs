@@ -400,6 +400,7 @@ impl LynxMenuApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let _ = registry::sync_win11_classic_override(true);
         let installed = registry::is_hook_installed();
         let enabled = registry::is_enabled();
         let taskbar_menus = config.taskbar_menus;
@@ -452,6 +453,7 @@ impl LynxMenuApp {
                 hide_main_window(main_hwnd_raw, cx);
                 return false;
             }
+            let _ = registry::sync_win11_classic_override(false);
             tray_cb.shutdown();
             cx.quit();
             true
@@ -945,6 +947,7 @@ impl LynxMenuApp {
 
     pub(crate) fn quit_app(&mut self, cx: &mut Context<Self>) {
         self.force_quit.store(true, Ordering::Release);
+        let _ = registry::sync_win11_classic_override(false);
         self.shell_backend.shutdown();
         self.tray.shutdown();
         cx.quit();

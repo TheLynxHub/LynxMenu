@@ -119,6 +119,15 @@ fn set_win11_classic_override(enable: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Applies (when running and enabled) or clears (on exit) the HKCU classic-menu overrides
+/// without modifying the saved `Enabled` preference.
+pub fn sync_win11_classic_override(active: bool) -> Result<(), String> {
+    if !has_handler_registered() {
+        return Ok(());
+    }
+    set_win11_classic_override(active && is_enabled())
+}
+
 pub fn is_hook_installed() -> bool {
     has_handler_registered() && (!is_enabled() || has_win11_classic_override())
 }
