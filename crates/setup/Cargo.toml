@@ -1,0 +1,12 @@
+[package]
+name = "lynxmenu-setup"
+version = "0.1.0"
+edition = "2024"
+description = "Compressed self-extracting setup launcher and packer for LynxMenu."
+license = "AGPL-3.0-or-later"
+
+[dependencies]
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "encoder", "optimization", "xz"] }
+
+[build-dependencies]
+winresource = "0.1"

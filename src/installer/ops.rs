@@ -144,9 +144,14 @@ fn quote_arg(arg: &str) -> String {
 }
 
 /// Re-launches the current executable with UAC elevation (`runas`).
+/// Prefers the outer compressed launcher when set so UAC shows `LynxMenu-Setup.exe`
+/// and the temporary extraction folder can be cleaned up without racing the elevated child.
 pub fn relaunch_elevated(args: &[String]) -> Result<(), String> {
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("Failed to resolve current executable: {e}"))?;
+    let exe = std::env::var_os("LYNXMENU_SETUP_LAUNCHER")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| std::env::current_exe().ok())
+        .ok_or_else(|| "Failed to resolve current executable.".to_string())?;
     relaunch_elevated_exe(&exe, args)
 }
 

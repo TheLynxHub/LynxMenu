@@ -9,7 +9,7 @@ Push-Location $RepoRoot
 
 try {
     if (-not $SkipBuild) {
-        Write-Host "Building release binaries (lynx-menu + lynxmenu_hook)..." -ForegroundColor Cyan
+        Write-Host "Building release binaries (lynx-menu + lynxmenu_hook + setup launcher)..." -ForegroundColor Cyan
         cargo build --release --workspace
         if ($LASTEXITCODE -ne 0) {
             throw "cargo build --release --workspace failed"
@@ -18,36 +18,33 @@ try {
 
     $exePath = Join-Path $RepoRoot "target\release\lynx-menu.exe"
     $dllPath = Join-Path $RepoRoot "target\release\lynxmenu_hook.dll"
+    $stubPath = Join-Path $RepoRoot "target\release\lynxmenu-setup-stub.exe"
+    $packerPath = Join-Path $RepoRoot "target\release\lynxmenu-setup-pack.exe"
     if (-not (Test-Path $exePath)) { throw "Missing $exePath" }
     if (-not (Test-Path $dllPath)) { throw "Missing $dllPath" }
+    if (-not (Test-Path $stubPath)) { throw "Missing $stubPath" }
+    if (-not (Test-Path $packerPath)) { throw "Missing $packerPath" }
 
     $targetDir = Join-Path $RepoRoot $OutDir
     New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
     $setupPath = Join-Path $targetDir "LynxMenu-Setup.exe"
 
-    # Self-extracting overlay layout:
-    # [clean lynx-menu.exe][lynxmenu_hook.dll][u64 LE dll_len][b"LYNXINST"]
-    $exeBytes = [System.IO.File]::ReadAllBytes($exePath)
-    $dllBytes = [System.IO.File]::ReadAllBytes($dllPath)
-    $lenBytes = [System.BitConverter]::GetBytes([uint64]$dllBytes.Length)
-    $magicBytes = [System.Text.Encoding]::ASCII.GetBytes("LYNXINST")
-
-    $fs = [System.IO.File]::Create($setupPath)
-    try {
-        $fs.Write($exeBytes, 0, $exeBytes.Length)
-        $fs.Write($dllBytes, 0, $dllBytes.Length)
-        $fs.Write($lenBytes, 0, $lenBytes.Length)
-        $fs.Write($magicBytes, 0, $magicBytes.Length)
-    } finally {
-        $fs.Dispose()
+    # Compressed self-extracting overlay layout:
+    # [lynxmenu-setup-stub.exe][XZ(BCJ x86 + LZMA2): exe + dll][u64 LE xz_len][b"LYNXSFX1"]
+    & $packerPath $stubPath $exePath $dllPath $setupPath
+    if ($LASTEXITCODE -ne 0) {
+        throw "lynxmenu-setup-pack failed"
     }
 
     $totalMb = [math]::Round((Get-Item $setupPath).Length / 1MB, 2)
+    $exeMb = [math]::Round((Get-Item $exePath).Length / 1MB, 2)
+    $dllKb = [math]::Round((Get-Item $dllPath).Length / 1KB, 1)
+    $stubKb = [math]::Round((Get-Item $stubPath).Length / 1KB, 1)
     $sha256 = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $shaPath = "$setupPath.sha256"
     [System.IO.File]::WriteAllText($shaPath, "$sha256  LynxMenu-Setup.exe`n")
-    Write-Host "Packaged standalone installer: $setupPath ($totalMb MB)" -ForegroundColor Green
-    Write-Host "  Embedded hook DLL: $([math]::Round($dllBytes.Length / 1KB, 1)) KB" -ForegroundColor DarkGray
+    Write-Host "Packaged compressed standalone installer: $setupPath ($totalMb MB)" -ForegroundColor Green
+    Write-Host "  Launcher stub: $stubKb KB | App: $exeMb MB | Hook DLL: $dllKb KB" -ForegroundColor DarkGray
     Write-Host "  SHA-256 checksum: $shaPath ($sha256)" -ForegroundColor DarkGray
 
     # Portable archive ships just `lynx-menu.exe` and `lynxmenu_hook.dll`; release builds outside
