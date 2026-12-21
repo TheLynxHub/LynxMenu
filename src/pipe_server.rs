@@ -1,14 +1,21 @@
 use std::sync::mpsc;
 
 use lynxmenu_protocol::{MenuRequest, MenuResponse, PIPE_NAME, PipeMessage};
-use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, GENERIC_ALL, HANDLE};
+use windows::Win32::Security::{
+    ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, AddAccessAllowedAce, GetLengthSid, GetTokenInformation,
+    InitializeAcl, InitializeSecurityDescriptor, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+    SECURITY_DESCRIPTOR, SetSecurityDescriptorDacl, TOKEN_QUERY, TOKEN_USER, TokenUser,
+};
 use windows::Win32::Storage::FileSystem::{
     FlushFileBuffers, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
 };
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
-    PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
+use windows::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::PCWSTR;
 
 /// Events delivered from `lynxmenu_hook.dll` over `\\.\pipe\LynxMenu`.
@@ -49,31 +56,94 @@ fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn create_pipe_instance(pipe_name: &[u16]) -> HANDLE {
+/// Self-contained security descriptor restricting Named Pipe access to the current Windows user.
+struct UserPipeSecurity {
+    // Heap-backed buffers whose addresses stay stable for the lifetime of `sd`.
+    _acl: Vec<u32>,
+    sd: Box<SECURITY_DESCRIPTOR>,
+}
+
+impl UserPipeSecurity {
+    fn current_user() -> Option<Self> {
+        unsafe {
+            let mut token = HANDLE::default();
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token).ok()?;
+            let mut needed = 0u32;
+            let _ = GetTokenInformation(token, TokenUser, None, 0, &raw mut needed);
+            if needed == 0 {
+                let _ = CloseHandle(token);
+                return None;
+            }
+            let mut token_buf = vec![0u8; needed as usize];
+            let got = GetTokenInformation(
+                token,
+                TokenUser,
+                Some(token_buf.as_mut_ptr().cast()),
+                needed,
+                &raw mut needed,
+            );
+            let _ = CloseHandle(token);
+            got.ok()?;
+
+            let user_sid = (*(token_buf.as_ptr().cast::<TOKEN_USER>())).User.Sid;
+            let sid_len = GetLengthSid(user_sid) as usize;
+            let acl_bytes =
+                size_of::<ACL>() + size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>() + sid_len;
+            let acl_u32_len = acl_bytes.div_ceil(size_of::<u32>());
+            let mut acl = vec![0u32; acl_u32_len];
+            let acl_ptr = acl.as_mut_ptr().cast::<ACL>();
+
+            InitializeAcl(acl_ptr, (acl_u32_len * size_of::<u32>()) as u32, ACL_REVISION).ok()?;
+            // Grant full pipe access to the current user (includes FILE_CREATE_PIPE_INSTANCE for
+            // standby pipe instances and read/write for Explorer + elevated same-user dialogs).
+            AddAccessAllowedAce(acl_ptr, ACL_REVISION, GENERIC_ALL.0, user_sid).ok()?;
+
+            let mut sd = Box::new(SECURITY_DESCRIPTOR::default());
+            let sd_ptr = PSECURITY_DESCRIPTOR((&raw mut *sd).cast());
+            InitializeSecurityDescriptor(sd_ptr, SECURITY_DESCRIPTOR_REVISION).ok()?;
+            SetSecurityDescriptorDacl(sd_ptr, true, Some(acl_ptr), false).ok()?;
+
+            Some(Self { _acl: acl, sd })
+        }
+    }
+
+    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: (&raw const *self.sd).cast_mut().cast(),
+            bInheritHandle: false.into(),
+        }
+    }
+}
+
+fn create_pipe_instance(pipe_name: &[u16], security: Option<&UserPipeSecurity>) -> HANDLE {
+    let sa = security.map(UserPipeSecurity::attributes);
+    let sa_ptr = sa.as_ref().map(|s| s as *const SECURITY_ATTRIBUTES);
     unsafe {
         CreateNamedPipeW(
             PCWSTR(pipe_name.as_ptr()),
             PIPE_ACCESS_DUPLEX,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             PIPE_UNLIMITED_INSTANCES,
             64 * 1024,
             64 * 1024,
             0,
-            None,
+            sa_ptr,
         )
     }
 }
 
 fn serve_loop(tx: async_channel::Sender<PipeEvent>) {
     let pipe_name = wide_null(PIPE_NAME);
+    let security = UserPipeSecurity::current_user();
     // Always keep a standby pipe instance alive before handling a client so PreShow and
     // back-to-back ShowMenu calls never hit ERROR_PIPE_BUSY or wait on a prior menu closing.
-    let mut current_pipe = create_pipe_instance(&pipe_name);
+    let mut current_pipe = create_pipe_instance(&pipe_name, security.as_ref());
 
     loop {
         if current_pipe.is_invalid() {
             std::thread::sleep(std::time::Duration::from_millis(200));
-            current_pipe = create_pipe_instance(&pipe_name);
+            current_pipe = create_pipe_instance(&pipe_name, security.as_ref());
             continue;
         }
 
@@ -84,7 +154,7 @@ fn serve_loop(tx: async_channel::Sender<PipeEvent>) {
         };
 
         let pipe = current_pipe;
-        current_pipe = create_pipe_instance(&pipe_name);
+        current_pipe = create_pipe_instance(&pipe_name, security.as_ref());
 
         if !connected {
             let _ = unsafe { CloseHandle(pipe) };
@@ -254,5 +324,41 @@ mod tests {
                 request: legacy,
             })
         );
+    }
+
+    #[test]
+    fn user_scoped_pipe_allows_multiple_instances_and_local_client() {
+        use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+        use windows::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING,
+        };
+
+        let sec = UserPipeSecurity::current_user().expect("build current-user pipe security");
+        let name = wide_null(&format!(r"\\.\pipe\LynxMenuSecTest-{}", std::process::id()));
+
+        let first = create_pipe_instance(&name, Some(&sec));
+        assert!(!first.is_invalid(), "first pipe instance should succeed");
+        let standby = create_pipe_instance(&name, Some(&sec));
+        assert!(
+            !standby.is_invalid(),
+            "standby pipe instance must succeed under current-user DACL"
+        );
+
+        let client = unsafe {
+            CreateFileW(
+                PCWSTR(name.as_ptr()),
+                GENERIC_READ.0 | GENERIC_WRITE.0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            )
+        }
+        .expect("same-user local client should connect");
+
+        let _ = unsafe { CloseHandle(client) };
+        close_pipe(first);
+        close_pipe(standby);
     }
 }
