@@ -141,8 +141,8 @@ LynxMenu 將 `explorer.exe` 內極精巧且防當機的掛鉤 DLL 與常駐 GPUI
 
 需要 **Windows 11 (`x64`)**。請從 [GitHub Releases](https://github.com/TheLynxHub/LynxMenu/releases/latest) 下載最新版本：
 
-- **安裝程式（推薦，`LynxMenu-Setup.exe`）：** 自解壓安裝精靈，內嵌 `lynxmenu_hook.dll`，支援目前使用者或所有使用者安裝、可選開機啟動與掛鉤註冊，並提供標準 Windows「應用程式與功能」解除安裝程式。
-- **可攜版（`LynxMenu-Portable.zip`）：** 獨立封存檔（含 `lynx-menu.exe` 與 `lynxmenu_hook.dll`）。解壓至任意可寫資料夾後執行 `lynx-menu.exe`，再於 **設定 → 整合** 中啟用掛鉤。設定會自動儲存於執行檔旁。
+- **安裝程式（推薦，`LynxMenu-<version>-Setup.exe`）：** 自解壓安裝精靈，內嵌 `lynxmenu_hook.dll`，支援目前使用者或所有使用者安裝、可選開機啟動與掛鉤註冊，並提供標準 Windows「應用程式與功能」解除安裝程式。
+- **可攜版（`LynxMenu-<version>-Portable.zip`）：** 獨立封存檔（含 `lynx-menu.exe` 與 `lynxmenu_hook.dll`）。解壓至任意可寫資料夾後執行 `lynx-menu.exe`，再於 **設定 → 整合** 中啟用掛鉤。設定會自動儲存於執行檔旁。
 
 ### 安全性、SmartScreen 與隱私權
 
@@ -163,7 +163,7 @@ LynxMenu 使用 Rust（2024 edition）開發，結合 GPUI（`gpui-kit`）、自
 | [`crates/hook/`](../crates/hook) | 於 `explorer.exe` 內透過 COM 載入的精簡 DLL（`lynxmenu_hook.dll`）：針對 `NtUserTrackPopupMenuEx`、`IUnknown_QueryService` 與 `CoCreateInstance` 的 IAT 掛鉤與防當機回退 |
 | [`crates/protocol/`](../crates/protocol) | 共用 IPC 通訊協定結構、標籤/分隔線清理輔助工具以及 `HKCU` 登錄檔/CLSID 常數 |
 | [`vendor/`](../vendor/README.md) | 修補版 `gpui_platform_windows` 與 `gpui_renderer_d3d11` crate，實現 Acrylic/玻璃上的 3 倍 ClearType 字形算繪與 GPU 捲動邊緣淡出 |
-| [`scripts/`](../scripts/package-installer.ps1) | 打包指令碼，建置 Release 執行檔並封裝 `dist/LynxMenu-Setup.exe`、`dist/LynxMenu-Portable.zip` 與 `.sha256` 雜湊檔 |
+| [`scripts/`](../scripts/package-installer.ps1) | 打包指令碼，建置 Release 執行檔並封裝 `dist/LynxMenu-<version>-Setup.exe`、`dist/LynxMenu-<version>-Portable.zip` 與 `.sha256` 雜湊檔 |
 
 ### 快速開始
 
@@ -180,7 +180,7 @@ cargo run
 
 - `cargo test --workspace` 執行應用程式、通訊協定與掛鉤 crate 的單元測試。
 - `cargo build --release --workspace` 編譯 `lynx-menu.exe` 與 `lynxmenu_hook.dll` 的最佳化 Release 執行檔。
-- `.\scripts\package-installer.ps1` 建置 Release 執行檔並打包 `dist\LynxMenu-Setup.exe`、`dist\LynxMenu-Portable.zip` 與其 `.sha256` 雜湊檔。
+- `.\scripts\package-installer.ps1` 建置 Release 執行檔並打包 `dist\LynxMenu-<version>-Setup.exe`、`dist\LynxMenu-<version>-Portable.zip` 與其 `.sha256` 雜湊檔。
 
 > [!NOTE]
 > 掛鉤啟用期間，`explorer.exe` 會鎖定 `lynxmenu_hook.dll`。開發 `crates/hook` 時，請先在 LynxMenu 中停用或解除安裝掛鉤（或於重新建置前重新命名舊 DLL）。

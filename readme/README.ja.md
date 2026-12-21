@@ -141,8 +141,8 @@ LynxMenu は `explorer.exe` 内の極小かつクラッシュ安全なフック 
 
 **Windows 11 (`x64`)** が必要です。[GitHub Releases](https://github.com/TheLynxHub/LynxMenu/releases/latest) から最新版をダウンロードしてください：
 
-- **インストーラー（推奨、`LynxMenu-Setup.exe`）：** `lynxmenu_hook.dll` を内蔵した自己展開セットアップウィザード。ユーザー単位または全ユーザーインストール、自動起動・フック登録オプション、標準の Windows「アプリと機能」アンインストーラーを備えています。
-- **ポータブル版（`LynxMenu-Portable.zip`）：** 単体アーカイブ（`lynx-menu.exe` と `lynxmenu_hook.dll`）。書き込み可能な任意フォルダーに展開し、`lynx-menu.exe` を起動して **設定 → 統合** からフックを有効にしてください。設定は実行ファイルと同じフォルダーに自動保存されます。
+- **インストーラー（推奨、`LynxMenu-<version>-Setup.exe`）：** `lynxmenu_hook.dll` を内蔵した自己展開セットアップウィザード。ユーザー単位または全ユーザーインストール、自動起動・フック登録オプション、標準の Windows「アプリと機能」アンインストーラーを備えています。
+- **ポータブル版（`LynxMenu-<version>-Portable.zip`）：** 単体アーカイブ（`lynx-menu.exe` と `lynxmenu_hook.dll`）。書き込み可能な任意フォルダーに展開し、`lynx-menu.exe` を起動して **設定 → 統合** からフックを有効にしてください。設定は実行ファイルと同じフォルダーに自動保存されます。
 
 ### セキュリティ・SmartScreen・プライバシー
 
@@ -163,7 +163,7 @@ LynxMenu は Rust（2024 edition）で実装され、GPUI（`gpui-kit`）、独�
 | [`crates/hook/`](../crates/hook) | `explorer.exe` 内に COM ロードされる極小 DLL（`lynxmenu_hook.dll`）：クラッシュ安全なフォールバックを備えた `NtUserTrackPopupMenuEx`、`IUnknown_QueryService`、`CoCreateInstance` の IAT パッチ |
 | [`crates/protocol/`](../crates/protocol) | 共有 IPC プロトコル構造体、ラベル・区切り線整形ヘルパー、`HKCU` レジストリ／CLSID 定数 |
 | [`vendor/`](../vendor/README.md) | Acrylic／ガラス上の 3 倍 ClearType グリフ描画と GPU スクロール端フェード向けパッチ適用済み `gpui_platform_windows` および `gpui_renderer_d3d11` クレート |
-| [`scripts/`](../scripts/package-installer.ps1) | リリースバイナリをビルドし、`dist/LynxMenu-Setup.exe`、`dist/LynxMenu-Portable.zip`、`.sha256` チェックサムをパッケージ化するスクリプト |
+| [`scripts/`](../scripts/package-installer.ps1) | リリースバイナリをビルドし、`dist/LynxMenu-<version>-Setup.exe`、`dist/LynxMenu-<version>-Portable.zip`、`.sha256` チェックサムをパッケージ化するスクリプト |
 
 ### クイックスタート
 
@@ -180,7 +180,7 @@ cargo run
 
 - `cargo test --workspace` アプリ、プロトコル、フック各クレートの単体テストを実行します。
 - `cargo build --release --workspace` `lynx-menu.exe` と `lynxmenu_hook.dll` の最適化リリースバイナリをビルドします。
-- `.\scripts\package-installer.ps1` リリースバイナリをビルドし、`dist\LynxMenu-Setup.exe`、`dist\LynxMenu-Portable.zip` と `.sha256` チェックサムを生成します。
+- `.\scripts\package-installer.ps1` リリースバイナリをビルドし、`dist\LynxMenu-<version>-Setup.exe`、`dist\LynxMenu-<version>-Portable.zip` と `.sha256` チェックサムを生成します。
 
 > [!NOTE]
 > フックが有効な間、`explorer.exe` は `lynxmenu_hook.dll` のハンドルを保持します。`crates/hook` を開発する際は、リビルド前に LynxMenu からフックを無効化・アンインストールするか、古い DLL をリネームしてください。

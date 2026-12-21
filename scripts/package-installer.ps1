@@ -25,9 +25,21 @@ try {
     if (-not (Test-Path $stubPath)) { throw "Missing $stubPath" }
     if (-not (Test-Path $packerPath)) { throw "Missing $packerPath" }
 
+    $cargoToml = Get-Content -Path (Join-Path $RepoRoot "Cargo.toml") -Raw
+    if ($cargoToml -notmatch '(?ms)^\[package\].*?^version\s*=\s*"([^"]+)"') {
+        throw "Could not find [package] version in Cargo.toml"
+    }
+    $version = $Matches[1].Trim()
+    if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+        throw "Invalid semver version in Cargo.toml: $version"
+    }
+
+    $setupName = "LynxMenu-$version-Setup.exe"
+    $portableName = "LynxMenu-$version-Portable.zip"
+
     $targetDir = Join-Path $RepoRoot $OutDir
     New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
-    $setupPath = Join-Path $targetDir "LynxMenu-Setup.exe"
+    $setupPath = Join-Path $targetDir $setupName
 
     # Compressed self-extracting overlay layout:
     # [lynxmenu-setup-stub.exe][XZ(BCJ x86 + LZMA2): exe + dll][u64 LE xz_len][b"LYNXSFX1"]
@@ -42,7 +54,7 @@ try {
     $stubKb = [math]::Round((Get-Item $stubPath).Length / 1KB, 1)
     $sha256 = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $shaPath = "$setupPath.sha256"
-    [System.IO.File]::WriteAllText($shaPath, "$sha256  LynxMenu-Setup.exe`n")
+    [System.IO.File]::WriteAllText($shaPath, "$sha256  $setupName`n")
     Write-Host "Packaged compressed standalone installer: $setupPath ($totalMb MB)" -ForegroundColor Green
     Write-Host "  Launcher stub: $stubKb KB | App: $exeMb MB | Hook DLL: $dllKb KB" -ForegroundColor DarkGray
     Write-Host "  SHA-256 checksum: $shaPath ($sha256)" -ForegroundColor DarkGray
@@ -50,7 +62,7 @@ try {
     # Portable archive ships just `lynx-menu.exe` and `lynxmenu_hook.dll`; release builds outside
     # the registered install folder auto-detect portable mode without any marker file or blank config.
     $portableStage = Join-Path $targetDir "_portable_staging"
-    $portableZip = Join-Path $targetDir "LynxMenu-Portable.zip"
+    $portableZip = Join-Path $targetDir $portableName
     if (Test-Path $portableStage) { Remove-Item -Recurse -Force $portableStage }
     New-Item -ItemType Directory -Force -Path $portableStage | Out-Null
     try {
@@ -64,7 +76,7 @@ try {
     $portableMb = [math]::Round((Get-Item $portableZip).Length / 1MB, 2)
     $portableSha = (Get-FileHash -Path $portableZip -Algorithm SHA256).Hash.ToLowerInvariant()
     $portableShaPath = "$portableZip.sha256"
-    [System.IO.File]::WriteAllText($portableShaPath, "$portableSha  LynxMenu-Portable.zip`n")
+    [System.IO.File]::WriteAllText($portableShaPath, "$portableSha  $portableName`n")
     Write-Host "Packaged portable archive: $portableZip ($portableMb MB)" -ForegroundColor Green
     Write-Host "  SHA-256 checksum: $portableShaPath ($portableSha)" -ForegroundColor DarkGray
 } finally {

@@ -32,7 +32,7 @@ Useful commands:
 | --- | --- |
 | `cargo test --workspace` | Run unit tests across the app, hook, protocol, and badges crates |
 | `cargo build --release --workspace` | Build optimized `lynx-menu.exe` and `lynxmenu_hook.dll` |
-| `.\scripts\package-installer.ps1` | Build release binaries and package `dist\LynxMenu-Setup.exe` |
+| `.\scripts\package-installer.ps1` | Build release binaries and package `dist\LynxMenu-<version>-Setup.exe` and `dist\LynxMenu-<version>-Portable.zip` |
 
 > **Tip — locked hook DLL:** While the hook is active, `explorer.exe` keeps `lynxmenu_hook.dll` loaded and locked. Disable or uninstall the hook from **Settings → Integration** (or rename the old DLL) before rebuilding `crates/hook`.
 

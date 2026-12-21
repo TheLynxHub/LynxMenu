@@ -50,20 +50,24 @@ jobs:
 
       - name: Verify release artifacts
         shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
+          $setup = "dist\LynxMenu-$env:VERSION-Setup.exe"
+          $portable = "dist\LynxMenu-$env:VERSION-Portable.zip"
           $required = @(
-            "dist\LynxMenu-Setup.exe",
-            "dist\LynxMenu-Setup.exe.sha256",
-            "dist\LynxMenu-Portable.zip",
-            "dist\LynxMenu-Portable.zip.sha256"
+            $setup,
+            "$setup.sha256",
+            $portable,
+            "$portable.sha256"
           )
           foreach ($f in $required) {
             if (-not (Test-Path $f) -or (Get-Item $f).Length -eq 0) {
               throw "Missing or empty release artifact: $f"
             }
           }
-          Get-Content "dist\LynxMenu-Setup.exe.sha256"
-          Get-Content "dist\LynxMenu-Portable.zip.sha256"
+          Get-Content "$setup.sha256"
+          Get-Content "$portable.sha256"
 
       - name: Create or update draft GitHub release
         shell: pwsh
@@ -73,11 +77,13 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
+          $setup = "dist\LynxMenu-$env:VERSION-Setup.exe"
+          $portable = "dist\LynxMenu-$env:VERSION-Portable.zip"
           $assets = @(
-            "dist\LynxMenu-Setup.exe",
-            "dist\LynxMenu-Setup.exe.sha256",
-            "dist\LynxMenu-Portable.zip",
-            "dist\LynxMenu-Portable.zip.sha256"
+            $setup,
+            "$setup.sha256",
+            $portable,
+            "$portable.sha256"
           )
 
           $viewJson = gh release view $env:TAG --json isDraft 2>$null

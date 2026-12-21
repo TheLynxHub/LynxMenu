@@ -141,8 +141,8 @@ LynxMenu는 `explorer.exe` 내부의 초경량 충돌 방지 훅 DLL과 상주 G
 
 **Windows 11 (`x64`)**이 필요합니다. [GitHub Releases](https://github.com/TheLynxHub/LynxMenu/releases/latest)에서 최신 버전을 다운로드하세요.
 
-- **설치 프로그램(권장, `LynxMenu-Setup.exe`):** `lynxmenu_hook.dll`이 내장된 자체 압축 해제 설치 마법사. 현재 사용자 또는 모든 사용자 설치, 시작 프로그램 및 훅 등록 옵션, 표준 Windows 앱 및 기능 제거 프로그램을 제공합니다.
-- **포터블(`LynxMenu-Portable.zip`):** 독립 실행 압축 파일(`lynx-menu.exe` 및 `lynxmenu_hook.dll`). 쓰기 가능한 폴더에 압축을 풀고 `lynx-menu.exe`를 실행한 뒤 **설정 → 통합**에서 훅을 활성화하세요. 설정은 실행 파일 옆에 자동 저장됩니다.
+- **설치 프로그램(권장, `LynxMenu-<version>-Setup.exe`):** `lynxmenu_hook.dll`이 내장된 자체 압축 해제 설치 마법사. 현재 사용자 또는 모든 사용자 설치, 시작 프로그램 및 훅 등록 옵션, 표준 Windows 앱 및 기능 제거 프로그램을 제공합니다.
+- **포터블(`LynxMenu-<version>-Portable.zip`):** 독립 실행 압축 파일(`lynx-menu.exe` 및 `lynxmenu_hook.dll`). 쓰기 가능한 폴더에 압축을 풀고 `lynx-menu.exe`를 실행한 뒤 **설정 → 통합**에서 훅을 활성화하세요. 설정은 실행 파일 옆에 자동 저장됩니다.
 
 ### 보안, SmartScreen 및 개인정보 보호
 
@@ -163,7 +163,7 @@ LynxMenu는 Rust(2024 edition)로 작성되었으며 GPUI(`gpui-kit`), 커스텀
 | [`crates/hook/`](../crates/hook) | `explorer.exe` 내부에 COM으로 로드되는 초경량 DLL(`lynxmenu_hook.dll`): 충돌 안전 폴백을 갖춘 `NtUserTrackPopupMenuEx`, `IUnknown_QueryService`, `CoCreateInstance` IAT 패치 |
 | [`crates/protocol/`](../crates/protocol) | 공유 IPC 프로토콜 구조체, 라벨/구분선 정리 도우미, `HKCU` 레지스트리/CLSID 상수 |
 | [`vendor/`](../vendor/README.md) | Acrylic/유리 위 3배 ClearType 글리프 렌더링과 GPU 스크롤 가장자리 페이드를 위해 패치된 `gpui_platform_windows` 및 `gpui_renderer_d3d11` 크레이트 |
-| [`scripts/`](../scripts/package-installer.ps1) | 릴리스 바이너리를 빌드하고 `dist/LynxMenu-Setup.exe`, `dist/LynxMenu-Portable.zip`, `.sha256` 체크섬을 패키징하는 스크립트 |
+| [`scripts/`](../scripts/package-installer.ps1) | 릴리스 바이너리를 빌드하고 `dist/LynxMenu-<version>-Setup.exe`, `dist/LynxMenu-<version>-Portable.zip`, `.sha256` 체크섬을 패키징하는 스크립트 |
 
 ### 빠른 시작
 
@@ -180,7 +180,7 @@ cargo run
 
 - `cargo test --workspace` 앱, 프로토콜, 훅 크레이트 전반의 단위 테스트를 실행합니다.
 - `cargo build --release --workspace` `lynx-menu.exe`와 `lynxmenu_hook.dll`의 최적화된 릴리스 바이너리를 컴파일합니다.
-- `.\scripts\package-installer.ps1` 릴리스 바이너리를 빌드하고 `dist\LynxMenu-Setup.exe`, `dist\LynxMenu-Portable.zip` 및 `.sha256` 체크섬을 패키징합니다.
+- `.\scripts\package-installer.ps1` 릴리스 바이너리를 빌드하고 `dist\LynxMenu-<version>-Setup.exe`, `dist\LynxMenu-<version>-Portable.zip` 및 `.sha256` 체크섬을 패키징합니다.
 
 > [!NOTE]
 > 훅이 활성화된 동안 `explorer.exe`가 `lynxmenu_hook.dll`의 파일 핸들을 점유합니다. `crates/hook`을 수정해 다시 빌드할 때는 LynxMenu에서 훅을 비활성화하거나 제거한 뒤(또는 기존 DLL 이름을 바꾼 뒤) 진행하세요.

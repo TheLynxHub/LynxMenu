@@ -141,8 +141,8 @@ Organize your context menu directly inside any open right-click popup, without a
 
 Requires **Windows 11 (`x64`)**. Download the latest release from [GitHub Releases](https://github.com/TheLynxHub/LynxMenu/releases/latest):
 
-- **Installer (Recommended, `LynxMenu-Setup.exe`):** Self-extracting setup wizard with embedded `lynxmenu_hook.dll`, per-user or all-users installation, optional startup and hook registration, and a standard Windows Apps & Features uninstaller.
-- **Portable (`LynxMenu-Portable.zip`):** Standalone archive (`lynx-menu.exe` and `lynxmenu_hook.dll`). Extract to any writable folder, run `lynx-menu.exe`, and enable the hook in **Settings → Integration**. Settings are saved automatically next to the executable.
+- **Installer (Recommended, `LynxMenu-<version>-Setup.exe`):** Self-extracting setup wizard with embedded `lynxmenu_hook.dll`, per-user or all-users installation, optional startup and hook registration, and a standard Windows Apps & Features uninstaller.
+- **Portable (`LynxMenu-<version>-Portable.zip`):** Standalone archive (`lynx-menu.exe` and `lynxmenu_hook.dll`). Extract to any writable folder, run `lynx-menu.exe`, and enable the hook in **Settings → Integration**. Settings are saved automatically next to the executable.
 
 ### Security, SmartScreen & Privacy
 
@@ -163,7 +163,7 @@ LynxMenu is written in Rust (2024 edition) using GPUI (`gpui-kit`), a custom Her
 | [`crates/hook/`](./crates/hook)                  | Minimal COM-loaded DLL (`lynxmenu_hook.dll`) inside `explorer.exe`: IAT patches for `NtUserTrackPopupMenuEx`, `IUnknown_QueryService`, and `CoCreateInstance` with crash-safe fallback |
 | [`crates/protocol/`](./crates/protocol)          | Shared IPC protocol structs, label/separator cleanup helpers, and `HKCU` registry/CLSID constants                                 |
 | [`vendor/`](./vendor/README.md)                  | Patched `gpui_platform_windows` and `gpui_renderer_d3d11` crates for 3x ClearType glyph rendering on Acrylic/glass and GPU scroll-edge fades |
-| [`scripts/`](./scripts/package-installer.ps1)    | Packaging script that builds release binaries and packages `dist/LynxMenu-Setup.exe`, `dist/LynxMenu-Portable.zip`, and `.sha256` checksums |
+| [`scripts/`](./scripts/package-installer.ps1)    | Packaging script that builds release binaries and packages `dist/LynxMenu-<version>-Setup.exe`, `dist/LynxMenu-<version>-Portable.zip`, and `.sha256` checksums |
 
 ### Quick Start
 
@@ -180,7 +180,7 @@ Useful commands:
 
 - `cargo test --workspace` runs unit tests across the app, protocol, and hook crates.
 - `cargo build --release --workspace` compiles optimized release binaries for both `lynx-menu.exe` and `lynxmenu_hook.dll`.
-- `.\scripts\package-installer.ps1` builds release binaries and packages `dist\LynxMenu-Setup.exe`, `dist\LynxMenu-Portable.zip`, and their `.sha256` checksums.
+- `.\scripts\package-installer.ps1` builds release binaries and packages `dist\LynxMenu-<version>-Setup.exe`, `dist\LynxMenu-<version>-Portable.zip`, and their `.sha256` checksums.
 
 > [!NOTE]
 > While the hook is active, `explorer.exe` holds an open handle on `lynxmenu_hook.dll`. Disable or uninstall the hook from LynxMenu (or rename the old DLL before rebuilding) when iterating on `crates/hook`.

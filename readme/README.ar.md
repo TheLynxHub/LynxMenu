@@ -143,8 +143,8 @@
 
 يتطلب **ويندوز 11 (`x64`)**. نزّل أحدث إصدار من [إصدارات GitHub](https://github.com/TheLynxHub/LynxMenu/releases/latest):
 
-- **المثبّت (موصى به، `LynxMenu-Setup.exe`):** معالج تثبيت ذاتي الاستخراج يضم `lynxmenu_hook.dll`، مع خيار التثبيت للمستخدم الحالي أو لجميع المستخدمين، وخيار بدء التشغيل وتسجيل الخطاف، ومزيل تثبيت قياسي في Apps & Features في ويندوز.
-- **النسخة المحمولة (`LynxMenu-Portable.zip`):** أرشيف مستقل (`lynx-menu.exe` و`lynxmenu_hook.dll`). فك الضغط في أي مجلد قابل للكتابة، وشغّل `lynx-menu.exe`، ثم فعّل الخطاف من **الإعدادات ← التكامل**. تُحفظ الإعدادات تلقائياً بجانب الملف التنفيذي.
+- **المثبّت (موصى به، `LynxMenu-<version>-Setup.exe`):** معالج تثبيت ذاتي الاستخراج يضم `lynxmenu_hook.dll`، مع خيار التثبيت للمستخدم الحالي أو لجميع المستخدمين، وخيار بدء التشغيل وتسجيل الخطاف، ومزيل تثبيت قياسي في Apps & Features في ويندوز.
+- **النسخة المحمولة (`LynxMenu-<version>-Portable.zip`):** أرشيف مستقل (`lynx-menu.exe` و`lynxmenu_hook.dll`). فك الضغط في أي مجلد قابل للكتابة، وشغّل `lynx-menu.exe`، ثم فعّل الخطاف من **الإعدادات ← التكامل**. تُحفظ الإعدادات تلقائياً بجانب الملف التنفيذي.
 
 ### الأمان وSmartScreen والخصوصية
 
@@ -165,7 +165,7 @@
 | [`crates/hook/`](../crates/hook) | ملف DLL خفيف محمّل عبر COM (`lynxmenu_hook.dll`) داخل `explorer.exe`: رقع IAT لـ `NtUserTrackPopupMenuEx` و`IUnknown_QueryService` و`CoCreateInstance` مع عودة آمنة ضد الأعطال |
 | [`crates/protocol/`](../crates/protocol) | بُنى بروتوكول IPC المشتركة، وأدوات تنظيف التسميات والفواصل، وثوابت سجل `HKCU` وCLSID |
 | [`vendor/`](../vendor/README.md) | حزم `gpui_platform_windows` و`gpui_renderer_d3d11` المعدّلة لتصيير ClearType بدقة 3x فوق Acrylic/الزجاج وتلاشي حواف التمرير عبر GPU |
-| [`scripts/`](../scripts/package-installer.ps1) | سكربت التغليف الذي يبني إصدارات release ويحزم `dist/LynxMenu-Setup.exe` و`dist/LynxMenu-Portable.zip` وملفات التحقق `.sha256` |
+| [`scripts/`](../scripts/package-installer.ps1) | سكربت التغليف الذي يبني إصدارات release ويحزم `dist/LynxMenu-<version>-Setup.exe` و`dist/LynxMenu-<version>-Portable.zip` وملفات التحقق `.sha256` |
 
 ### البداية السريعة
 
@@ -186,7 +186,7 @@ cargo run
 
 - `cargo test --workspace` لتشغيل اختبارات الوحدة عبر التطبيق والبروتوكول وحزمة الخطاف.
 - `cargo build --release --workspace` لبناء النسخ المحسّنة release لكل من `lynx-menu.exe` و`lynxmenu_hook.dll`.
-- `.\scripts\package-installer.ps1` لبناء النسخ النهائية وتغليف `dist\LynxMenu-Setup.exe` و`dist\LynxMenu-Portable.zip` وملفات `.sha256`.
+- `.\scripts\package-installer.ps1` لبناء النسخ النهائية وتغليف `dist\LynxMenu-<version>-Setup.exe` و`dist\LynxMenu-<version>-Portable.zip` وملفات `.sha256`.
 
 > [!NOTE]
 > أثناء نشاط الخطاف، يحتفظ `explorer.exe` بمقبض مفتوح على `lynxmenu_hook.dll`. عطّل الخطاف أو أزله من LynxMenu (أو أعد تسمية ملف DLL القديم قبل إعادة البناء) عند التطوير على `crates/hook`.

@@ -32,8 +32,12 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const LATEST_RELEASE_API_URL: &str =
     "https://api.github.com/repos/TheLynxHub/LynxMenu/releases/latest";
 pub const RELEASES_PAGE_URL: &str = "https://github.com/TheLynxHub/LynxMenu/releases";
-pub const SETUP_ASSET_NAME: &str = "LynxMenu-Setup.exe";
-pub const SHA256_ASSET_NAME: &str = "LynxMenu-Setup.exe.sha256";
+pub const LEGACY_SETUP_ASSET_NAME: &str = "LynxMenu-Setup.exe";
+
+/// Expected GitHub release setup asset filename for a given version (e.g. `LynxMenu-0.2.0-Setup.exe`).
+pub fn setup_asset_name(version: &str) -> String {
+    format!("LynxMenu-{}-Setup.exe", normalize_version(version))
+}
 
 pub const AUTO_CHECK_INITIAL_DELAY_SECS: u64 = 10;
 pub const AUTO_CHECK_INTERVAL_SECS: u64 = 86_400;
@@ -58,7 +62,7 @@ pub struct ReleaseInfo {
     pub setup_size: Option<u64>,
     /// Expected lowercase 64-hex SHA-256 from GitHub's `digest` field, if present.
     pub sha256: Option<String>,
-    /// Fallback URL for `LynxMenu-Setup.exe.sha256` if `digest` wasn't embedded.
+    /// Fallback URL for `<setup_asset>.sha256` if `digest` wasn't embedded.
     pub sha256_url: Option<String>,
 }
 
@@ -300,7 +304,7 @@ pub fn is_newer_version(current: &str, candidate: &str) -> bool {
 }
 
 /// Extracts a valid lowercase 64-character SHA-256 hex digest from strings such as
-/// `"sha256:abcdef..."`, `"abcdef...  LynxMenu-Setup.exe"`, or bare `"abcdef..."`.
+/// `"sha256:abcdef..."`, `"abcdef...  LynxMenu-0.2.0-Setup.exe"`, or bare `"abcdef..."`.
 pub fn parse_sha256_text(text: &str) -> Option<String> {
     let trimmed = text.trim();
     let candidate = trimmed
@@ -333,22 +337,52 @@ pub fn parse_release_json(bytes: &[u8]) -> Result<ReleaseInfo, String> {
         .and_then(|s| s.get(..10))
         .map(ToOwned::to_owned);
 
-    let mut setup_url = None;
-    let mut setup_size = None;
-    let mut sha256 = None;
-    let mut sha256_url = None;
+    let expected_name = setup_asset_name(&version);
+    let expected_v_name = format!("LynxMenu-v{version}-Setup.exe");
 
-    for asset in gh.assets {
-        if asset.name.eq_ignore_ascii_case(SETUP_ASSET_NAME) {
-            setup_url = Some(asset.browser_download_url);
-            setup_size = asset.size;
-            if let Some(d) = asset.digest.as_deref() {
-                sha256 = parse_sha256_text(d);
+    let rank_setup_asset = |name: &str| -> Option<u8> {
+        if name.eq_ignore_ascii_case(&expected_name) {
+            Some(0)
+        } else if name.eq_ignore_ascii_case(&expected_v_name) {
+            Some(1)
+        } else if name.eq_ignore_ascii_case(LEGACY_SETUP_ASSET_NAME) {
+            Some(2)
+        } else {
+            let lower = name.to_ascii_lowercase();
+            if lower.starts_with("lynxmenu-")
+                && lower.ends_with(".exe")
+                && lower.contains("setup")
+            {
+                Some(3)
+            } else {
+                None
             }
-        } else if asset.name.eq_ignore_ascii_case(SHA256_ASSET_NAME) {
-            sha256_url = Some(asset.browser_download_url);
         }
-    }
+    };
+
+    let selected = gh
+        .assets
+        .iter()
+        .filter_map(|asset| rank_setup_asset(&asset.name).map(|rank| (rank, asset)))
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, asset)| asset);
+
+    let (setup_url, setup_size, sha256, sha256_url) = if let Some(asset) = selected {
+        let expected_sha_name = format!("{}.sha256", asset.name);
+        let sha_url = gh
+            .assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(&expected_sha_name))
+            .map(|a| a.browser_download_url.clone());
+        (
+            Some(asset.browser_download_url.clone()),
+            asset.size,
+            asset.digest.as_deref().and_then(parse_sha256_text),
+            sha_url,
+        )
+    } else {
+        (None, None, None, None)
+    };
 
     let html_url = if gh.html_url.starts_with("https://") {
         gh.html_url
@@ -965,17 +999,20 @@ fn resolve_expected_sha256(info: &ReleaseInfo) -> Result<String, String> {
         .ok_or_else(|| "Checksum file did not contain a valid SHA-256 digest.".to_string())
 }
 
-/// Streams `LynxMenu-Setup.exe` to `%TEMP%\LynxMenu-Update\`, verifies its SHA-256 digest, and
-/// returns the verified local installer path. Blocks installation if checksum is missing/invalid.
+/// Streams the release setup installer to `%TEMP%\LynxMenu-Update\`, verifies its SHA-256 digest,
+/// and returns the verified local installer path. Blocks installation if checksum is missing/invalid.
 pub fn download_and_verify_installer(
     info: &ReleaseInfo,
     mut on_progress: impl FnMut(u64, Option<u64>),
     on_verifying: impl FnOnce(),
 ) -> Result<PathBuf, String> {
-    let setup_url = info
-        .setup_url
-        .as_deref()
-        .ok_or_else(|| format!("Release v{} does not attach {SETUP_ASSET_NAME}.", info.version))?;
+    let setup_url = info.setup_url.as_deref().ok_or_else(|| {
+        format!(
+            "Release v{} does not attach {}.",
+            info.version,
+            setup_asset_name(&info.version)
+        )
+    })?;
     if !setup_url.starts_with("https://") {
         return Err("Refusing to download installer over an insecure URL.".to_string());
     }
@@ -997,8 +1034,8 @@ pub fn download_and_verify_installer(
             }
         })
         .collect();
-    let final_path = dir.join(format!("LynxMenu-Setup-{safe_ver}.exe"));
-    let part_path = dir.join(format!("LynxMenu-Setup-{safe_ver}.exe.part"));
+    let final_path = dir.join(format!("LynxMenu-{safe_ver}-Setup.exe"));
+    let part_path = dir.join(format!("LynxMenu-{safe_ver}-Setup.exe.part"));
     let _ = std::fs::remove_file(&part_path);
 
     let mut file = File::create(&part_path)
@@ -1415,7 +1452,7 @@ pub fn initial_state() -> UpdateState {
                 "  - Daily background polling and a subtle tray indicator.\n",
                 "  - Switch automatic checks from **Settings > System / Integration**.\n",
                 "- **Verified Auto-Install**\n",
-                "  - Downloads `LynxMenu-Setup.exe` and checks `SHA-256` before running setup.\n",
+                "  - Downloads `LynxMenu-0.2.0-Setup.exe` and checks `SHA-256` before running setup.\n",
                 "  - Supports **Skip this version** for dismissed releases.\n",
                 "\n",
                 "### ⚡ Improvements\n",
@@ -1429,11 +1466,14 @@ pub fn initial_state() -> UpdateState {
                 "- Fixed nested changelog scrolling moving the parent Settings page.\n",
                 "\n",
                 "### 📌 Minor Changes\n",
-                "- Updated `scripts/package-installer.ps1` to generate `LynxMenu-Setup.exe.sha256`.\n",
+                "- Updated `scripts/package-installer.ps1` to generate `LynxMenu-0.2.0-Setup.exe.sha256`.\n",
                 "- Refreshed translations across all 13 supported languages.\n"
             )
             .to_string(),
-            setup_url: Some(format!("{RELEASES_PAGE_URL}/download/v0.2.0/{SETUP_ASSET_NAME}")),
+            setup_url: Some(format!(
+                "{RELEASES_PAGE_URL}/download/v0.2.0/{}",
+                setup_asset_name("0.2.0")
+            )),
             setup_size: Some(14_680_064),
             sha256: (!mode.eq_ignore_ascii_case("nochecksum"))
                 .then(|| "0".repeat(64)),
@@ -1583,26 +1623,67 @@ mod tests {
             "draft": false,
             "assets": [
                 {
-                    "name": "LynxMenu-Setup.exe",
-                    "browser_download_url": "https://github.com/TheLynxHub/LynxMenu/releases/download/v0.2.0/LynxMenu-Setup.exe",
+                    "name": "LynxMenu-0.2.0-Portable.zip",
+                    "browser_download_url": "https://github.com/TheLynxHub/LynxMenu/releases/download/v0.2.0/LynxMenu-0.2.0-Portable.zip",
+                    "size": 111111
+                },
+                {
+                    "name": "LynxMenu-0.2.0-Setup.exe",
+                    "browser_download_url": "https://github.com/TheLynxHub/LynxMenu/releases/download/v0.2.0/LynxMenu-0.2.0-Setup.exe",
                     "size": 123456,
                     "digest": "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
                 },
                 {
-                    "name": "LynxMenu-Setup.exe.sha256",
-                    "browser_download_url": "https://github.com/TheLynxHub/LynxMenu/releases/download/v0.2.0/LynxMenu-Setup.exe.sha256"
+                    "name": "LynxMenu-0.2.0-Setup.exe.sha256",
+                    "browser_download_url": "https://github.com/TheLynxHub/LynxMenu/releases/download/v0.2.0/LynxMenu-0.2.0-Setup.exe.sha256"
                 }
             ]
         }"###;
         let info = parse_release_json(json).unwrap();
         assert_eq!(info.version, "0.2.0");
         assert_eq!(info.published_date.as_deref(), Some("2026-12-20"));
+        assert_eq!(
+            info.setup_url.as_deref(),
+            Some("https://github.com/TheLynxHub/LynxMenu/releases/download/v0.2.0/LynxMenu-0.2.0-Setup.exe")
+        );
         assert_eq!(info.setup_size, Some(123456));
         assert_eq!(
             info.sha256.as_deref(),
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         );
-        assert!(info.sha256_url.is_some());
+        assert_eq!(
+            info.sha256_url.as_deref(),
+            Some("https://github.com/TheLynxHub/LynxMenu/releases/download/v0.2.0/LynxMenu-0.2.0-Setup.exe.sha256")
+        );
+    }
+
+    #[test]
+    fn parses_legacy_unversioned_setup_asset_fallback() {
+        let json = br###"{
+            "tag_name": "v0.1.0",
+            "html_url": "https://github.com/TheLynxHub/LynxMenu/releases/tag/v0.1.0",
+            "draft": false,
+            "assets": [
+                {
+                    "name": "LynxMenu-Setup.exe",
+                    "browser_download_url": "https://github.com/TheLynxHub/LynxMenu/releases/download/v0.1.0/LynxMenu-Setup.exe",
+                    "size": 99999
+                },
+                {
+                    "name": "LynxMenu-Setup.exe.sha256",
+                    "browser_download_url": "https://github.com/TheLynxHub/LynxMenu/releases/download/v0.1.0/LynxMenu-Setup.exe.sha256"
+                }
+            ]
+        }"###;
+        let info = parse_release_json(json).unwrap();
+        assert_eq!(
+            info.setup_url.as_deref(),
+            Some("https://github.com/TheLynxHub/LynxMenu/releases/download/v0.1.0/LynxMenu-Setup.exe")
+        );
+        assert_eq!(
+            info.sha256_url.as_deref(),
+            Some("https://github.com/TheLynxHub/LynxMenu/releases/download/v0.1.0/LynxMenu-Setup.exe.sha256")
+        );
     }
 
     #[test]

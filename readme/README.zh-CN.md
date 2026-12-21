@@ -141,8 +141,8 @@ LynxMenu 将 `explorer.exe` 内极小的防崩溃钩子 DLL 与常驻 GPUI 桌�
 
 需要 **Windows 11 (`x64`)**。前往 [GitHub Releases](https://github.com/TheLynxHub/LynxMenu/releases/latest) 下载最新版本：
 
-- **安装程序（推荐，`LynxMenu-Setup.exe`）：** 自解压安装向导，内置 `lynxmenu_hook.dll`，支持当前用户或所有用户安装、可选开机自启与钩子注册，并提供标准 Windows“应用和功能”卸载程序。
-- **便携版（`LynxMenu-Portable.zip`）：** 独立压缩包（含 `lynx-menu.exe` 与 `lynxmenu_hook.dll`）。解压到任意可写目录后运行 `lynx-menu.exe`，在 **设置 → 集成** 中启用钩子即可。设置会自动保存在可执行文件旁。
+- **安装程序（推荐，`LynxMenu-<version>-Setup.exe`）：** 自解压安装向导，内置 `lynxmenu_hook.dll`，支持当前用户或所有用户安装、可选开机自启与钩子注册，并提供标准 Windows“应用和功能”卸载程序。
+- **便携版（`LynxMenu-<version>-Portable.zip`）：** 独立压缩包（含 `lynx-menu.exe` 与 `lynxmenu_hook.dll`）。解压到任意可写目录后运行 `lynx-menu.exe`，在 **设置 → 集成** 中启用钩子即可。设置会自动保存在可执行文件旁。
 
 ### 安全、SmartScreen 与隐私
 
@@ -163,7 +163,7 @@ LynxMenu 使用 Rust（2024 edition）编写，结合 GPUI（`gpui-kit`）、自
 | [`crates/hook/`](../crates/hook) | 注入 `explorer.exe` 的极简 COM 加载 DLL（`lynxmenu_hook.dll`）：针对 `NtUserTrackPopupMenuEx`、`IUnknown_QueryService` 与 `CoCreateInstance` 的 IAT 钩子及防崩溃回退 |
 | [`crates/protocol/`](../crates/protocol) | 共享 IPC 协议结构体、标签/分隔符清理辅助工具及 `HKCU` 注册表/CLSID 常量 |
 | [`vendor/`](../vendor/README.md) | 经过修补的 `gpui_platform_windows` 与 `gpui_renderer_d3d11` crate，提供 Acrylic/玻璃上的 3 倍 ClearType 字形渲染与 GPU 滚动边缘渐隐 |
-| [`scripts/`](../scripts/package-installer.ps1) | 打包脚本，编译 Release 二进制并生成 `dist/LynxMenu-Setup.exe`、`dist/LynxMenu-Portable.zip` 及 `.sha256` 校验文件 |
+| [`scripts/`](../scripts/package-installer.ps1) | 打包脚本，编译 Release 二进制并生成 `dist/LynxMenu-<version>-Setup.exe`、`dist/LynxMenu-<version>-Portable.zip` 及 `.sha256` 校验文件 |
 
 ### 快速开始
 
@@ -180,7 +180,7 @@ cargo run
 
 - `cargo test --workspace` 运行应用、协议与钩子 crate 的全部单元测试。
 - `cargo build --release --workspace` 编译 `lynx-menu.exe` 与 `lynxmenu_hook.dll` 的优化 Release 二进制文件。
-- `.\scripts\package-installer.ps1` 构建 Release 二进制并打包 `dist\LynxMenu-Setup.exe`、`dist\LynxMenu-Portable.zip` 及对应 `.sha256` 校验文件。
+- `.\scripts\package-installer.ps1` 构建 Release 二进制并打包 `dist\LynxMenu-<version>-Setup.exe`、`dist\LynxMenu-<version>-Portable.zip` 及对应 `.sha256` 校验文件。
 
 > [!NOTE]
 > 钩子处于启用状态时，`explorer.exe` 会持有 `lynxmenu_hook.dll` 的文件句柄。修改 `crates/hook` 时，请先在 LynxMenu 中禁用或卸载钩子（或在重新构建前重命名旧 DLL）。

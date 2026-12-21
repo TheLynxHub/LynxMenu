@@ -141,8 +141,8 @@ LynxMenu связывает крошечную отказоустойчивую 
 
 Требуется **Windows 11 (`x64`)**. Скачайте последнюю версию на странице [GitHub Releases](https://github.com/TheLynxHub/LynxMenu/releases/latest):
 
-- **Установщик (рекомендуется, `LynxMenu-Setup.exe`):** Самораспаковывающийся мастер установки со встроенной `lynxmenu_hook.dll`, установкой для текущего или всех пользователей, опциональным автозапуском и регистрацией хука, а также стандартным удалением через «Приложения и возможности» Windows.
-- **Портативная версия (`LynxMenu-Portable.zip`):** Автономный архив (`lynx-menu.exe` и `lynxmenu_hook.dll`). Распакуйте в любую доступную для записи папку, запустите `lynx-menu.exe` и включите хук в **Настройки → Интеграция**. Настройки автоматически сохраняются рядом с исполняемым файлом.
+- **Установщик (рекомендуется, `LynxMenu-<version>-Setup.exe`):** Самораспаковывающийся мастер установки со встроенной `lynxmenu_hook.dll`, установкой для текущего или всех пользователей, опциональным автозапуском и регистрацией хука, а также стандартным удалением через «Приложения и возможности» Windows.
+- **Портативная версия (`LynxMenu-<version>-Portable.zip`):** Автономный архив (`lynx-menu.exe` и `lynxmenu_hook.dll`). Распакуйте в любую доступную для записи папку, запустите `lynx-menu.exe` и включите хук в **Настройки → Интеграция**. Настройки автоматически сохраняются рядом с исполняемым файлом.
 
 ### Безопасность, SmartScreen и приватность
 
@@ -163,7 +163,7 @@ LynxMenu написан на Rust (редакция 2024) с использов�
 | [`crates/hook/`](../crates/hook) | Минимальная DLL с загрузкой через COM (`lynxmenu_hook.dll`) внутри `explorer.exe`: IAT-патчи для `NtUserTrackPopupMenuEx`, `IUnknown_QueryService` и `CoCreateInstance` с безопасным откатом |
 | [`crates/protocol/`](../crates/protocol) | Общие структуры IPC-протокола, функции очистки меток/разделителей и константы реестра `HKCU` / CLSID |
 | [`vendor/`](../vendor/README.md) | Пропатченные крейты `gpui_platform_windows` и `gpui_renderer_d3d11` для 3-кратного ClearType-рендеринга глифов на Acrylic/стекле и GPU-затухания краёв прокрутки |
-| [`scripts/`](../scripts/package-installer.ps1) | Скрипт упаковки, собирающий релизные бинарники и формирующий `dist/LynxMenu-Setup.exe`, `dist/LynxMenu-Portable.zip` и контрольные суммы `.sha256` |
+| [`scripts/`](../scripts/package-installer.ps1) | Скрипт упаковки, собирающий релизные бинарники и формирующий `dist/LynxMenu-<version>-Setup.exe`, `dist/LynxMenu-<version>-Portable.zip` и контрольные суммы `.sha256` |
 
 ### Быстрый старт
 
@@ -180,7 +180,7 @@ cargo run
 
 - `cargo test --workspace` запускает модульные тесты для приложения, протокола и хука.
 - `cargo build --release --workspace` собирает оптимизированные релизные версии `lynx-menu.exe` и `lynxmenu_hook.dll`.
-- `.\scripts\package-installer.ps1` собирает релизные бинарники и упаковывает `dist\LynxMenu-Setup.exe`, `dist\LynxMenu-Portable.zip` и файлы `.sha256`.
+- `.\scripts\package-installer.ps1` собирает релизные бинарники и упаковывает `dist\LynxMenu-<version>-Setup.exe`, `dist\LynxMenu-<version>-Portable.zip` и файлы `.sha256`.
 
 > [!NOTE]
 > Пока хук активен, `explorer.exe` удерживает открытый дескриптор `lynxmenu_hook.dll`. При работе над `crates/hook` отключите или удалите хук через LynxMenu (либо переименуйте старую DLL перед пересборкой).

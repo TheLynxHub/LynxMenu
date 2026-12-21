@@ -143,8 +143,8 @@ LynxMenu یک DLL قلاب بسیار کوچک و مقاوم در برابر ک�
 
 نیازمند **ویندوز ۱۱ (`x64`)**. آخرین نسخه را از [انتشارهای GitHub](https://github.com/TheLynxHub/LynxMenu/releases/latest) دریافت کنید:
 
-- **نصب‌کننده (پیشنهادی، `LynxMenu-Setup.exe`):** ویزارد نصب خوداستخراج‌شونده شامل `lynxmenu_hook.dll`، امکان نصب برای کاربر فعلی یا همه کاربران، گزینه‌های شروع خودکار و ثبت قلاب، همراه با حذف‌کننده استاندارد در بخش Apps & Features ویندوز.
-- **نسخه پرتابل (`LynxMenu-Portable.zip`):** آرشیو مستقل شامل `lynx-menu.exe` و `lynxmenu_hook.dll`. در هر پوشه قابل نوشتن استخراج کنید، `lynx-menu.exe` را اجرا کنید و قلاب را از مسیر **تنظیمات ← یکپارچه‌سازی** فعال کنید. تنظیمات به‌طور خودکار کنار فایل اجرایی ذخیره می‌شوند.
+- **نصب‌کننده (پیشنهادی، `LynxMenu-<version>-Setup.exe`):** ویزارد نصب خوداستخراج‌شونده شامل `lynxmenu_hook.dll`، امکان نصب برای کاربر فعلی یا همه کاربران، گزینه‌های شروع خودکار و ثبت قلاب، همراه با حذف‌کننده استاندارد در بخش Apps & Features ویندوز.
+- **نسخه پرتابل (`LynxMenu-<version>-Portable.zip`):** آرشیو مستقل شامل `lynx-menu.exe` و `lynxmenu_hook.dll`. در هر پوشه قابل نوشتن استخراج کنید، `lynx-menu.exe` را اجرا کنید و قلاب را از مسیر **تنظیمات ← یکپارچه‌سازی** فعال کنید. تنظیمات به‌طور خودکار کنار فایل اجرایی ذخیره می‌شوند.
 
 ### امنیت، SmartScreen و حریم خصوصی
 
@@ -165,7 +165,7 @@ LynxMenu به زبان Rust (نسخه 2024) با استفاده از GPUI (`gpui
 | [`crates/hook/`](../crates/hook) | DLL کمینه بارگذاری‌شده با COM (`lynxmenu_hook.dll`) داخل `explorer.exe`: پچ‌های IAT برای `NtUserTrackPopupMenuEx`، `IUnknown_QueryService` و `CoCreateInstance` با بازگشت امن در برابر کرش |
 | [`crates/protocol/`](../crates/protocol) | ساختارهای مشترک پروتکل IPC، توابع پاک‌سازی برچسب و جداکننده‌ها و ثابت‌های رجیستری `HKCU` و CLSID |
 | [`vendor/`](../vendor/README.md) | کریت‌های پچ‌شده `gpui_platform_windows` و `gpui_renderer_d3d11` برای رندر ۳ برابری ClearType روی Acrylic/شیشه و محوشدگی لبه‌های اسکرول با GPU |
-| [`scripts/`](../scripts/package-installer.ps1) | اسکریپت بسته‌بندی برای ساخت باینری‌های release و تولید `dist/LynxMenu-Setup.exe`، `dist/LynxMenu-Portable.zip` و چک‌سام‌های `.sha256` |
+| [`scripts/`](../scripts/package-installer.ps1) | اسکریپت بسته‌بندی برای ساخت باینری‌های release و تولید `dist/LynxMenu-<version>-Setup.exe`، `dist/LynxMenu-<version>-Portable.zip` و چک‌سام‌های `.sha256` |
 
 ### شروع سریع
 
@@ -186,7 +186,7 @@ cargo run
 
 - `cargo test --workspace` اجرای تست‌های واحد در سراسر برنامه، پروتکل و کریت قلاب.
 - `cargo build --release --workspace` کامپایل نسخه‌های بهینه‌شده release برای هر دو فایل `lynx-menu.exe` و `lynxmenu_hook.dll`.
-- `.\scripts\package-installer.ps1` ساخت نسخه‌های release و بسته‌بندی `dist\LynxMenu-Setup.exe`، `dist\LynxMenu-Portable.zip` و چک‌سام‌های `.sha256`.
+- `.\scripts\package-installer.ps1` ساخت نسخه‌های release و بسته‌بندی `dist\LynxMenu-<version>-Setup.exe`، `dist\LynxMenu-<version>-Portable.zip` و چک‌سام‌های `.sha256`.
 
 > [!NOTE]
 > زمانی که قلاب فعال است، `explorer.exe` فایل `lynxmenu_hook.dll` را قفل نگه می‌دارد. هنگام توسعه روی `crates/hook`، پیش از بیلد مجدد قلاب را از طریق LynxMenu غیرفعال یا حذف کنید (یا نام DLL قدیمی را تغییر دهید).

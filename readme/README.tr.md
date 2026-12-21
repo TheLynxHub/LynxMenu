@@ -141,8 +141,8 @@ Ayrı bir yapılandırma düzenleyiciye veya elle kayıt defteri düzenlemeye ge
 
 **Windows 11 (`x64`)** gerektirir. En son sürümü [GitHub Releases](https://github.com/TheLynxHub/LynxMenu/releases/latest) sayfasından indirin:
 
-- **Kurulum Sihirbazı (Önerilen, `LynxMenu-Setup.exe`):** Gömülü `lynxmenu_hook.dll` içeren kendiliğinden açılan kurulum sihirbazı, tek kullanıcı veya tüm kullanıcılar kurulumu, isteğe bağlı başlangıç ve kanca kaydı ile standart Windows Uygulamalar ve Özellikler kaldırıcısı.
-- **Taşınabilir (`LynxMenu-Portable.zip`):** Bağımsız arşiv (`lynx-menu.exe` ve `lynxmenu_hook.dll`). Yazılabilir herhangi bir klasöre çıkarın, `lynx-menu.exe` dosyasını çalıştırın ve **Ayarlar → Entegrasyon** bölümünden kancayı etkinleştirin. Ayarlar otomatik olarak uygulamanın yanına kaydedilir.
+- **Kurulum Sihirbazı (Önerilen, `LynxMenu-<version>-Setup.exe`):** Gömülü `lynxmenu_hook.dll` içeren kendiliğinden açılan kurulum sihirbazı, tek kullanıcı veya tüm kullanıcılar kurulumu, isteğe bağlı başlangıç ve kanca kaydı ile standart Windows Uygulamalar ve Özellikler kaldırıcısı.
+- **Taşınabilir (`LynxMenu-<version>-Portable.zip`):** Bağımsız arşiv (`lynx-menu.exe` ve `lynxmenu_hook.dll`). Yazılabilir herhangi bir klasöre çıkarın, `lynx-menu.exe` dosyasını çalıştırın ve **Ayarlar → Entegrasyon** bölümünden kancayı etkinleştirin. Ayarlar otomatik olarak uygulamanın yanına kaydedilir.
 
 ### Güvenlik, SmartScreen ve Gizlilik
 
@@ -163,7 +163,7 @@ LynxMenu, GPUI (`gpui-kit`), özel bir HeroUI v3 bileşen katmanı, yamalanmış
 | [`crates/hook/`](../crates/hook) | `explorer.exe` içinde COM ile yüklenen minimal DLL (`lynxmenu_hook.dll`): çökmesiz geri dönüşle `NtUserTrackPopupMenuEx`, `IUnknown_QueryService` ve `CoCreateInstance` için IAT yamaları |
 | [`crates/protocol/`](../crates/protocol) | Paylaşılan IPC protokol yapıları, etiket/ayırıcı temizleme yardımcıları ve `HKCU` kayıt defteri / CLSID sabitleri |
 | [`vendor/`](../vendor/README.md) | Acrylic/cam üzerinde 3x ClearType yazı çizimi ve GPU kaydırma kenarı solmaları için yamalanmış `gpui_platform_windows` ve `gpui_renderer_d3d11` paketleri |
-| [`scripts/`](../scripts/package-installer.ps1) | Release ikililerini derleyip `dist/LynxMenu-Setup.exe`, `dist/LynxMenu-Portable.zip` ve `.sha256` özetlerini oluşturan paketleme betiği |
+| [`scripts/`](../scripts/package-installer.ps1) | Release ikililerini derleyip `dist/LynxMenu-<version>-Setup.exe`, `dist/LynxMenu-<version>-Portable.zip` ve `.sha256` özetlerini oluşturan paketleme betiği |
 
 ### Hızlı Başlangıç
 
@@ -180,7 +180,7 @@ Faydalı komutlar:
 
 - `cargo test --workspace` uygulama, protokol ve kanca paketlerindeki birim testlerini çalıştırır.
 - `cargo build --release --workspace` hem `lynx-menu.exe` hem de `lynxmenu_hook.dll` için optimize edilmiş release ikililerini derler.
-- `.\scripts\package-installer.ps1` release ikililerini derler ve `dist\LynxMenu-Setup.exe`, `dist\LynxMenu-Portable.zip` ile `.sha256` özetlerini paketler.
+- `.\scripts\package-installer.ps1` release ikililerini derler ve `dist\LynxMenu-<version>-Setup.exe`, `dist\LynxMenu-<version>-Portable.zip` ile `.sha256` özetlerini paketler.
 
 > [!NOTE]
 > Kanca etkinken `explorer.exe`, `lynxmenu_hook.dll` üzerinde açık bir tutamaç tutar. `crates/hook` üzerinde geliştirme yaparken yeniden derlemeden önce LynxMenu içinden kancayı devre dışı bırakın veya kaldırın (ya da eski DLL'i yeniden adlandırın).

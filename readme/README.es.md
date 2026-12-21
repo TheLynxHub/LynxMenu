@@ -141,8 +141,8 @@ Organiza tu menú contextual directamente dentro de cualquier menú abierto, sin
 
 Requiere **Windows 11 (`x64`)**. Descarga la última versión desde [GitHub Releases](https://github.com/TheLynxHub/LynxMenu/releases/latest):
 
-- **Instalador (recomendado, `LynxMenu-Setup.exe`):** Asistente autoextraíble con `lynxmenu_hook.dll` integrado, instalación por usuario o para todos los usuarios, inicio automático y registro del hook opcionales, y desinstalador estándar en Aplicaciones y características de Windows.
-- **Portable (`LynxMenu-Portable.zip`):** Archivo independiente (`lynx-menu.exe` y `lynxmenu_hook.dll`). Extráelo en cualquier carpeta con permisos de escritura, ejecuta `lynx-menu.exe` y activa el hook en **Configuración → Integración**. La configuración se guarda automáticamente junto al ejecutable.
+- **Instalador (recomendado, `LynxMenu-<version>-Setup.exe`):** Asistente autoextraíble con `lynxmenu_hook.dll` integrado, instalación por usuario o para todos los usuarios, inicio automático y registro del hook opcionales, y desinstalador estándar en Aplicaciones y características de Windows.
+- **Portable (`LynxMenu-<version>-Portable.zip`):** Archivo independiente (`lynx-menu.exe` y `lynxmenu_hook.dll`). Extráelo en cualquier carpeta con permisos de escritura, ejecuta `lynx-menu.exe` y activa el hook en **Configuración → Integración**. La configuración se guarda automáticamente junto al ejecutable.
 
 ### Seguridad, SmartScreen y privacidad
 
@@ -163,7 +163,7 @@ LynxMenu está escrito en Rust (edición 2024) usando GPUI (`gpui-kit`), una cap
 | [`crates/hook/`](../crates/hook) | DLL mínima cargada por COM (`lynxmenu_hook.dll`) dentro de `explorer.exe`: parches IAT para `NtUserTrackPopupMenuEx`, `IUnknown_QueryService` y `CoCreateInstance` con respaldo seguro contra fallos |
 | [`crates/protocol/`](../crates/protocol) | Estructuras compartidas del protocolo IPC, utilidades de limpieza de etiquetas/separadores y constantes de registro `HKCU` / CLSID |
 | [`vendor/`](../vendor/README.md) | Crates parcheados `gpui_platform_windows` y `gpui_renderer_d3d11` para renderizado de glifos ClearType 3x sobre Acrylic/vidrio y fundido de bordes de desplazamiento por GPU |
-| [`scripts/`](../scripts/package-installer.ps1) | Script de empaquetado que compila los binarios release y genera `dist/LynxMenu-Setup.exe`, `dist/LynxMenu-Portable.zip` y las sumas `.sha256` |
+| [`scripts/`](../scripts/package-installer.ps1) | Script de empaquetado que compila los binarios release y genera `dist/LynxMenu-<version>-Setup.exe`, `dist/LynxMenu-<version>-Portable.zip` y las sumas `.sha256` |
 
 ### Inicio rápido
 
@@ -180,7 +180,7 @@ Comandos útiles:
 
 - `cargo test --workspace` ejecuta pruebas unitarias en la aplicación, el protocolo y el crate del hook.
 - `cargo build --release --workspace` compila binarios release optimizados para `lynx-menu.exe` y `lynxmenu_hook.dll`.
-- `.\scripts\package-installer.ps1` compila los binarios release y empaqueta `dist\LynxMenu-Setup.exe`, `dist\LynxMenu-Portable.zip` y sus sumas `.sha256`.
+- `.\scripts\package-installer.ps1` compila los binarios release y empaqueta `dist\LynxMenu-<version>-Setup.exe`, `dist\LynxMenu-<version>-Portable.zip` y sus sumas `.sha256`.
 
 > [!NOTE]
 > Mientras el hook está activo, `explorer.exe` mantiene abierto un identificador sobre `lynxmenu_hook.dll`. Desactiva o desinstala el hook desde LynxMenu (o renombra la DLL anterior antes de recompilar) al trabajar en `crates/hook`.
