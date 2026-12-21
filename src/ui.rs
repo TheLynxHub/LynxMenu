@@ -1613,10 +1613,11 @@ fn render_integration_page(
                                     })
                                     .on_click(move |_, window, cx| {
                                         let entity = entity_restart.clone();
-                                        window.open_alert_dialog(cx, move |alert, _, _| {
+                                        window.open_alert_dialog(cx, move |alert, _, cx| {
                                             let entity = entity.clone();
                                             alert
                                                 .centered()
+                                                .bg(HeroTokens::for_theme(cx.theme()).overlay)
                                                 .title(s.restart_explorer_confirm_title)
                                                 .description(s.restart_explorer_confirm_body)
                                                 .confirm()
@@ -1640,10 +1641,11 @@ fn render_integration_page(
                                         .label(s.uninstall_hook_ellipsis)
                                         .on_click(move |_, window, cx| {
                                             let entity = entity_uninstall.clone();
-                                            window.open_alert_dialog(cx, move |alert, _, _| {
+                                            window.open_alert_dialog(cx, move |alert, _, cx| {
                                                 let entity = entity.clone();
                                                 alert
                                                     .centered()
+                                                    .bg(HeroTokens::for_theme(cx.theme()).overlay)
                                                     .title(s.uninstall_confirm_title)
                                                     .description(s.uninstall_confirm_body)
                                                     .confirm()
@@ -1740,10 +1742,11 @@ fn render_integration_page(
                         .label(s.reset_ellipsis)
                         .on_click(move |_, window, cx| {
                             let entity = entity_reset.clone();
-                            window.open_alert_dialog(cx, move |alert, _, _| {
+                            window.open_alert_dialog(cx, move |alert, _, cx| {
                                 let entity = entity.clone();
                                 alert
                                     .centered()
+                                    .bg(HeroTokens::for_theme(cx.theme()).overlay)
                                     .title(s.reset_confirm_title)
                                     .description(s.reset_confirm_body)
                                     .confirm()
