@@ -17,10 +17,10 @@ jobs:
   publish:
     name: Submit WinGet Manifest
     runs-on: windows-latest
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
     steps:
       - name: Publish release to winget-pkgs
-        env:
-          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
         if: env.WINGET_TOKEN != ''
         uses: vedantmgoyal9/winget-releaser@v2
         with:
