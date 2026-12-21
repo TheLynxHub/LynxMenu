@@ -89,7 +89,7 @@ Customize both the right-click popup and the Settings window with real-time prev
 
 ### Icon Packs, Typography & Animations
 
-- **4 built-in icon packs:** Choose between **Windows Fluent**, **Solar**, **Lucide**, and **Pixelarticons**.
+- **4 built-in icon packs:** Choose between Windows Fluent, Solar, Lucide, and Pixelarticons.
 - **Solar duotone customization:** Pick `Bold`, `Bold Duotone`, `Linear`, or `Line Duotone` variants and tint the secondary layer with `Current Color`, `Accent`, `Windows Blue`, or a custom RGB color via the built-in color picker.
 - **ClearType on translucent glass:** Includes patched DirectWrite and Direct3D 11 GPUI crates for 3x ClearType-filtered glyph rasterization and smooth GPU alpha scroll-edge fades over Acrylic and glass backgrounds.
 - **Flexible typography & density:** Switch between language-aware defaults, Windows System UI (`Segoe UI Variable`), any installed system font, or a custom `.ttf` / `.otf` / `.ttc` font file, paired with `Standard` or `Compact` density.
@@ -99,7 +99,7 @@ Customize both the right-click popup and the Settings window with real-time prev
 
 ## Live Edit Mode
 
-Organize your context menu directly inside any open right-click popup—no separate config editor or manual registry editing required.
+Organize your context menu directly inside any open right-click popup, without a separate config editor or manual registry editing.
 
 <img src="readme/lynxmenu_live_edit.png" alt="LynxMenu File Context Menu and Live Edit Mode" width="100%">
 
@@ -130,7 +130,7 @@ Requires **Windows 11 (`x64`)**. Download the latest release from [GitHub Releas
 
 ### Security, SmartScreen & Privacy
 
-Release binaries are currently unsigned and `lynxmenu_hook.dll` hooks `explorer.exe`, so Windows SmartScreen or antivirus heuristics may show a warning on first run. Every release is built publicly via GitHub Actions with `.sha256` checksums attached, or you can build locally from source with `cargo build --release --workspace`. LynxMenu collects no telemetry—its only outbound network request is the optional GitHub Releases update check (`api.github.com`), which can be turned off in **Settings → Integration**.
+Release binaries are currently unsigned and `lynxmenu_hook.dll` hooks `explorer.exe`, so Windows SmartScreen or antivirus heuristics may show a warning on first run. Every release is built publicly via GitHub Actions with `.sha256` checksums attached, or you can build locally from source with `cargo build --release --workspace`. LynxMenu collects no telemetry. Its only outbound network request is the optional GitHub Releases update check (`api.github.com`), which can be turned off in **Settings → Integration**.
 
 > [!TIP]
 > Need the original Windows 11 menu for a one-off action? Hold `Ctrl` while right-clicking—LynxMenu bypasses interception for that click and lets Windows show its default menu.
@@ -139,7 +139,7 @@ Release binaries are currently unsigned and `lynxmenu_hook.dll` hooks `explorer.
 
 ## Development and Architecture
 
-LynxMenu is written in **Rust (2024 edition)** using **GPUI (`gpui-kit`)**, a custom **HeroUI v3** component layer, patched Windows **DirectWrite / D3D11** rendering crates, Win32 **COM / IAT** hooking, and Named Pipe IPC.
+LynxMenu is written in Rust (2024 edition) using GPUI (`gpui-kit`), a custom HeroUI v3 component layer, patched Windows DirectWrite / D3D11 rendering crates, Win32 COM / IAT hooking, and Named Pipe IPC.
 
 | Path                                             | Ownership                                                                                                                         |
 | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
