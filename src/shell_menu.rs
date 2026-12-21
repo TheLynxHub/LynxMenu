@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -95,6 +95,7 @@ pub const CMD_SORT_DESC: u32 = 46;
 // Placeholder command IDs replaced by live `CMD_SHELL_EXT_BASE + id` once IContextMenu loads.
 pub const CMD_PIN_QUICK_ACCESS: u32 = 50;
 pub const CMD_PIN_START: u32 = 51;
+pub const CMD_FAVORITES: u32 = 52;
 
 // Direct "New" submenu actions (Folder, Shortcut, and cached ShellNew / packaged file types).
 pub const CMD_NEW_FOLDER: u32 = 60;
@@ -105,6 +106,11 @@ pub const CMD_NEW_TYPE_END: u32 = 0x2FFF;
 // Direct "Send to" bypass targets (SendTo folder + removable/mapped drives).
 pub const CMD_SEND_TO_BASE: u32 = 0x3000;
 pub const CMD_SEND_TO_END: u32 = 0x3FFF;
+
+// Cached shell-extension placeholder IDs shown at t = 0 ms before live IContextMenu finishes;
+// clicking one queues it by normalized label path and runs it automatically once the host replies.
+pub const CMD_CACHED_EXT_BASE: u32 = 0x4000;
+pub const CMD_CACHED_EXT_END: u32 = 0x4FFF;
 
 /// Any selected command ID `>= CMD_SHELL_EXT_BASE` maps to a live Windows `IContextMenu` item
 /// (`win32_id = id - CMD_SHELL_EXT_BASE`) held by the isolated `--shell-host` process.
@@ -153,96 +159,20 @@ enum TerminalIconCache {
     Cached(Option<MenuIcon>),
 }
 
-type CachedPrimaryVerb = (String, Option<MenuIcon>, Option<char>);
-
-#[derive(Default)]
-struct PrimaryVerbCache {
-    by_ext: HashMap<String, Option<CachedPrimaryVerb>>,
-    open_with_by_ext: HashMap<String, bool>,
-    common_fallback: Option<CachedPrimaryVerb>,
-    last_seen_label: Option<String>,
-}
-
 static FALLBACK_MSG_ID: AtomicU32 = AtomicU32::new(0);
 static TERMINAL_ICON_CACHE: Mutex<TerminalIconCache> = Mutex::new(TerminalIconCache::Uninit);
 static TERMINAL_ICON_SAVED: AtomicBool = AtomicBool::new(false);
-static PRIMARY_APP_VERB_CACHE: Mutex<Option<PrimaryVerbCache>> = Mutex::new(None);
-static BG_SLOTS_CACHE: Mutex<Option<(bool, Vec<MenuEntry>, Option<Vec<MenuEntry>>)>> =
-    Mutex::new(None);
-
-fn file_ext_key(path: &Path) -> String {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
-        .unwrap_or_default()
-}
-
-fn cached_primary_app_verb(path: &Path) -> Option<CachedPrimaryVerb> {
-    let key = file_ext_key(path);
-    PRIMARY_APP_VERB_CACHE.lock().ok().and_then(|guard| {
-        let cache = guard.as_ref()?;
-        match cache.by_ext.get(&key) {
-            Some(entry) => entry.clone(),
-            None => cache.common_fallback.clone(),
-        }
-    })
-}
-
-pub(crate) fn store_primary_app_verb(path: &Path, entry: Option<&MenuEntry>) {
-    let val = match entry {
-        Some(MenuEntry::Item {
-            label,
-            icon,
-            mnemonic,
-            ..
-        }) => Some((label.clone(), icon.clone(), *mnemonic)),
-        _ => None,
-    };
-    if let Ok(mut guard) = PRIMARY_APP_VERB_CACHE.lock() {
-        let cache = guard.get_or_insert_with(PrimaryVerbCache::default);
-        if cache.by_ext.len() >= 128 {
-            cache.by_ext.clear();
-        }
-        match &val {
-            Some((lbl, icon, mnemonic)) => {
-                if cache.last_seen_label.as_deref() == Some(lbl.as_str()) {
-                    cache.common_fallback = Some((lbl.clone(), icon.clone(), *mnemonic));
-                }
-                cache.last_seen_label = Some(lbl.clone());
-            }
-            None => {
-                // Clear stale global fallback immediately if an extension was uninstalled.
-                cache.common_fallback = None;
-                cache.last_seen_label = None;
-            }
-        }
-        cache.by_ext.insert(file_ext_key(path), val);
-    }
-}
 
 fn should_show_instant_open_with(path: &Path) -> bool {
-    let key = file_ext_key(path);
-    if matches!(
+    let key = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    !matches!(
         key.as_str(),
         "lnk" | "exe" | "bat" | "cmd" | "com" | "msi" | "scr" | "cpl" | "pif" | "url"
-    ) {
-        return false;
-    }
-    PRIMARY_APP_VERB_CACHE
-        .lock()
-        .ok()
-        .and_then(|guard| guard.as_ref()?.open_with_by_ext.get(&key).copied())
-        .unwrap_or(true)
-}
-
-pub(crate) fn store_open_with_support(path: &Path, supported: bool) {
-    if let Ok(mut guard) = PRIMARY_APP_VERB_CACHE.lock() {
-        let cache = guard.get_or_insert_with(PrimaryVerbCache::default);
-        if cache.open_with_by_ext.len() >= 128 {
-            cache.open_with_by_ext.clear();
-        }
-        cache.open_with_by_ext.insert(file_ext_key(path), supported);
-    }
+    )
 }
 
 #[derive(Clone, Debug, Default)]
@@ -270,6 +200,8 @@ pub struct ExplorerTarget {
 pub struct InstantMenuData {
     pub top_actions: Vec<TopAction>,
     pub items: Vec<MenuEntry>,
+    /// Normalized label paths indexed by `id - CMD_CACHED_EXT_BASE` for fast-click replay.
+    pub cached_labels: Vec<String>,
 }
 
 /// Complete hydrated menu update delivered once Windows `IContextMenu` finishes loading.
@@ -321,6 +253,11 @@ impl ShellBackend {
         let (update_tx, update_rx) = async_channel::unbounded::<ShellMenuUpdate>();
         let (submenu_tx, submenu_rx) = async_channel::unbounded();
         let (send_to_tx, send_to_rx) = async_channel::unbounded();
+
+        // Preload disk-cached menu snapshots + ShellNew templates in the background at startup so
+        // the very first right-click after launch never touches disk or waits on cold scans.
+        crate::shell_menu_cache::preload_async();
+        let _ = crate::shell_new::cached_or_refresh();
 
         std::thread::Builder::new()
             .name("lynxmenu-shell-resolve".into())
@@ -377,6 +314,12 @@ impl ShellBackend {
         self.host.invoke_extension(seq, win32_id);
     }
 
+    /// Queues a fast-click on a cached `t = 0 ms` extension item so it fires automatically once
+    /// `--shell-host` finishes loading the live `IContextMenu` for `seq`.
+    pub fn invoke_pending_extension(&self, seq: u64, label_path: String) {
+        self.host.invoke_pending_extension(seq, label_path);
+    }
+
     /// Invokes a direct `Send to` target via `IDropTarget` inside `--shell-host`.
     pub fn invoke_send_to(&self, seq: u64, idx: usize, selected: Vec<PathBuf>) {
         self.host.invoke_send_to(seq, idx, selected);
@@ -388,6 +331,7 @@ impl ShellBackend {
     }
 
     pub fn shutdown(&self) {
+        crate::shell_menu_cache::flush_if_dirty();
         self.host.shutdown();
     }
 
@@ -435,7 +379,7 @@ fn fallback_msg_id() -> u32 {
     id
 }
 
-fn loading_placeholder() -> MenuEntry {
+pub(crate) fn loading_placeholder() -> MenuEntry {
     MenuEntry::Item {
         id: 0,
         label: crate::i18n::active_language().strings().menu_loading.into(),
@@ -544,27 +488,6 @@ fn top_action(id: u32, label: &str, disabled: bool, icon_name: &str) -> TopActio
 
 fn terminal_icon_cache_path() -> PathBuf {
     crate::config::config_path().with_file_name("terminal_icon.ico")
-}
-
-pub(crate) fn store_bg_slots_cache(is_desktop: bool, hoisted: &HoistedSlots) {
-    if let Ok(mut guard) = BG_SLOTS_CACHE.lock() {
-        *guard = Some((
-            is_desktop,
-            hoisted.app_extensions.clone(),
-            hoisted.new_children.clone(),
-        ));
-    }
-}
-
-fn cached_bg_slots(is_desktop: bool) -> Option<HoistedSlots> {
-    BG_SLOTS_CACHE.lock().ok().and_then(|guard| {
-        let (cached_desktop, app_extensions, new_children) = guard.as_ref()?;
-        (*cached_desktop == is_desktop).then(|| HoistedSlots {
-            app_extensions: app_extensions.clone(),
-            new_children: new_children.clone(),
-            ..Default::default()
-        })
-    })
 }
 
 pub(crate) fn terminal_icon(override_ico: Option<MenuIcon>) -> Option<MenuIcon> {
@@ -814,18 +737,42 @@ pub(crate) struct HoistedSlots {
 
 /// Builds the instant Windows 11-matched menu in < 0.1 ms before `IContextMenu` finishes.
 pub fn build_instant_menu(target: &ExplorerTarget, can_paste: bool) -> InstantMenuData {
-    let cached = target
-        .selected
-        .is_empty()
-        .then(|| cached_bg_slots(target.is_desktop))
-        .flatten();
-    build_menu_with_hoisted(target, can_paste, cached.as_ref())
+    match crate::shell_menu_cache::lookup_preview(target) {
+        Some(preview) if preview.exact_hit => {
+            let mut data =
+                build_menu_with_hoisted_mode(target, can_paste, Some(&preview.hoisted), true, &[]);
+            data.cached_labels = preview.cached_labels;
+            data
+        }
+        Some(preview) => {
+            let mut data = build_menu_with_hoisted_mode(
+                target,
+                can_paste,
+                None,
+                true,
+                &preview.hoisted.primary_app_verbs,
+            );
+            data.cached_labels = preview.cached_labels;
+            data
+        }
+        None => build_menu_with_hoisted_mode(target, can_paste, None, true, &[]),
+    }
 }
 
 pub(crate) fn build_menu_with_hoisted(
     target: &ExplorerTarget,
     can_paste: bool,
     hoisted: Option<&HoistedSlots>,
+) -> InstantMenuData {
+    build_menu_with_hoisted_mode(target, can_paste, hoisted, false, &[])
+}
+
+fn build_menu_with_hoisted_mode(
+    target: &ExplorerTarget,
+    can_paste: bool,
+    hoisted: Option<&HoistedSlots>,
+    is_cached_preview: bool,
+    fallback_primary_verbs: &[MenuEntry],
 ) -> InstantMenuData {
     let s = crate::i18n::active_language().strings();
     let app_ext_children = match hoisted {
@@ -955,6 +902,7 @@ pub(crate) fn build_menu_with_hoisted(
         return InstantMenuData {
             top_actions,
             items: tidy_entries(entries),
+            cached_labels: Vec::new(),
         };
     }
 
@@ -1144,18 +1092,30 @@ pub(crate) fn build_menu_with_hoisted(
             Some(h) => {
                 if let Some(qa) = &h.pin_quick_access {
                     entries.push(qa.clone());
+                } else if is_cached_preview {
+                    entries.push(item(
+                        CMD_PIN_QUICK_ACCESS,
+                        "Pin to &Quick access",
+                        None,
+                        false,
+                        "pin",
+                    ));
                 }
                 if let Some(start) = &h.pin_start {
                     entries.push(start.clone());
+                } else if is_cached_preview {
+                    entries.push(item(CMD_PIN_START, "Pin to &Start", None, false, "pin"));
                 }
             }
         }
     } else if single {
         match hoisted {
-            None => entries.push(item(0, "Add to &Favorites", None, false, "star")),
+            None => entries.push(item(CMD_FAVORITES, "Add to &Favorites", None, false, "star")),
             Some(h) => {
                 if let Some(fav) = &h.favorites {
                     entries.push(fav.clone());
+                } else if is_cached_preview {
+                    entries.push(item(CMD_FAVORITES, "Add to &Favorites", None, false, "star"));
                 }
             }
         }
@@ -1180,19 +1140,8 @@ pub(crate) fn build_menu_with_hoisted(
         ));
     } else if let Some(h) = hoisted {
         entries.extend(h.primary_app_verbs.iter().cloned());
-    } else if single
-        && let Some((label, icon, mnemonic)) = cached_primary_app_verb(&target.selected[0])
-    {
-        entries.push(MenuEntry::Item {
-            id: 0,
-            label,
-            shortcut: None,
-            disabled: false,
-            checked: false,
-            radio: false,
-            icon,
-            mnemonic,
-        });
+    } else if !fallback_primary_verbs.is_empty() {
+        entries.extend(fallback_primary_verbs.iter().cloned());
     }
 
     if show_app_extensions {
@@ -1203,6 +1152,7 @@ pub(crate) fn build_menu_with_hoisted(
     InstantMenuData {
         top_actions,
         items: tidy_entries(entries),
+        cached_labels: Vec::new(),
     }
 }
 
@@ -1407,9 +1357,15 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
     )
 }
 
-/// Executes a chosen instant menu item (`CMD_*` natively, or delegates `>= CMD_SHELL_EXT_BASE`
-/// to the live `IContextMenu` session).
-pub fn execute_action(id: u32, seq: u64, target: &ExplorerTarget, backend: &ShellBackend) {
+/// Executes a chosen instant menu item (`CMD_*` natively, queues cached placeholders until
+/// live `IContextMenu` replies, or delegates `>= CMD_SHELL_EXT_BASE` to the live session).
+pub fn execute_action(
+    id: u32,
+    seq: u64,
+    target: &ExplorerTarget,
+    cached_labels: &[String],
+    backend: &ShellBackend,
+) {
     if id == 0 {
         backend.release_extensions(seq);
         return;
@@ -1424,6 +1380,34 @@ pub fn execute_action(id: u32, seq: u64, target: &ExplorerTarget, backend: &Shel
         let idx = (id - CMD_SEND_TO_BASE) as usize;
         backend.invoke_send_to(seq, idx, target.selected.clone());
         return;
+    }
+    if (CMD_CACHED_EXT_BASE..=CMD_CACHED_EXT_END).contains(&id) {
+        let idx = (id - CMD_CACHED_EXT_BASE) as usize;
+        if let Some(label_path) = cached_labels.get(idx) {
+            backend.invoke_pending_extension(seq, label_path.clone());
+        } else {
+            backend.release_extensions(seq);
+        }
+        return;
+    }
+    match id {
+        CMD_SHARE => {
+            backend.invoke_pending_extension(seq, "share".into());
+            return;
+        }
+        CMD_PIN_QUICK_ACCESS => {
+            backend.invoke_pending_extension(seq, "pin to quick access".into());
+            return;
+        }
+        CMD_PIN_START => {
+            backend.invoke_pending_extension(seq, "pin to start".into());
+            return;
+        }
+        CMD_FAVORITES => {
+            backend.invoke_pending_extension(seq, "add to favorites".into());
+            return;
+        }
+        _ => {}
     }
     if id >= CMD_SHELL_EXT_BASE {
         backend.invoke_extension(seq, id - CMD_SHELL_EXT_BASE);
@@ -3388,14 +3372,29 @@ mod tests {
         assert!(file_menu.items.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "Compress to")));
         assert!(file_menu.items.iter().any(|e| matches!(e, MenuEntry::Item { label, .. } if label == "Add to Favorites")));
 
-        // Cached primary "Edit with ..." verb appears in instant menu with its mnemonic preserved.
-        let edit_entry = item(900, "Edit with &Notepad++", None, false, "file-pen");
-        store_primary_app_verb(&file.selected[0], Some(&edit_entry));
+        // Cached primary "Edit with ..." verb appears in instant menu with its mnemonic preserved
+        // and a fast-click placeholder ID mapped to its normalized label.
+        let edit_entry = item(CMD_SHELL_EXT_BASE + 900, "Edit with &Notepad++", None, false, "file-pen");
+        let txt_hoisted = HoistedSlots {
+            primary_app_verbs: vec![edit_entry.clone()],
+            open_with: Some(MenuEntry::Submenu {
+                label: "Open with".into(),
+                disabled: false,
+                children: vec![item(CMD_SHELL_EXT_BASE + 901, "Notepad", None, false, "file")],
+                icon: Some(MenuIcon::Named("app-window".into())),
+                mnemonic: Some('h'),
+            }),
+            share_id: Some(CMD_SHELL_EXT_BASE + 902),
+            ..Default::default()
+        };
+        crate::shell_menu_cache::record_live(&file, &txt_hoisted);
         let cached_file_menu = build_instant_menu(&file, false);
         assert!(cached_file_menu.items.iter().any(|e| matches!(
             e,
-            MenuEntry::Item { label, mnemonic: Some('n'), .. } if label == "Edit with Notepad++"
+            MenuEntry::Item { id, label, mnemonic: Some('n'), .. }
+                if label == "Edit with Notepad++" && (CMD_CACHED_EXT_BASE..=CMD_CACHED_EXT_END).contains(id)
         )));
+        assert!(cached_file_menu.cached_labels.iter().any(|l| l == "edit with notepad++"));
 
         // Hydrating with the same ExplorerTarget preserves the file's real Open icon.
         let custom_ico = MenuIcon::Ico(vec![0, 0, 1, 0, 1, 0]);
@@ -3416,7 +3415,7 @@ mod tests {
         // Seeing the same verb on a second extension promotes it (with mnemonic) as fallback.
         let mut second = file.clone();
         second.selected = vec![PathBuf::from(r"C:\Temp\Cargo.toml")];
-        store_primary_app_verb(&second.selected[0], Some(&edit_entry));
+        crate::shell_menu_cache::record_live(&second, &txt_hoisted);
         let mut unseen = file;
         unseen.selected = vec![PathBuf::from(r"C:\Temp\Cargo.lock")];
         let unseen_menu = build_instant_menu(&unseen, false);
@@ -3426,7 +3425,7 @@ mod tests {
         )));
 
         // Seeing None (e.g. software uninstalled) clears the fallback for unseen extensions.
-        store_primary_app_verb(&unseen.selected[0], None);
+        crate::shell_menu_cache::record_live(&unseen, &HoistedSlots::default());
         let mut another = unseen;
         another.selected = vec![PathBuf::from(r"C:\Temp\README.md")];
         let cleared_menu = build_instant_menu(&another, false);
@@ -3440,7 +3439,7 @@ mod tests {
 
         let mut custom = another;
         custom.selected = vec![PathBuf::from(r"C:\Temp\archive.customext")];
-        store_open_with_support(&custom.selected[0], false);
+        crate::shell_menu_cache::record_live(&custom, &HoistedSlots::default());
         let custom_menu = build_instant_menu(&custom, false);
         assert!(!custom_menu.items.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "Open with")));
     }

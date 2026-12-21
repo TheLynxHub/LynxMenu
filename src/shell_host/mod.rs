@@ -38,13 +38,14 @@ use windows::core::GUID;
 
 use crate::shell_host::learned::{StandIn, Warmer};
 use crate::shell_menu::{
-    ExplorerTarget, ExtSession, HoistedSlots, ShellMenuUpdate, ViewSnapshot,
+    CMD_SHELL_EXT_BASE, ExplorerTarget, ExtSession, HoistedSlots, ShellMenuUpdate, ViewSnapshot,
     build_classic_entries, build_ext_session_with_defer, build_menu_with_hoisted,
     create_ext_owner_window, fill_deferred_submenu, invoke_ext_command, normalize_label,
     partition_ext_entries, pump_sta_messages,
 };
+use crate::shell_menu_cache;
 use crate::shell_send_to::{self, SendToTarget};
-use crate::shell_sources::{self, SourceItem, SourceKind};
+use crate::shell_sources;
 
 pub const HOST_ARG: &str = "--shell-host";
 const SPARE_ARG: &str = "--spare";
@@ -55,11 +56,11 @@ const STUCK_AFTER: Duration = Duration::from_secs(5);
 const WARM_WAIT: Duration = Duration::from_millis(300);
 const LINGER: Duration = Duration::from_secs(20);
 const RECYCLE_AFTER: u32 = 60;
-const SLOW_SOURCE_MS: u64 = 200;
 
 const WARM_REPLY: u64 = 0;
 const STUCK_REPLY: u64 = u64::MAX;
 const WARMING_REPLY: u64 = u64::MAX - 2;
+const WARMED_DATA_REPLY: u64 = u64::MAX - 3;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct TargetWire {
@@ -134,6 +135,8 @@ impl TargetWire {
 enum HostRequest {
     Warm {
         menus: Vec<Warmer>,
+        #[serde(default)]
+        defer: Vec<String>,
     },
     Query {
         id: u64,
@@ -143,12 +146,9 @@ enum HostRequest {
         extended: bool,
         defer: Vec<String>,
     },
-    QuerySources {
+    QuerySendTo {
         id: u64,
         seq: u64,
-        selected: Vec<PathBuf>,
-        background: bool,
-        extended: bool,
     },
     FillSubmenu {
         id: u64,
@@ -165,12 +165,6 @@ enum HostRequest {
         target: PathBuf,
         selected: Vec<PathBuf>,
     },
-    SourceInvoke {
-        id: u64,
-        source: SourceKind,
-        selected: Vec<PathBuf>,
-        folder: PathBuf,
-    },
     Release {
         seq: u64,
     },
@@ -180,6 +174,14 @@ enum HostRequest {
 enum Reply {
     Warm,
     Warming(usize),
+    WarmedKind {
+        key: String,
+        hoisted: Box<HoistedSlots>,
+        slow_submenus: Vec<String>,
+    },
+    WarmedSendTo {
+        targets: Vec<SendToTarget>,
+    },
     Stuck {
         secs: u64,
         phase: String,
@@ -193,10 +195,9 @@ enum Reply {
         slow_submenus: Vec<String>,
         elapsed_ms: u64,
     },
-    Sources {
+    SendTo {
         seq: u64,
-        items: Vec<SourceItem>,
-        send_to: Option<Vec<SendToTarget>>,
+        targets: Vec<SendToTarget>,
     },
     SubmenuFilled {
         seq: u64,
@@ -313,18 +314,12 @@ where
                     set_low_priority(false);
                 }
                 match req {
-                    HostRequest::QuerySources {
-                        id,
-                        seq,
-                        selected,
-                        background,
-                        extended,
-                    } => {
+                    HostRequest::QuerySendTo { id, seq } => {
                         let tx = send_in.clone();
                         let _ = std::thread::Builder::new()
-                            .name("lynxmenu-host-sources".into())
+                            .name("lynxmenu-host-sendto".into())
                             .spawn(move || {
-                                handle_query_sources(id, seq, &selected, background, extended, &tx);
+                                handle_query_send_to(id, seq, &tx);
                             });
                     }
                     other => {
@@ -442,10 +437,10 @@ fn warm_host(
     shell_windows: &mut Option<IShellWindows>,
     send_reply: &impl Fn(&HostReply),
 ) -> Option<HostRequest> {
-    let mut menus = match rx.recv_timeout(WARM_WAIT) {
-        Ok(HostRequest::Warm { menus }) => menus,
+    let (mut menus, defer) = match rx.recv_timeout(WARM_WAIT) {
+        Ok(HostRequest::Warm { menus, defer }) => (menus, defer),
         Ok(req) => return Some(req),
-        Err(mpsc::RecvTimeoutError::Timeout) => Vec::new(),
+        Err(mpsc::RecvTimeoutError::Timeout) => (Vec::new(), Vec::new()),
         Err(mpsc::RecvTimeoutError::Disconnected) => return None,
     };
 
@@ -493,90 +488,47 @@ fn warm_host(
             lparam: 0,
             view: ViewSnapshot::default(),
         };
-        if let Some((session, _, _, _)) =
-            build_ext_session_with_defer(0, &target, false, owner_hwnd, shell_windows, &[])
+        if let Some((session, tagged, _, slow_seen)) =
+            build_ext_session_with_defer(0, &target, false, owner_hwnd, shell_windows, &defer)
         {
             drop(session);
+            // Send non-background warmed menu items back to pre-fill the disk/RAM snapshot cache
+            // (background stand-ins lack an Explorer IShellView site so we skip caching them).
+            if !standin.background
+                && let Some(key) = shell_menu_cache::cache_key_for_warmer(&warmer.kind)
+            {
+                let hoisted = partition_ext_entries(&target, tagged);
+                send_reply(&HostReply {
+                    id: WARMED_DATA_REPLY,
+                    result: Ok(Reply::WarmedKind {
+                        key,
+                        hoisted: Box::new(hoisted),
+                        slow_submenus: slow_seen,
+                    }),
+                });
+            }
         }
         pump_sta_messages();
     }
     let _ = std::fs::remove_dir(&warm_dir);
-    // Pre-warm Send to folder cache.
-    let _ = shell_send_to::list_targets();
+    // Pre-warm Send to folder cache and share it with `lynx-menu.exe` for `t = 0 ms` menus.
+    let targets = shell_send_to::list_targets();
+    if !targets.is_empty() {
+        send_reply(&HostReply {
+            id: WARMED_DATA_REPLY,
+            result: Ok(Reply::WarmedSendTo { targets }),
+        });
+    }
     None
 }
 
-fn handle_query_sources(
-    id: u64,
-    seq: u64,
-    selected: &[PathBuf],
-    background: bool,
-    extended: bool,
-    send_reply: &impl Fn(&HostReply),
-) {
-    let sources = shell_sources::discover_sources(selected, background, extended);
-    let mut registry_verbs = Vec::new();
-    let mut com_commands = Vec::new();
-    for src in sources {
-        match src {
-            SourceKind::RegistryVerb { .. } => registry_verbs.push(src),
-            SourceKind::ExplorerCommand { .. } => {
-                if com_commands.len() < 8 {
-                    com_commands.push(src);
-                }
-            }
-            SourceKind::Extension { .. } => {}
-        }
-    }
-
-    let mut items = Vec::with_capacity(registry_verbs.len() + com_commands.len());
-    let send_to = std::thread::scope(|scope| {
-        let send_to_handle = (!background && !selected.is_empty()).then(|| {
-            scope.spawn(|| {
-                let _ = unsafe { OleInitialize(None) };
-                let list = shell_send_to::list_targets();
-                unsafe { OleUninitialize() };
-                list
-            })
-        });
-        let com_handles: Vec<_> = com_commands
-            .iter()
-            .map(|src| scope.spawn(move || shell_sources::query_one_source(src, selected, background)))
-            .collect();
-
-        // Registry verb lookups are microsecond reads; run them inline to avoid thread-spawn overhead.
-        for src in &registry_verbs {
-            if let Some(item) = shell_sources::query_one_source(src, selected, background) {
-                if item.elapsed_ms >= SLOW_SOURCE_MS {
-                    log_anomaly(&format!(
-                        "slow source ({} ms): {} [{:?}]",
-                        item.elapsed_ms, item.label, item.kind
-                    ));
-                }
-                items.push(item);
-            }
-        }
-        for h in com_handles {
-            if let Ok(Some(item)) = h.join() {
-                if item.elapsed_ms >= SLOW_SOURCE_MS {
-                    log_anomaly(&format!(
-                        "slow source ({} ms): {} [{:?}]",
-                        item.elapsed_ms, item.label, item.kind
-                    ));
-                }
-                items.push(item);
-            }
-        }
-        send_to_handle.and_then(|t| t.join().ok())
-    });
-
+fn handle_query_send_to(id: u64, seq: u64, send_reply: &impl Fn(&HostReply)) {
+    let _ = unsafe { OleInitialize(None) };
+    let targets = shell_send_to::list_targets();
+    unsafe { OleUninitialize() };
     send_reply(&HostReply {
         id,
-        result: Ok(Reply::Sources {
-            seq,
-            items,
-            send_to,
-        }),
+        result: Ok(Reply::SendTo { seq, targets }),
     });
 }
 
@@ -697,27 +649,13 @@ fn handle_sta_request(
             });
             true
         }
-        HostRequest::SourceInvoke {
-            id,
-            source,
-            selected,
-            folder,
-        } => {
-            let _ = shell_sources::invoke_source(&source, &selected, &folder);
-            pump_sta_messages();
-            send_reply(&HostReply {
-                id,
-                result: Ok(Reply::Invoked),
-            });
-            true
-        }
         HostRequest::Release { seq } => {
             if active.as_ref().is_some_and(|s| s.seq == seq) {
                 *active = None;
             }
             false
         }
-        HostRequest::Warm { .. } | HostRequest::QuerySources { .. } => false,
+        HostRequest::Warm { .. } | HostRequest::QuerySendTo { .. } => false,
     }
 }
 
@@ -791,6 +729,8 @@ struct Inner {
     spare: Option<LiveHost>,
     next_id: u64,
     last_target: Option<(u64, ExplorerTarget, bool)>,
+    pending_invoke: Option<(u64, String)>,
+    last_live_items: Option<(u64, HashMap<String, u32>)>,
     send_to_targets: HashMap<u64, Vec<SendToTarget>>,
     update_tx: async_channel::Sender<ShellMenuUpdate>,
     submenu_tx: async_channel::Sender<LazySubmenuUpdate>,
@@ -813,6 +753,8 @@ impl ShellHostClient {
             spare: None,
             next_id: 1,
             last_target: None,
+            pending_invoke: None,
+            last_live_items: None,
             send_to_targets: HashMap::new(),
             update_tx,
             submenu_tx,
@@ -891,10 +833,13 @@ impl ShellHostClient {
         }
 
         let defer = learned::slow_submenus();
+        let need_send_to = !target.selected.is_empty();
         g.last_target = Some((seq, target.clone(), can_paste));
+        g.pending_invoke = None;
+        g.last_live_items = None;
         let id = g.next_id;
         g.next_id += 2;
-        let src_id = id + 1;
+        let send_to_id = id + 1;
 
         let req = HostRequest::Query {
             id,
@@ -904,13 +849,10 @@ impl ShellHostClient {
             extended,
             defer,
         };
-        let src_req = HostRequest::QuerySources {
-            id: src_id,
+        let send_to_req = need_send_to.then_some(HostRequest::QuerySendTo {
+            id: send_to_id,
             seq,
-            selected: target.selected.clone(),
-            background: target.selected.is_empty(),
-            extended,
-        };
+        });
 
         let mut sent = false;
         if let Some(host) = g.active.as_mut() {
@@ -918,7 +860,9 @@ impl ShellHostClient {
                 *f = Some((id, kind.clone(), Instant::now()));
             }
             host.reads += 1;
-            let _ = host.send(&src_req);
+            if let Some(ref sreq) = send_to_req {
+                let _ = host.send(sreq);
+            }
             sent = host.send(&req);
         }
 
@@ -932,7 +876,9 @@ impl ShellHostClient {
                     *f = Some((id, kind, Instant::now()));
                 }
                 host.reads += 1;
-                let _ = host.send(&src_req);
+                if let Some(ref sreq) = send_to_req {
+                    let _ = host.send(sreq);
+                }
                 let _ = host.send(&req);
             }
         }
@@ -957,12 +903,29 @@ impl ShellHostClient {
         let Ok(mut g) = self.inner.lock() else {
             return;
         };
-        let id = g.next_id;
-        g.next_id += 1;
-        if let Some(mut host) = g.active.take() {
-            let _ = host.send(&HostRequest::Invoke { id, seq, win32_id });
-            host.retire();
-            promote_spare(&mut g, &self.inner);
+        g.pending_invoke = None;
+        invoke_active_host(&mut g, &self.inner, seq, win32_id);
+    }
+
+    /// Invokes a cached `t = 0 ms` extension item by its normalized label path. If live
+    /// `IContextMenu` has already replied for `seq`, invokes immediately; otherwise queues it
+    /// to fire automatically the instant `Reply::Menu` arrives.
+    pub fn invoke_pending_extension(&self, seq: u64, label_path: String) {
+        let Ok(mut g) = self.inner.lock() else {
+            return;
+        };
+        if let Some((live_seq, ref map)) = g.last_live_items
+            && live_seq == seq
+        {
+            if let Some(win32_id) = resolve_live_id(map, &label_path) {
+                invoke_active_host(&mut g, &self.inner, seq, win32_id);
+            } else if let Some(host) = g.active.as_mut() {
+                let _ = host.send(&HostRequest::Release { seq });
+            }
+            return;
+        }
+        if g.last_target.as_ref().is_some_and(|(s, _, _)| *s == seq) {
+            g.pending_invoke = Some((seq, label_path));
         }
     }
 
@@ -1004,6 +967,9 @@ impl ShellHostClient {
             return;
         };
         g.send_to_targets.remove(&seq);
+        if g.pending_invoke.as_ref().is_some_and(|(s, _)| *s == seq) {
+            g.pending_invoke = None;
+        }
         if let Some(host) = g.active.as_mut() {
             let _ = host.send(&HostRequest::Release { seq });
         }
@@ -1038,6 +1004,21 @@ fn promote_spare(g: &mut Inner, inner_arc: &Arc<Mutex<Inner>>) {
     ensure_spare(g, inner_arc);
 }
 
+fn invoke_active_host(
+    g: &mut Inner,
+    inner_arc: &Arc<Mutex<Inner>>,
+    seq: u64,
+    win32_id: u32,
+) {
+    let id = g.next_id;
+    g.next_id += 1;
+    if let Some(mut host) = g.active.take() {
+        let _ = host.send(&HostRequest::Invoke { id, seq, win32_id });
+        host.retire();
+        promote_spare(g, inner_arc);
+    }
+}
+
 fn ensure_spare(g: &mut Inner, inner_arc: &Arc<Mutex<Inner>>) {
     if g.spare
         .as_ref()
@@ -1047,7 +1028,8 @@ fn ensure_spare(g: &mut Inner, inner_arc: &Arc<Mutex<Inner>>) {
     }
     if let Some(mut spare) = spawn_host(true, inner_arc) {
         let menus = learned::warmers();
-        let _ = spare.send(&HostRequest::Warm { menus });
+        let defer = learned::slow_submenus();
+        let _ = spare.send(&HostRequest::Warm { menus, defer });
         g.spare = Some(spare);
     }
 }
@@ -1112,6 +1094,7 @@ fn spawn_host(is_spare: bool, inner_arc: &Arc<Mutex<Inner>>) -> Option<LiveHost>
                             ));
                         }
                     }
+                    WARMED_DATA_REPLY => handle_warmed_reply(msg),
                     _ => handle_reply_msg(msg, &flight_r, &inner_r),
                 }
             }
@@ -1138,6 +1121,116 @@ fn spawn_host(is_spare: bool, inner_arc: &Arc<Mutex<Inner>>) -> Option<LiveHost>
         dead,
         in_flight,
     })
+}
+
+fn handle_warmed_reply(msg: HostReply) {
+    let Ok(reply) = msg.result else {
+        return;
+    };
+    match reply {
+        Reply::WarmedKind {
+            key,
+            hoisted,
+            slow_submenus,
+        } => {
+            for s in slow_submenus {
+                learned::record_slow_submenu(&s);
+            }
+            if let Some(ico @ lynxmenu_protocol::MenuIcon::Ico(_)) = &hoisted.terminal_icon {
+                let _ = crate::shell_menu::terminal_icon(Some(ico.clone()));
+            }
+            shell_menu_cache::record_warmed(&key, &hoisted);
+        }
+        Reply::WarmedSendTo { targets } => {
+            if !targets.is_empty() {
+                shell_send_to::store_cached_targets(targets.clone());
+                shell_menu_cache::record_send_to(&targets);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn index_entries(entries: &[MenuEntry], parent_path: &str, out: &mut HashMap<String, u32>) {
+    for entry in entries {
+        match entry {
+            MenuEntry::Item {
+                id,
+                label,
+                disabled: false,
+                ..
+            } if *id >= CMD_SHELL_EXT_BASE => {
+                let win32_id = *id - CMD_SHELL_EXT_BASE;
+                let norm = normalize_label(label);
+                if !parent_path.is_empty() {
+                    let full = format!("{parent_path}{}{norm}", shell_menu_cache::PATH_SEP);
+                    out.entry(full).or_insert(win32_id);
+                }
+                out.entry(norm).or_insert(win32_id);
+            }
+            MenuEntry::Submenu {
+                label, children, ..
+            } => {
+                let norm = normalize_label(label);
+                let sub = if parent_path.is_empty() {
+                    norm
+                } else {
+                    format!("{parent_path}{}{norm}", shell_menu_cache::PATH_SEP)
+                };
+                index_entries(children, &sub, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn index_live_items(hoisted: &HoistedSlots, classic_items: &[MenuEntry]) -> HashMap<String, u32> {
+    let mut map = HashMap::new();
+    index_entries(&hoisted.primary_app_verbs, "", &mut map);
+    if let Some(e) = &hoisted.open_with {
+        index_entries(std::slice::from_ref(e), "", &mut map);
+    }
+    if let Some(e) = &hoisted.compress_to {
+        index_entries(std::slice::from_ref(e), "", &mut map);
+    }
+    if let Some(e) = &hoisted.pin_quick_access {
+        index_entries(std::slice::from_ref(e), "", &mut map);
+    }
+    if let Some(e) = &hoisted.pin_start {
+        index_entries(std::slice::from_ref(e), "", &mut map);
+    }
+    if let Some(e) = &hoisted.favorites {
+        index_entries(std::slice::from_ref(e), "", &mut map);
+    }
+    if let Some(share_id) = hoisted.share_id
+        && share_id >= CMD_SHELL_EXT_BASE
+    {
+        map.entry("share".into())
+            .or_insert(share_id - CMD_SHELL_EXT_BASE);
+    }
+    index_entries(&hoisted.app_extensions, "", &mut map);
+    index_entries(classic_items, "", &mut map);
+    map
+}
+
+fn resolve_live_id(map: &HashMap<String, u32>, label_path: &str) -> Option<u32> {
+    if let Some(&id) = map.get(label_path) {
+        return Some(id);
+    }
+    // Fall back to leaf label match if nesting changed, or Pin/Unpin / Add/Remove toggles.
+    let leaf = label_path
+        .rsplit(shell_menu_cache::PATH_SEP)
+        .next()
+        .unwrap_or(label_path);
+    if let Some(&id) = map.get(leaf) {
+        return Some(id);
+    }
+    match leaf {
+        "pin to quick access" => map.get("unpin from quick access").copied(),
+        "pin to start" => map.get("unpin from start").copied(),
+        "add to favorites" => map.get("remove from favorites").copied(),
+        _ => None,
+    }
 }
 
 fn handle_reply_msg(
@@ -1170,36 +1263,35 @@ fn handle_reply_msg(
             if let Some(ico @ lynxmenu_protocol::MenuIcon::Ico(_)) = &hoisted.terminal_icon {
                 let _ = crate::shell_menu::terminal_icon(Some(ico.clone()));
             }
-            let Ok(g) = inner_arc.lock() else {
+            let Ok(mut g) = inner_arc.lock() else {
                 return;
             };
-            let Some((last_seq, ref target, can_paste)) = g.last_target else {
+            let Some((last_seq, target, can_paste)) = g.last_target.clone() else {
                 return;
             };
             if last_seq != seq {
                 return;
             }
-            if target.selected.is_empty() {
-                crate::shell_menu::store_bg_slots_cache(
-                    target.is_desktop,
-                    &HoistedSlots {
-                        app_extensions: hoisted.app_extensions.clone(),
-                        ..Default::default()
-                    },
-                );
-            } else if target.selected.len() == 1 && !target.selected[0].is_dir() {
-                crate::shell_menu::store_primary_app_verb(
-                    &target.selected[0],
-                    hoisted.primary_app_verbs.first(),
-                );
-                crate::shell_menu::store_open_with_support(
-                    &target.selected[0],
-                    hoisted.open_with.is_some(),
-                );
+            shell_menu_cache::record_live(&target, &hoisted);
+            let live_map = index_live_items(&hoisted, &classic_items);
+
+            // If the user clicked a cached `t = 0 ms` item before live IContextMenu finished,
+            // resolve its real Win32 command ID and execute it immediately.
+            if let Some((pseq, label_path)) = g.pending_invoke.take()
+                && pseq == seq
+            {
+                if let Some(win32_id) = resolve_live_id(&live_map, &label_path) {
+                    invoke_active_host(&mut g, inner_arc, seq, win32_id);
+                } else if let Some(host) = g.active.as_mut() {
+                    let _ = host.send(&HostRequest::Release { seq });
+                }
+                return;
             }
+
             // Build hydrated menu in `lynx-menu.exe` so `target.view` (`open_icon`, view/sort
             // flags), active UI language, and direct ShellNew/SendTo caches stay intact.
-            let hydrated = build_menu_with_hoisted(target, can_paste, Some(hoisted.as_ref()));
+            let hydrated = build_menu_with_hoisted(&target, can_paste, Some(hoisted.as_ref()));
+            g.last_live_items = Some((seq, live_map));
             let active_lazy: Vec<String> = lazy_submenus
                 .into_iter()
                 .filter(|l| {
@@ -1214,15 +1306,12 @@ fn handle_reply_msg(
                 lazy_submenus: active_lazy,
             });
         }
-        Reply::Sources {
-            seq,
-            items: _,
-            send_to,
-        } => {
-            if let Some(targets) = send_to
+        Reply::SendTo { seq, targets } => {
+            if !targets.is_empty()
                 && let Ok(mut g) = inner_arc.lock()
             {
                 shell_send_to::store_cached_targets(targets.clone());
+                shell_menu_cache::record_send_to(&targets);
                 g.send_to_targets.insert(seq, targets.clone());
                 let _ = g.send_to_tx.send_blocking(SendToUpdate { seq, targets });
             }
@@ -1244,7 +1333,12 @@ fn handle_reply_msg(
                 });
             }
         }
-        Reply::Warm | Reply::Warming(_) | Reply::Stuck { .. } | Reply::Invoked => {}
+        Reply::Warm
+        | Reply::Warming(_)
+        | Reply::WarmedKind { .. }
+        | Reply::WarmedSendTo { .. }
+        | Reply::Stuck { .. }
+        | Reply::Invoked => {}
     }
 }
 
@@ -1295,6 +1389,8 @@ mod tests {
             spare: None,
             next_id: 1,
             last_target: Some((7, target, false)),
+            pending_invoke: None,
+            last_live_items: None,
             send_to_targets: HashMap::new(),
             update_tx,
             submenu_tx,
@@ -1340,5 +1436,58 @@ mod tests {
             e,
             MenuEntry::Item { label, mnemonic: Some('n'), .. } if label == "Edit with Notepad++"
         )));
+    }
+
+    #[test]
+    fn fast_click_resolver_matches_nested_and_toggle_labels() {
+        let hoisted = HoistedSlots {
+            primary_app_verbs: vec![MenuEntry::Item {
+                id: CMD_SHELL_EXT_BASE + 12,
+                label: "Edit with Notepad++".into(),
+                shortcut: None,
+                disabled: false,
+                checked: false,
+                radio: false,
+                icon: None,
+                mnemonic: Some('n'),
+            }],
+            open_with: Some(MenuEntry::Submenu {
+                label: "Open with".into(),
+                disabled: false,
+                children: vec![MenuEntry::Item {
+                    id: CMD_SHELL_EXT_BASE + 34,
+                    label: "Notepad".into(),
+                    shortcut: None,
+                    disabled: false,
+                    checked: false,
+                    radio: false,
+                    icon: None,
+                    mnemonic: None,
+                }],
+                icon: None,
+                mnemonic: None,
+            }),
+            pin_quick_access: Some(MenuEntry::Item {
+                id: CMD_SHELL_EXT_BASE + 56,
+                label: "Unpin from Quick access".into(),
+                shortcut: None,
+                disabled: false,
+                checked: false,
+                radio: false,
+                icon: None,
+                mnemonic: None,
+            }),
+            share_id: Some(CMD_SHELL_EXT_BASE + 78),
+            ..Default::default()
+        };
+
+        let map = index_live_items(&hoisted, &[]);
+        assert_eq!(resolve_live_id(&map, "edit with notepad++"), Some(12));
+        assert_eq!(
+            resolve_live_id(&map, &format!("open with{}notepad", shell_menu_cache::PATH_SEP)),
+            Some(34)
+        );
+        assert_eq!(resolve_live_id(&map, "pin to quick access"), Some(56));
+        assert_eq!(resolve_live_id(&map, "share"), Some(78));
     }
 }

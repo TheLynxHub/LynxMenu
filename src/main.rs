@@ -13,6 +13,7 @@ mod popup_menu;
 mod registry;
 mod shell_host;
 mod shell_menu;
+mod shell_menu_cache;
 mod shell_new;
 mod shell_send_to;
 mod shell_sources;
@@ -1112,6 +1113,7 @@ impl LynxMenuApp {
             };
 
             let menu = shell_menu::build_instant_menu(&target, can_paste);
+            let cached_labels = menu.cached_labels;
             let (ui_reply_tx, ui_reply_rx) = mpsc::sync_channel::<u32>(1);
 
             let mut started_ok = false;
@@ -1148,7 +1150,13 @@ impl LynxMenuApp {
             cx.background_executor()
                 .spawn(async move {
                     let selected = ui_reply_rx.recv().unwrap_or(0);
-                    shell_menu::execute_action(selected, seq, &target, &backend_exec);
+                    shell_menu::execute_action(
+                        selected,
+                        seq,
+                        &target,
+                        &cached_labels,
+                        &backend_exec,
+                    );
                 })
                 .await;
         })

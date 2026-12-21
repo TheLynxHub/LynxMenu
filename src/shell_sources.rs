@@ -4,6 +4,8 @@
 //! - Respects `Shell Extensions\Blocked` (HKLM + HKCU, cached 5 minutes).
 //! - Provides shared, zero-dependency registry & XML helpers reused by `shell_new.rs`.
 
+#![allow(dead_code)]
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
