@@ -1327,6 +1327,11 @@ fn handle_reply_msg(
                 learned::record_slow_submenu(&norm_label);
             }
             if let Ok(g) = inner_arc.lock() {
+                if !children.is_empty()
+                    && let Some((_, target, _)) = g.last_target.as_ref().filter(|(s, _, _)| *s == seq)
+                {
+                    shell_menu_cache::record_submenu_children(target, &norm_label, &children);
+                }
                 let _ = g.submenu_tx.send_blocking(LazySubmenuUpdate {
                     seq,
                     norm_label,

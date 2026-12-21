@@ -276,6 +276,57 @@ pub(crate) fn record_live(target: &ExplorerTarget, hoisted: &HoistedSlots) {
     record_for_key(&key, hoisted, true);
 }
 
+/// Records lazily populated submenu children (e.g. PowerToys `New+`) into the cached snapshot
+/// for `target` so items moved out of deferred submenus stay visible on the next right-click.
+pub(crate) fn record_submenu_children(
+    target: &ExplorerTarget,
+    norm_label: &str,
+    children: &[MenuEntry],
+) {
+    if norm_label.is_empty()
+        || children.is_empty()
+        || (children.len() == 1 && is_loading_placeholder_entry(&children[0]))
+    {
+        return;
+    }
+    let key = cache_key_for_target(target);
+    let changed = {
+        let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(state) = guard.as_mut() else {
+            return;
+        };
+        let Some(idx) = state.kinds.iter().position(|k| k.key == key) else {
+            return;
+        };
+        let mut snap = state.kinds[idx].clone();
+        let next_children: Vec<CachedEntry> = children
+            .iter()
+            .filter_map(|c| to_cached_entry(c, &mut state.icons, 1))
+            .collect();
+        if next_children.is_empty() {
+            return;
+        }
+        let mut updated = false;
+        updated |= replace_cached_submenu_children(&mut snap.drive_actions, norm_label, &next_children);
+        updated |= replace_cached_submenu_children(&mut snap.primary_app_verbs, norm_label, &next_children);
+        updated |= replace_cached_submenu_children(&mut snap.app_extensions, norm_label, &next_children);
+        if let Some(ow) = snap.open_with.as_mut() {
+            updated |= replace_cached_submenu_children(std::slice::from_mut(ow), norm_label, &next_children);
+        }
+        if let Some(ct) = snap.compress_to.as_mut() {
+            updated |= replace_cached_submenu_children(std::slice::from_mut(ct), norm_label, &next_children);
+        }
+        if updated {
+            state.kinds[idx] = snap;
+            state.dirty = true;
+        }
+        updated
+    };
+    if changed {
+        save_soon();
+    }
+}
+
 /// Seeds startup warm-up results for a stand-in `key` (`.txt`, `folder`, etc.) ONLY if that key
 /// is not already cached from a real right-click (stand-in 0-byte files can lack real verbs).
 pub(crate) fn record_warmed(key: &str, hoisted: &HoistedSlots) {
@@ -452,6 +503,8 @@ impl CacheState {
         }
 
         if let Some(pos) = self.kinds.iter().position(|k| k.key == key) {
+            let mut snap = snap;
+            preserve_kind_submenu_children(&mut snap, &self.kinds[pos]);
             if self.kinds[pos] == snap {
                 // Move to front only when far back in the LRU so repeated right-clicks stay zero-write.
                 if is_user_click && pos >= 8 {
@@ -627,6 +680,65 @@ fn is_loading_placeholder_entry(entry: &MenuEntry) -> bool {
             ..
         }
     )
+}
+
+fn replace_cached_submenu_children(
+    entries: &mut [CachedEntry],
+    norm_label: &str,
+    next_children: &[CachedEntry],
+) -> bool {
+    let mut changed = false;
+    for entry in entries.iter_mut() {
+        if let CachedEntry::Submenu {
+            label, children, ..
+        } = entry
+        {
+            if normalize_label(label) == norm_label {
+                if children.as_slice() != next_children {
+                    *children = next_children.to_vec();
+                    changed = true;
+                }
+            } else if replace_cached_submenu_children(children, norm_label, next_children) {
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn preserve_list_submenu_children(new_entries: &mut [CachedEntry], old_entries: &[CachedEntry]) {
+    for entry in new_entries.iter_mut() {
+        if let CachedEntry::Submenu {
+            label, children, ..
+        } = entry
+        {
+            let norm = normalize_label(label);
+            if let Some(CachedEntry::Submenu {
+                children: old_children,
+                ..
+            }) = old_entries.iter().find(|e| {
+                matches!(e, CachedEntry::Submenu { label: ol, .. } if normalize_label(ol) == norm)
+            }) {
+                if children.is_empty() && !old_children.is_empty() {
+                    *children = old_children.clone();
+                } else if !children.is_empty() && !old_children.is_empty() {
+                    preserve_list_submenu_children(children, old_children);
+                }
+            }
+        }
+    }
+}
+
+fn preserve_kind_submenu_children(new_snap: &mut KindSnapshot, old_snap: &KindSnapshot) {
+    preserve_list_submenu_children(&mut new_snap.drive_actions, &old_snap.drive_actions);
+    preserve_list_submenu_children(&mut new_snap.primary_app_verbs, &old_snap.primary_app_verbs);
+    preserve_list_submenu_children(&mut new_snap.app_extensions, &old_snap.app_extensions);
+    if let (Some(nw), Some(ow)) = (new_snap.open_with.as_mut(), old_snap.open_with.as_ref()) {
+        preserve_list_submenu_children(std::slice::from_mut(nw), std::slice::from_ref(ow));
+    }
+    if let (Some(nc), Some(oc)) = (new_snap.compress_to.as_mut(), old_snap.compress_to.as_ref()) {
+        preserve_list_submenu_children(std::slice::from_mut(nc), std::slice::from_ref(oc));
+    }
 }
 
 fn to_cached_entry(
@@ -1067,5 +1179,63 @@ mod tests {
             view: crate::shell_menu::ViewSnapshot::default(),
         };
         assert_eq!(cache_key_for_target(&folder), "folder");
+    }
+
+    #[test]
+    fn record_submenu_children_survives_deferred_live_refresh() {
+        let desktop = ExplorerTarget {
+            folder: PathBuf::from(r"C:\Users\Test\Desktop"),
+            selected: Vec::new(),
+            is_desktop: true,
+            defview_hwnd: 0,
+            top_hwnd: 0,
+            source_hwnd: 0,
+            lparam: 0,
+            view: crate::shell_menu::ViewSnapshot::default(),
+        };
+        let initial = HoistedSlots {
+            app_extensions: vec![MenuEntry::Submenu {
+                label: "New+".into(),
+                disabled: false,
+                children: vec![loading_placeholder()],
+                icon: None,
+                mnemonic: None,
+            }],
+            ..Default::default()
+        };
+        record_live(&desktop, &initial);
+        record_submenu_children(
+            &desktop,
+            "new+",
+            &[MenuEntry::Item {
+                id: 0x10050,
+                label: "DownloadList.txt".into(),
+                shortcut: None,
+                disabled: false,
+                checked: false,
+                radio: false,
+                icon: None,
+                mnemonic: None,
+            }],
+        );
+        // Subsequent deferred live reply must not wipe cached `New+` children.
+        record_live(&desktop, &initial);
+
+        let preview = lookup_preview(&desktop).expect("cached desktop preview");
+        let new_plus = preview
+            .hoisted
+            .app_extensions
+            .iter()
+            .find_map(|e| match e {
+                MenuEntry::Submenu {
+                    label, children, ..
+                } if label == "New+" => Some(children),
+                _ => None,
+            })
+            .expect("New+ submenu in preview");
+        assert!(new_plus.iter().any(|e| matches!(
+            e,
+            MenuEntry::Item { label, .. } if label == "DownloadList.txt"
+        )));
     }
 }

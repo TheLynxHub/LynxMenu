@@ -2541,6 +2541,105 @@ fn render_icon_slot(
         .into_any_element()
 }
 
+fn is_placeholder_only(children: &[MenuEntry]) -> bool {
+    children.is_empty()
+        || (children.len() == 1
+            && matches!(
+                children[0],
+                MenuEntry::Item {
+                    id: 0,
+                    disabled: true,
+                    ..
+                }
+            ))
+}
+
+fn find_submenu_children<'a>(entries: &'a [MenuEntry], norm_label: &str) -> Option<&'a [MenuEntry]> {
+    for entry in entries {
+        if let MenuEntry::Submenu {
+            label, children, ..
+        } = entry
+        {
+            if crate::shell_menu::normalize_label(label) == norm_label {
+                return Some(children.as_slice());
+            }
+            if let Some(found) = find_submenu_children(children, norm_label) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn contains_moved_key(
+    entries: &[MenuEntry],
+    item_moves: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    entries.iter().any(|entry| match entry {
+        MenuEntry::Separator => false,
+        MenuEntry::Item { label, .. } => {
+            item_moves.contains_key(&crate::config::normalize_item_key(label))
+        }
+        MenuEntry::Submenu {
+            label, children, ..
+        } => {
+            item_moves.contains_key(&crate::config::normalize_item_key(label))
+                || contains_moved_key(children, item_moves)
+        }
+    })
+}
+
+fn replace_placeholder_submenu_children(
+    entries: &mut [MenuEntry],
+    norm_label: &str,
+    cached_children: &[MenuEntry],
+) -> bool {
+    for entry in entries.iter_mut() {
+        if let MenuEntry::Submenu {
+            label, children, ..
+        } = entry
+        {
+            if crate::shell_menu::normalize_label(label) == norm_label {
+                if is_placeholder_only(children) {
+                    *children = cached_children.to_vec();
+                    return true;
+                }
+                return false;
+            }
+            if replace_placeholder_submenu_children(children, norm_label, cached_children) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Preserves cached children of deferred lazy submenus when they contain items moved by the user
+/// and returns those submenu labels so the caller can hydrate live Win32 IDs in the background.
+fn hydrate_lazy_submenus_for_moves(
+    raw_items: &mut [MenuEntry],
+    prev_raw: &[MenuEntry],
+    lazy_submenus: &std::collections::HashSet<String>,
+    item_moves: &std::collections::BTreeMap<String, String>,
+) -> Vec<String> {
+    if item_moves.is_empty() || lazy_submenus.is_empty() {
+        return Vec::new();
+    }
+    let mut to_fill = Vec::new();
+    for norm in lazy_submenus {
+        let Some(cached) = find_submenu_children(prev_raw, norm) else {
+            continue;
+        };
+        if is_placeholder_only(cached) || !contains_moved_key(cached, item_moves) {
+            continue;
+        }
+        if replace_placeholder_submenu_children(raw_items, norm, cached) {
+            to_fill.push(norm.clone());
+        }
+    }
+    to_fill
+}
+
 enum SessionMode {
     Hidden,
     Ready {
@@ -2952,6 +3051,24 @@ impl PopupCoordinator {
             SessionMode::Ready { menu_context, .. } => menu_context.clone(),
             _ => String::new(),
         };
+        let auto_fill_lazy = match &self.mode {
+            SessionMode::Ready {
+                seq: current_seq,
+                levels,
+                ..
+            } if *current_seq == seq => levels
+                .first()
+                .map(|r| {
+                    hydrate_lazy_submenus_for_moves(
+                        &mut raw_items,
+                        &r.raw_items,
+                        &self.lazy_submenus,
+                        &profile.item_moves,
+                    )
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
         let items = crate::config::apply_menu_layout_for_context(
             raw_items.clone(),
             &profile,
@@ -3176,6 +3293,13 @@ impl PopupCoordinator {
         if let Some((x, y, w, h, s)) = reposition_level1 {
             self.queue_show_panel(1, x, y, w, h, s, false, cx);
         }
+        for norm in auto_fill_lazy {
+            if self.lazy_requested.insert(norm.clone())
+                && let Some(cb) = self.on_fill_submenu.clone()
+            {
+                cb(seq, norm, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -3340,6 +3464,9 @@ impl PopupCoordinator {
         let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
         let edit_mode = self.edit_mode;
         let mut updated_open_child: Option<(usize, i32, i32, i32, i32, f32)> = None;
+        let rebuild_for_layout =
+            self.profile.has_layout_customizations() && self.drag_state.is_none();
+        let mut updated_raw = false;
         {
             let Self {
                 mode, icon_cache, ..
@@ -3379,45 +3506,55 @@ impl PopupCoordinator {
                 changed
             }
 
-            for lvl in levels.iter_mut() {
-                let mut changed = replace_submenu_children(&mut lvl.raw_items, norm_label, &children);
-                changed |= replace_submenu_children(&mut lvl.items, norm_label, &children);
-                if changed {
-                    lvl.images = build_level_images(icon_cache, &lvl.items, cx);
-                    lvl.version = next_ver;
+            if rebuild_for_layout {
+                for lvl in levels.iter_mut() {
+                    updated_raw |= replace_submenu_children(&mut lvl.raw_items, norm_label, &children);
+                }
+            } else {
+                for lvl in levels.iter_mut() {
+                    let mut changed = replace_submenu_children(&mut lvl.raw_items, norm_label, &children);
+                    changed |= replace_submenu_children(&mut lvl.items, norm_label, &children);
+                    if changed {
+                        lvl.images = build_level_images(icon_cache, &lvl.items, cx);
+                        lvl.version = next_ver;
+                    }
+                }
+                for (lvl_idx, child) in levels.iter_mut().enumerate().skip(1) {
+                    if child
+                        .submenu_label
+                        .as_deref()
+                        .is_some_and(|l| crate::shell_menu::normalize_label(l) == norm_label)
+                    {
+                        let metrics = MenuMetrics::for_style(compact, menu_theme);
+                        child.items = children;
+                        child.images = build_level_images(icon_cache, &child.items, cx);
+                        child.version = next_ver;
+                        let w = (estimate_width(&[], &child.items, false, show_keycaps, menu_theme, edit_mode)
+                            * child.scale)
+                            .ceil() as i32;
+                        let h = (estimate_height_for_mode(
+                            &[],
+                            &child.items,
+                            max_menu_height(child.work, child.scale),
+                            metrics,
+                            false,
+                            false,
+                            false,
+                            compact,
+                        ) * child.scale)
+                            .ceil() as i32;
+                        let (rx, ry, _) =
+                            place_rect(child.rect.0, child.rect.1, w, h, child.work, 0, None);
+                        child.rect = (rx, ry, w, h);
+                        updated_open_child = Some((lvl_idx, rx, ry, w, h, child.scale));
+                        break;
+                    }
                 }
             }
-            for (lvl_idx, child) in levels.iter_mut().enumerate().skip(1) {
-                if child
-                    .submenu_label
-                    .as_deref()
-                    .is_some_and(|l| crate::shell_menu::normalize_label(l) == norm_label)
-                {
-                    let metrics = MenuMetrics::for_style(compact, menu_theme);
-                    child.items = children;
-                    child.images = build_level_images(icon_cache, &child.items, cx);
-                    child.version = next_ver;
-                    let w = (estimate_width(&[], &child.items, false, show_keycaps, menu_theme, edit_mode)
-                        * child.scale)
-                        .ceil() as i32;
-                    let h = (estimate_height_for_mode(
-                        &[],
-                        &child.items,
-                        max_menu_height(child.work, child.scale),
-                        metrics,
-                        false,
-                        false,
-                        false,
-                        compact,
-                    ) * child.scale)
-                        .ceil() as i32;
-                    let (rx, ry, _) =
-                        place_rect(child.rect.0, child.rect.1, w, h, child.work, 0, None);
-                    child.rect = (rx, ry, w, h);
-                    updated_open_child = Some((lvl_idx, rx, ry, w, h, child.scale));
-                    break;
-                }
-            }
+        }
+        if updated_raw {
+            self.rebuild_levels_from_raw(cx);
+            return;
         }
         cx.notify();
         if let Some((lvl, x, y, w, h, scale)) = updated_open_child {
@@ -8607,5 +8744,61 @@ mod tests {
         let (_fx, fy, _, _) =
             place_edit_pill_rect((100, 735, 220, 300), 1.0, work, false, true, 108.0);
         assert_eq!(fy + h / 2, 735);
+    }
+
+    #[test]
+    fn hydrate_lazy_submenus_preserves_moved_item_for_root_outside_edit_mode() {
+        let mut profile = crate::config::MenuProfile::default();
+        profile
+            .item_moves
+            .insert("downloadlist.txt".into(), String::new());
+
+        let cached_raw = vec![MenuEntry::Submenu {
+            label: "App extensions".into(),
+            disabled: false,
+            children: vec![MenuEntry::Submenu {
+                label: "New+".into(),
+                disabled: false,
+                children: vec![MenuEntry::Item {
+                    id: 0x20001,
+                    label: "DownloadList.txt".into(),
+                    shortcut: None,
+                    disabled: false,
+                    checked: false,
+                    radio: false,
+                    icon: None,
+                    mnemonic: None,
+                }],
+                icon: None,
+                mnemonic: None,
+            }],
+            icon: None,
+            mnemonic: None,
+        }];
+        let mut live_raw = vec![MenuEntry::Submenu {
+            label: "App extensions".into(),
+            disabled: false,
+            children: vec![MenuEntry::Submenu {
+                label: "New+".into(),
+                disabled: false,
+                children: vec![crate::shell_menu::loading_placeholder()],
+                icon: None,
+                mnemonic: None,
+            }],
+            icon: None,
+            mnemonic: None,
+        }];
+        let lazy: std::collections::HashSet<String> = ["new+".into()].into_iter().collect();
+
+        let to_fill =
+            hydrate_lazy_submenus_for_moves(&mut live_raw, &cached_raw, &lazy, &profile.item_moves);
+        assert_eq!(to_fill, vec!["new+".to_string()]);
+
+        let laid_out =
+            crate::config::apply_menu_layout_for_context(live_raw, &profile, "desktop_bg", false);
+        assert!(laid_out.iter().any(|e| matches!(
+            e,
+            MenuEntry::Item { label, .. } if label == "DownloadList.txt"
+        )));
     }
 }
