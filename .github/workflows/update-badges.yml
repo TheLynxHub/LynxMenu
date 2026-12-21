@@ -9,19 +9,31 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
 
 jobs:
   update-badges:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.BADGES_PUSH_TOKEN || github.token }}
 
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Generate badges
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: cargo run --release -p lynxmenu-badges
 
       - name: Commit updated badges if changed
+        env:
+          GH_TOKEN: ${{ secrets.BADGES_PUSH_TOKEN || github.token }}
         run: |
           if git diff --quiet readme/; then
             echo "No badge changes."
@@ -31,4 +43,15 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add readme/badge-*.svg readme/button-*.svg
           git commit -m "chore(readme): refresh badges"
-          git push
+          if git push origin HEAD:main; then
+            exit 0
+          fi
+          echo "Direct push to main rejected; opening or updating PR instead."
+          git push --force origin HEAD:refs/heads/chore/update-badges
+          if [ -z "$(gh pr list --base main --head chore/update-badges --state open --json number -q '.[0].number')" ]; then
+            gh pr create \
+              --base main \
+              --head chore/update-badges \
+              --title "chore(readme): refresh badges" \
+              --body "Automated README badge refresh (fallback because \`main\` is protected)."
+          fi

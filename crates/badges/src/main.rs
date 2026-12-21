@@ -28,6 +28,10 @@ struct CommunityButton {
 struct GitHubRelease {
     tag_name: Option<String>,
     published_at: Option<String>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
     assets: Option<Vec<GitHubAsset>>,
 }
 
@@ -374,28 +378,12 @@ fn format_relative_date(iso: &str, now_days: i64) -> String {
     }
 }
 
-fn fetch_latest_release(repo: &str) -> Option<LiveReleaseStats> {
-    // shortcut: uses system curl to avoid async HTTP crate bloat; preinstalled on Windows 11 and Ubuntu CI.
-    let output = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--max-time",
-            "5",
-            "-H",
-            "User-Agent: LynxMenu-Badges",
-            "-H",
-            "Accept: application/vnd.github.v3+json",
-            &format!("https://api.github.com/repos/{repo}/releases"),
-        ])
-        .output()
-        .ok()?;
-
-    if !output.status.success() {
-        return None;
-    }
-
-    let releases: Vec<GitHubRelease> = serde_json::from_slice(&output.stdout).ok()?;
-    let latest = releases.first()?;
+fn release_stats_from_list(
+    releases: &[GitHubRelease],
+    now_days: i64,
+) -> Option<LiveReleaseStats> {
+    // Authenticated /releases includes drafts; skip drafts and prereleases for the latest badge.
+    let latest = releases.iter().find(|r| !r.draft && !r.prerelease)?;
 
     let version = match latest.tag_name.as_deref().filter(|s| !s.is_empty()) {
         Some(tag) if tag.starts_with('v') || tag.starts_with('V') => format!("V{}", &tag[1..]),
@@ -403,11 +391,6 @@ fn fetch_latest_release(repo: &str) -> Option<LiveReleaseStats> {
         None => "V0.1.0".into(),
     };
 
-    let now_days = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_secs() as i64
-        / 86_400;
     let date = latest
         .published_at
         .as_deref()
@@ -416,6 +399,7 @@ fn fetch_latest_release(repo: &str) -> Option<LiveReleaseStats> {
 
     let total: u64 = releases
         .iter()
+        .filter(|r| !r.draft)
         .flat_map(|r| r.assets.as_deref().unwrap_or(&[]))
         .filter_map(|a| a.download_count)
         .sum();
@@ -425,6 +409,44 @@ fn fetch_latest_release(repo: &str) -> Option<LiveReleaseStats> {
         date,
         downloads: format_downloads(total),
     })
+}
+
+fn fetch_latest_release(repo: &str) -> Option<LiveReleaseStats> {
+    // shortcut: uses system curl to avoid async HTTP crate bloat; preinstalled on Windows 11 and Ubuntu CI.
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-fsSL",
+        "--max-time",
+        "5",
+        "-H",
+        "User-Agent: LynxMenu-Badges",
+        "-H",
+        "Accept: application/vnd.github.v3+json",
+    ]);
+    if let Some(token) = std::env::var("GITHUB_TOKEN")
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty() && !t.contains(['\r', '\n']))
+    {
+        cmd.args(["-H", &format!("Authorization: Bearer {token}")]);
+    }
+    let output = cmd
+        .arg(format!("https://api.github.com/repos/{repo}/releases"))
+        .output()
+        .ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+
+    let releases: Vec<GitHubRelease> = serde_json::from_slice(&output.stdout).ok()?;
+    let now_days = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64
+        / 86_400;
+
+    release_stats_from_list(&releases, now_days)
 }
 
 fn slug(label: &str) -> String {
@@ -502,5 +524,51 @@ mod tests {
     fn escapes_xml_and_slugs_labels() {
         assert_eq!(escape_xml("a<b>&\"c'"), "a&lt;b&gt;&amp;&quot;c&apos;");
         assert_eq!(slug("Windows 11"), "windows-11");
+    }
+
+    #[test]
+    fn skips_drafts_and_prereleases_for_latest_version() {
+        let today = days_from_civil(2026, 12, 20);
+        let releases = vec![
+            GitHubRelease {
+                tag_name: Some("next".into()),
+                published_at: None,
+                draft: true,
+                prerelease: false,
+                assets: Some(vec![GitHubAsset {
+                    download_count: Some(99),
+                }]),
+            },
+            GitHubRelease {
+                tag_name: Some("v0.2.0-beta.1".into()),
+                published_at: Some("2026-12-20T08:00:00Z".into()),
+                draft: false,
+                prerelease: true,
+                assets: Some(vec![GitHubAsset {
+                    download_count: Some(10),
+                }]),
+            },
+            GitHubRelease {
+                tag_name: Some("v0.1.0".into()),
+                published_at: Some("2026-12-19T10:00:00Z".into()),
+                draft: false,
+                prerelease: false,
+                assets: Some(vec![
+                    GitHubAsset {
+                        download_count: Some(40),
+                    },
+                    GitHubAsset {
+                        download_count: Some(5),
+                    },
+                ]),
+            },
+        ];
+
+        let stats = release_stats_from_list(&releases, today).expect("stable release exists");
+        assert_eq!(stats.version, "V0.1.0");
+        assert_eq!(stats.date, "yesterday");
+        assert_eq!(stats.downloads, "55");
+
+        assert!(release_stats_from_list(&releases[..2], today).is_none());
     }
 }
