@@ -9,16 +9,38 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    GetSystemMetrics, HICON, IMAGE_ICON, LR_SHARED, LoadImageW, PostMessageW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow,
-    TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    FindWindowW, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowThreadProcessId, HICON,
+    IMAGE_ICON, LR_SHARED, LoadImageW, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, TranslateMessage,
+    WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+    WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::PCWSTR;
 
+const TRAY_WINDOW_CLASS: &str = "LynxMenuTrayWindow";
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const WM_UPDATE_TRAY: u32 = WM_APP + 2;
+const WM_SHOW_WINDOW: u32 = WM_APP + 3;
+
+/// Signals an already-running LynxMenu instance to restore and focus its main window.
+pub fn notify_existing_instance() {
+    let class_name = wide_null(TRAY_WINDOW_CLASS);
+    let Ok(hwnd) = (unsafe { FindWindowW(PCWSTR(class_name.as_ptr()), PCWSTR::null()) }) else {
+        return;
+    };
+    if hwnd.is_invalid() {
+        return;
+    }
+    let mut pid = 0u32;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&raw mut pid));
+        if pid != 0 {
+            let _ = AllowSetForegroundWindow(pid);
+        }
+        let _ = PostMessageW(Some(hwnd), WM_SHOW_WINDOW, WPARAM(0), LPARAM(0));
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayEvent {
@@ -211,6 +233,10 @@ unsafe extern "system" fn tray_wnd_proc(
                 modify_tray_icon(hwnd, state);
                 return LRESULT(0);
             }
+            WM_SHOW_WINDOW => {
+                let _ = state.shared.tx.try_send(TrayEvent::ShowWindow);
+                return LRESULT(0);
+            }
             WM_TRAY_CALLBACK => {
                 let event = lparam.0 as u32;
                 if event == WM_LBUTTONUP || event == WM_LBUTTONDBLCLK {
@@ -256,7 +282,7 @@ fn run_tray_loop(shared: Arc<TrayShared>, hwnd_out: Arc<AtomicIsize>) {
         let Ok(hinstance) = GetModuleHandleW(None) else {
             return;
         };
-        let class_name = wide_null("LynxMenuTrayWindow");
+        let class_name = wide_null(TRAY_WINDOW_CLASS);
         let wc = WNDCLASSW {
             lpfnWndProc: Some(tray_wnd_proc),
             hInstance: hinstance.into(),

@@ -38,12 +38,13 @@ use gpui_kit::{
 };
 use lynxmenu_protocol::{MenuEntry, MenuRequest, TPM_ALIGN_BOTTOM};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic, LR_DEFAULTSIZE, LR_SHARED,
@@ -2095,6 +2096,28 @@ impl Render for LynxMenuApp {
     }
 }
 
+struct SingleInstanceGuard(HANDLE);
+
+impl SingleInstanceGuard {
+    fn acquire(name: &str) -> Option<Self> {
+        let name_w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let handle = unsafe { CreateMutexW(None, false, PCWSTR(name_w.as_ptr())) }.ok()?;
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            let _ = unsafe { CloseHandle(handle) };
+            return None;
+        }
+        Some(Self(handle))
+    }
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
 fn main() {
     if std::env::args_os()
         .nth(1)
@@ -2108,6 +2131,12 @@ fn main() {
         installer::run_entrypoint(opts);
         return;
     }
+
+    // Prevent duplicate GUI/pipe instances in the same Windows session and focus the existing window.
+    let Some(_instance_guard) = SingleInstanceGuard::acquire("Local\\LynxMenuSingleInstance") else {
+        tray::notify_existing_instance();
+        return;
+    };
 
     // Clean up any downloaded setup files and unlocked `.old.<pid>` DLLs from prior updates.
     updater::cleanup_temp_updates();
@@ -2161,4 +2190,25 @@ fn main() {
             })
             .detach_and_log_err(cx);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SingleInstanceGuard;
+
+    #[test]
+    fn single_instance_guard_blocks_duplicate_until_dropped() {
+        let name = format!("Local\\LynxMenuSingleInstanceTest-{}", std::process::id());
+        let first = SingleInstanceGuard::acquire(&name);
+        assert!(first.is_some(), "first acquisition should succeed");
+        assert!(
+            SingleInstanceGuard::acquire(&name).is_none(),
+            "second acquisition while held should return None"
+        );
+        drop(first);
+        assert!(
+            SingleInstanceGuard::acquire(&name).is_some(),
+            "acquisition after drop should succeed again"
+        );
+    }
 }
