@@ -229,6 +229,7 @@ pub enum MenuIconKind {
     MonitorDot,
     TvMinimal,
     Square,
+    Maximize,
     Frame,
     Crop,
     List,
@@ -282,7 +283,7 @@ macro_rules! solar_path_for_style {
 
 impl MenuIconKind {
     #[cfg(test)]
-    pub const ALL: [Self; 62] = [
+    pub const ALL: [Self; 63] = [
         Self::LayoutGrid,
         Self::ArrowUpDown,
         Self::ImagePlay,
@@ -319,6 +320,7 @@ impl MenuIconKind {
         Self::MonitorDot,
         Self::TvMinimal,
         Self::Square,
+        Self::Maximize,
         Self::Frame,
         Self::Crop,
         Self::List,
@@ -386,6 +388,7 @@ impl MenuIconKind {
             "monitor-dot" => Self::MonitorDot,
             "tv-minimal" => Self::TvMinimal,
             "square" => Self::Square,
+            "maximize" => Self::Maximize,
             "frame" => Self::Frame,
             "crop" => Self::Crop,
             "list" => Self::List,
@@ -461,7 +464,7 @@ impl MenuIconKind {
             "move" => Self::Move,
             "size" => Self::Scaling,
             "minimize" => Self::Minus,
-            "maximize" => Self::Square,
+            "maximize" => Self::Maximize,
             "close" => Self::X,
             "format" => Self::DiskFormat,
             "eject" => Self::Eject,
@@ -507,7 +510,7 @@ impl MenuIconKind {
             Self::Monitor => IconName::Monitor,
             Self::MonitorDot => IconName::MonitorDot,
             Self::TvMinimal => IconName::TvMinimal,
-            Self::Square => IconName::Square,
+            Self::Square | Self::Maximize => IconName::Square,
             Self::Frame => IconName::Frame,
             Self::Crop => IconName::Crop,
             Self::List => IconName::List,
@@ -574,7 +577,7 @@ impl MenuIconKind {
             Self::Monitor => solar_path_for_style!(style, "monitor"),
             Self::MonitorDot => solar_path_for_style!(style, "monitor-check"),
             Self::TvMinimal => solar_path_for_style!(style, "display"),
-            Self::Square => solar_path_for_style!(style, "stop"),
+            Self::Square | Self::Maximize => solar_path_for_style!(style, "stop"),
             Self::Frame => solar_path_for_style!(style, "frame"),
             Self::Crop => solar_path_for_style!(style, "crop"),
             Self::List => solar_path_for_style!(style, "list"),
@@ -643,6 +646,7 @@ impl MenuIconKind {
             Self::MonitorDot => "icons/pixelarticons/monitor.svg",
             Self::TvMinimal => "icons/pixelarticons/device-tv.svg",
             Self::Square => "icons/pixelarticons/checkbox-on.svg",
+            Self::Maximize => "icons/pixelarticons/app-windows.svg",
             Self::Frame => "icons/pixelarticons/frame.svg",
             Self::Crop => "icons/pixelarticons/crop.svg",
             Self::List => "icons/pixelarticons/list.svg",
@@ -719,7 +723,6 @@ impl MenuIconKind {
             Self::Rows3 => "windows.iconsize.content.svg",
             Self::Ellipsis => "windows.otheractionsflyout.svg",
             Self::Folder => "FolderWithLines.svg",
-            Self::X => "windows.close.svg",
             Self::DiskFormat => "windows.diskformat.svg",
             Self::Eject => "windows.eject.svg",
             Self::DisconnectDrive => "windows.disconnectnetworkdrive.svg",
@@ -762,7 +765,7 @@ impl MenuIconKind {
             Self::FolderPlus => "\u{E8F4}",
             Self::FileText => "\u{E8A5}",
             Self::Monitor | Self::MonitorDot | Self::TvMinimal => "\u{E7F4}",
-            Self::Square => "\u{E922}",
+            Self::Square | Self::Maximize => "\u{E922}",
             Self::Frame => "\u{E80A}",
             Self::Crop => "\u{E7A8}",
             Self::List => "\u{EA37}",
@@ -789,6 +792,17 @@ impl MenuIconKind {
             Self::DiskFormat => "\u{EDA2}",
             Self::Eject => "\u{E836}",
             Self::DisconnectDrive => "\u{E8CD}",
+        }
+    }
+
+    /// Optical scale factor for `Segoe Fluent Icons` glyphs that fill the entire em box
+    /// (window caption icons like `ChromeClose`/`ChromeMaximize` are authored for ~0.75× em).
+    pub const fn windows_fluent_glyph_scale(self) -> f32 {
+        match self {
+            Self::Minimize2 | Self::Move | Self::Scaling | Self::Minus | Self::Maximize | Self::X => {
+                0.75
+            }
+            _ => 1.0,
         }
     }
 }
@@ -1094,6 +1108,7 @@ pub fn render_menu_icon(
                     el.into_any_element()
                 }
             } else if let Some(font) = windows_fluent_font_family(cx) {
+                let glyph_size = size * kind.windows_fluent_glyph_scale();
                 div()
                     .size(size)
                     .flex()
@@ -1101,8 +1116,8 @@ pub fn render_menu_icon(
                     .items_center()
                     .justify_center()
                     .font_family(font)
-                    .text_size(size)
-                    .line_height(size)
+                    .text_size(glyph_size)
+                    .line_height(glyph_size)
                     .text_color(color)
                     .child(kind.windows_fluent_glyph())
                     .into_any_element()
@@ -1307,5 +1322,22 @@ mod tests {
         assert_eq!(MenuIconKind::from_label("Undo Rename"), Some(MenuIconKind::Undo2));
         assert_eq!(MenuIconKind::from_label("Properties..."), Some(MenuIconKind::Wrench));
         assert_eq!(MenuIconKind::from_label("Close"), Some(MenuIconKind::X));
+        assert_eq!(MenuIconKind::from_label("Maximize"), Some(MenuIconKind::Maximize));
+        assert_eq!(MenuIconKind::Maximize.windows_explorer_svg_name(), None);
+        assert_eq!(MenuIconKind::X.windows_explorer_svg_name(), None);
+        assert_eq!(
+            MenuIconKind::Square.windows_explorer_svg_name(),
+            Some("windows.iconsize.medium.svg")
+        );
+        for kind in [
+            MenuIconKind::Minimize2,
+            MenuIconKind::Move,
+            MenuIconKind::Scaling,
+            MenuIconKind::Minus,
+            MenuIconKind::Maximize,
+            MenuIconKind::X,
+        ] {
+            assert!(kind.windows_fluent_glyph_scale() < 1.0);
+        }
     }
 }
