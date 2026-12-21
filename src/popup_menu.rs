@@ -2554,16 +2554,21 @@ fn is_placeholder_only(children: &[MenuEntry]) -> bool {
             ))
 }
 
-fn find_submenu_children<'a>(entries: &'a [MenuEntry], norm_label: &str) -> Option<&'a [MenuEntry]> {
+fn find_submenu_children_with_path<'a>(
+    entries: &'a [MenuEntry],
+    current_path: &str,
+    norm_label: &str,
+) -> Option<(String, &'a [MenuEntry])> {
     for entry in entries {
         if let MenuEntry::Submenu {
             label, children, ..
         } = entry
         {
+            let sub_path = crate::config::join_menu_path(current_path, label);
             if crate::shell_menu::normalize_label(label) == norm_label {
-                return Some(children.as_slice());
+                return Some((sub_path, children.as_slice()));
             }
-            if let Some(found) = find_submenu_children(children, norm_label) {
+            if let Some(found) = find_submenu_children_with_path(children, &sub_path, norm_label) {
                 return Some(found);
             }
         }
@@ -2573,18 +2578,25 @@ fn find_submenu_children<'a>(entries: &'a [MenuEntry], norm_label: &str) -> Opti
 
 fn contains_moved_key(
     entries: &[MenuEntry],
+    current_path: &str,
     item_moves: &std::collections::BTreeMap<String, String>,
 ) -> bool {
     entries.iter().any(|entry| match entry {
         MenuEntry::Separator => false,
         MenuEntry::Item { label, .. } => {
-            item_moves.contains_key(&crate::config::normalize_item_key(label))
+            let key = crate::config::normalize_item_key(label);
+            let item_path = crate::config::join_menu_path(current_path, label);
+            crate::config::item_move_target(item_moves, &item_path, &key)
+                .is_some_and(|dest| dest != current_path)
         }
         MenuEntry::Submenu {
             label, children, ..
         } => {
-            item_moves.contains_key(&crate::config::normalize_item_key(label))
-                || contains_moved_key(children, item_moves)
+            let key = crate::config::normalize_item_key(label);
+            let sub_path = crate::config::join_menu_path(current_path, label);
+            crate::config::item_move_target(item_moves, &sub_path, &key)
+                .is_some_and(|dest| dest != current_path)
+                || contains_moved_key(children, &sub_path, item_moves)
         }
     })
 }
@@ -2627,10 +2639,10 @@ fn hydrate_lazy_submenus_for_moves(
     }
     let mut to_fill = Vec::new();
     for norm in lazy_submenus {
-        let Some(cached) = find_submenu_children(prev_raw, norm) else {
+        let Some((sub_path, cached)) = find_submenu_children_with_path(prev_raw, "", norm) else {
             continue;
         };
-        if is_placeholder_only(cached) || !contains_moved_key(cached, item_moves) {
+        if is_placeholder_only(cached) || !contains_moved_key(cached, &sub_path, item_moves) {
             continue;
         }
         if replace_placeholder_submenu_children(raw_items, norm, cached) {
@@ -4825,9 +4837,12 @@ impl PopupCoordinator {
                     &target_sub_path,
                 );
             if !moved_custom {
-                self.profile
-                    .item_moves
-                    .insert(drag.key.clone(), target_sub_path.clone());
+                crate::config::record_item_move(
+                    &mut self.profile,
+                    &src_parent,
+                    &drag.key,
+                    &target_sub_path,
+                );
             }
             // Append inside target submenu order if it already has an explicit order.
             if let Some(ord) = self.profile.submenu_orders.get_mut(&target_sub_path) {
@@ -4875,9 +4890,12 @@ impl PopupCoordinator {
                     &dest_path,
                 );
             if !moved_custom {
-                self.profile
-                    .item_moves
-                    .insert(drag.key, dest_path.clone());
+                crate::config::record_item_move(
+                    &mut self.profile,
+                    &src_parent,
+                    &drag.key,
+                    &dest_path,
+                );
             }
             if dest_path.is_empty() {
                 self.profile.save_root_order(&menu_context, &dest_keys);

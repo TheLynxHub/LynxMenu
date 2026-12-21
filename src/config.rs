@@ -680,6 +680,65 @@ pub fn can_move_item(item_path: Option<&str>, target_path: &str) -> bool {
     }
 }
 
+/// Splits a normalized menu path into `(parent_path, label_key)`.
+fn split_menu_path(path: &str) -> (&str, &str) {
+    match path.rsplit_once(" > ") {
+        Some((parent, leaf)) => (parent, leaf),
+        None => ("", path),
+    }
+}
+
+/// Returns the target path for a moved entry at `item_path` with normalized label `label_key`.
+/// Exact path-qualified keys (`"parent > label"`) take precedence over legacy unqualified keys
+/// (`"label"`). Legacy unqualified keys skip `"open with"` so moving an app submenu never pulls
+/// its same-named `Open with` twin.
+pub fn item_move_target<'a>(
+    item_moves: &'a BTreeMap<String, String>,
+    item_path: &str,
+    label_key: &str,
+) -> Option<&'a str> {
+    if let Some(dest) = item_moves.get(item_path) {
+        return Some(dest.trim());
+    }
+    if item_path != label_key && !is_same_or_descendant_path("open with", item_path) {
+        return item_moves.get(label_key).map(|s| s.trim());
+    }
+    None
+}
+
+/// Records moving `key` from `src_parent` into `dest_path` using a path-qualified source key.
+/// If an existing move already placed `key` at `src_parent`, that rule is updated (or removed
+/// when returning the entry to its original parent).
+pub fn record_item_move(profile: &mut MenuProfile, src_parent: &str, key: &str, dest_path: &str) {
+    let src_p = normalize_item_key(src_parent);
+    let dest_p = normalize_item_key(dest_path);
+    let k_norm = normalize_item_key(key);
+    if k_norm.is_empty() {
+        return;
+    }
+
+    let existing_key = profile.item_moves.iter().find_map(|(k, dest)| {
+        let (_, leaf) = split_menu_path(k);
+        (leaf == k_norm && normalize_item_key(dest) == src_p).then(|| k.clone())
+    });
+    if let Some(orig_key) = existing_key {
+        let (orig_parent, _) = split_menu_path(&orig_key);
+        if orig_key.contains(" > ") && orig_parent == dest_p {
+            profile.item_moves.remove(&orig_key);
+        } else {
+            profile.item_moves.insert(orig_key, dest_p);
+        }
+        return;
+    }
+
+    let src_path = join_menu_path(&src_p, &k_norm);
+    if src_p == dest_p {
+        profile.item_moves.remove(&src_path);
+    } else {
+        profile.item_moves.insert(src_path, dest_p);
+    }
+}
+
 /// Replaces `old_prefix` at the start of a normalized menu path with `new_prefix`.
 fn remap_path_prefix(path: &str, old_prefix: &str, new_prefix: &str) -> Option<String> {
     let p = path.trim();
@@ -722,6 +781,7 @@ pub fn move_custom_submenu(
     let new_sub_path = join_menu_path(&new_p, &k_norm);
     profile.custom_submenus[idx].parent = new_p.clone();
     profile.item_moves.remove(&k_norm);
+    profile.item_moves.remove(&old_sub_path);
 
     let conflict = profile.custom_submenus.iter().enumerate().any(|(i, s)| {
         i != idx && normalize_item_key(&s.parent) == new_p && normalize_item_key(&s.label) == k_norm
@@ -776,12 +836,43 @@ pub fn apply_menu_layout_for_context(
         return entries;
     }
 
+    // Track submenus matched by legacy unqualified move keys so an Item twin (e.g. Open with >
+    // WinRAR) isn't pulled alongside its submenu (App extensions > WinRAR), even on non-English OS.
+    let legacy_submenus: HashSet<String> = if profile.item_moves.keys().any(|k| !k.contains(" > ")) {
+        fn collect_legacy_submenus(
+            entries: &[MenuEntry],
+            current_path: &str,
+            item_moves: &BTreeMap<String, String>,
+            found: &mut HashSet<String>,
+        ) {
+            for entry in entries {
+                if let MenuEntry::Submenu {
+                    label, children, ..
+                } = entry
+                {
+                    let key = normalize_item_key(label);
+                    let sub_path = join_menu_path(current_path, label);
+                    if !item_moves.contains_key(&sub_path) && item_moves.contains_key(&key) {
+                        found.insert(key);
+                    }
+                    collect_legacy_submenus(children, &sub_path, item_moves, found);
+                }
+            }
+        }
+        let mut found = HashSet::new();
+        collect_legacy_submenus(&entries, "", &profile.item_moves, &mut found);
+        found
+    } else {
+        HashSet::new()
+    };
+
     let mut moved_buckets: HashMap<String, Vec<MenuEntry>> = HashMap::new();
 
     fn extract_moves(
         entries: Vec<MenuEntry>,
         current_path: &str,
         item_moves: &BTreeMap<String, String>,
+        legacy_submenus: &HashSet<String>,
         moved_buckets: &mut HashMap<String, Vec<MenuEntry>>,
     ) -> Vec<MenuEntry> {
         let mut out = Vec::with_capacity(entries.len());
@@ -799,7 +890,14 @@ pub fn apply_menu_layout_for_context(
                     mnemonic,
                 } => {
                     let key = normalize_item_key(&label);
-                    let target = item_moves.get(&key).map(|s| s.trim());
+                    let item_path = join_menu_path(current_path, &label);
+                    let target = match item_moves.get(&item_path) {
+                        Some(dest) => Some(dest.trim()),
+                        None if !legacy_submenus.contains(&key) => {
+                            item_move_target(item_moves, &item_path, &key)
+                        }
+                        None => None,
+                    };
                     let entry_full = MenuEntry::Item {
                         id,
                         label,
@@ -829,8 +927,15 @@ pub fn apply_menu_layout_for_context(
                     mnemonic,
                 } => {
                     let sub_path = join_menu_path(current_path, &label);
-                    let new_children = extract_moves(children, &sub_path, item_moves, moved_buckets);
+                    let new_children = extract_moves(
+                        children,
+                        &sub_path,
+                        item_moves,
+                        legacy_submenus,
+                        moved_buckets,
+                    );
                     let sub_key = normalize_item_key(&label);
+                    let target = item_move_target(item_moves, &sub_path, &sub_key);
                     let sub_entry = MenuEntry::Submenu {
                         label,
                         disabled,
@@ -838,7 +943,7 @@ pub fn apply_menu_layout_for_context(
                         icon,
                         mnemonic,
                     };
-                    if let Some(dest) = item_moves.get(&sub_key).map(|s| s.trim())
+                    if let Some(dest) = target
                         && dest != current_path
                         && can_move_item(Some(&sub_path), dest)
                     {
@@ -855,7 +960,13 @@ pub fn apply_menu_layout_for_context(
         out
     }
 
-    let root_entries = extract_moves(entries, "", &profile.item_moves, &mut moved_buckets);
+    let root_entries = extract_moves(
+        entries,
+        "",
+        &profile.item_moves,
+        &legacy_submenus,
+        &mut moved_buckets,
+    );
 
     fn finalize_level(
         mut entries: Vec<MenuEntry>,
@@ -1589,6 +1700,146 @@ mod tests {
                 .submenu_orders
                 .contains_key("app extensions > tools")
         );
+        // Return to App extensions removes the rule cleanly; moving Open with > WinRAR is separate.
+        let mut p = MenuProfile::default();
+        record_item_move(&mut p, "app extensions", "winrar", "");
+        assert_eq!(
+            p.item_moves.get("app extensions > winrar").map(String::as_str),
+            Some("")
+        );
+        let moved_qualified = apply_menu_layout(
+            vec![
+                MenuEntry::Submenu {
+                    label: "Open with".into(),
+                    disabled: false,
+                    children: vec![item(10, "WinRAR")],
+                    icon: None,
+                    mnemonic: None,
+                },
+                MenuEntry::Submenu {
+                    label: "App extensions".into(),
+                    disabled: false,
+                    children: vec![MenuEntry::Submenu {
+                        label: "WinRAR".into(),
+                        disabled: false,
+                        children: vec![item(20, "Extract Here")],
+                        icon: None,
+                        mnemonic: None,
+                    }],
+                    icon: None,
+                    mnemonic: None,
+                },
+            ],
+            &p,
+            false,
+        );
+        let root_winrar: Vec<&MenuEntry> = moved_qualified
+            .iter()
+            .filter(|e| matches!(e, MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } if label == "WinRAR"))
+            .collect();
+        assert_eq!(root_winrar.len(), 1);
+        assert!(matches!(root_winrar[0], MenuEntry::Submenu { label, .. } if label == "WinRAR"));
+        let open_with_children = moved_qualified.iter().find_map(|e| match e {
+            MenuEntry::Submenu { label, children, .. } if label == "Open with" => Some(children),
+            _ => None,
+        });
+        assert!(matches!(
+            open_with_children.and_then(|c| c.first()),
+            Some(MenuEntry::Item { id: 10, label, .. }) if label == "WinRAR"
+        ));
+
+        // Legacy unqualified key ("winrar": "") also leaves Open with > WinRAR untouched.
+        let mut legacy = MenuProfile::default();
+        legacy.item_moves.insert("winrar".into(), "".into());
+        let moved_legacy = apply_menu_layout(
+            vec![
+                MenuEntry::Submenu {
+                    label: "Open with".into(),
+                    disabled: false,
+                    children: vec![item(10, "WinRAR")],
+                    icon: None,
+                    mnemonic: None,
+                },
+                MenuEntry::Submenu {
+                    label: "App extensions".into(),
+                    disabled: false,
+                    children: vec![MenuEntry::Submenu {
+                        label: "WinRAR".into(),
+                        disabled: false,
+                        children: vec![item(20, "Extract Here")],
+                        icon: None,
+                        mnemonic: None,
+                    }],
+                    icon: None,
+                    mnemonic: None,
+                },
+            ],
+            &legacy,
+            false,
+        );
+        assert_eq!(
+            moved_legacy
+                .iter()
+                .filter(|e| matches!(e, MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } if label == "WinRAR"))
+                .count(),
+            1
+        );
+        assert!(moved_legacy.iter().any(|e| matches!(
+            e,
+            MenuEntry::Submenu { label, children, .. }
+                if label == "Open with" && children.len() == 1
+        )));
+
+        // Non-English Open with twin (Item) is also skipped when legacy key matches a Submenu.
+        let moved_i18n_legacy = apply_menu_layout(
+            vec![
+                MenuEntry::Submenu {
+                    label: "Abrir con".into(),
+                    disabled: false,
+                    children: vec![item(10, "WinRAR")],
+                    icon: None,
+                    mnemonic: None,
+                },
+                MenuEntry::Submenu {
+                    label: "App extensions".into(),
+                    disabled: false,
+                    children: vec![MenuEntry::Submenu {
+                        label: "WinRAR".into(),
+                        disabled: false,
+                        children: vec![item(20, "Extract Here")],
+                        icon: None,
+                        mnemonic: None,
+                    }],
+                    icon: None,
+                    mnemonic: None,
+                },
+            ],
+            &legacy,
+            false,
+        );
+        assert_eq!(
+            moved_i18n_legacy
+                .iter()
+                .filter(|e| matches!(e, MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } if label == "WinRAR"))
+                .count(),
+            1
+        );
+        assert!(moved_i18n_legacy.iter().any(|e| matches!(
+            e,
+            MenuEntry::Submenu { label, children, .. }
+                if label == "Abrir con" && children.len() == 1
+        )));
+
+        // Moving WinRAR from root -> Tools updates its original source key; moving back removes it.
+        record_item_move(&mut p, "", "winrar", "tools");
+        assert_eq!(
+            p.item_moves.get("app extensions > winrar").map(String::as_str),
+            Some("tools")
+        );
+        assert!(!p.item_moves.contains_key("winrar"));
+        record_item_move(&mut p, "tools", "winrar", "app extensions");
+        assert!(p.item_moves.is_empty());
+
         let nested_after = apply_menu_layout(
             vec![MenuEntry::Submenu {
                 label: "App extensions".into(),
