@@ -3,6 +3,7 @@ mod menu_hook;
 
 use std::ffi::c_void;
 use std::io::Write as _;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use lynxmenu_protocol::{PIPE_NAME, REG_CONFIG_KEY, REG_DEBUG_LOG_VALUE, REG_ENABLED_VALUE};
@@ -37,8 +38,26 @@ pub(crate) fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+const MAX_TRACE_LOG_BYTES: u64 = 5 * 1024 * 1024;
+
 fn write_trace_line(msg: &str) {
     let path = std::env::temp_dir().join("lynxmenu_hook.log");
+    write_trace_line_to(&path, msg, MAX_TRACE_LOG_BYTES);
+}
+
+fn write_trace_line_to(path: &Path, msg: &str, max_bytes: u64) {
+    if let Ok(meta) = std::fs::metadata(path)
+        && meta.len() >= max_bytes
+    {
+        let backup = path.with_extension("log.old");
+        let _ = std::fs::remove_file(&backup);
+        if std::fs::rename(path, &backup).is_err() {
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(path);
+        }
+    }
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -262,4 +281,32 @@ pub unsafe extern "system" fn LynxMenuWndHook(
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_trace_line_to;
+
+    #[test]
+    fn trace_log_rotates_once_it_reaches_cap() {
+        let dir = std::env::temp_dir().join(format!("lynxmenu-log-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("lynxmenu_hook.log");
+        let backup = dir.join("lynxmenu_hook.log.old");
+
+        write_trace_line_to(&log, "first line long enough to trigger rotation", 32);
+        assert!(log.exists());
+        assert!(!backup.exists());
+
+        write_trace_line_to(&log, "second line after rotation", 32);
+        assert!(backup.exists(), "previous log should rotate to .log.old");
+        let active = std::fs::read_to_string(&log).unwrap();
+        let old = std::fs::read_to_string(&backup).unwrap();
+        assert!(active.contains("second line after rotation"));
+        assert!(!active.contains("first line"));
+        assert!(old.contains("first line"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
