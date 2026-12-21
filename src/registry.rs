@@ -14,9 +14,10 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     Process32FirstW, Process32NextW, TH32CS_SNAPMODULE, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE,
-    REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
-    RegDeleteTreeW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WRITE, REG_DWORD,
+    REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW,
+    RegSetValueExW,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -34,13 +35,24 @@ pub fn hook_dll_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("lynxmenu_hook.dll"))
 }
 
-/// Returns the currently registered LynxMenu handler DLL path under HKCU, if any.
+/// Returns the currently registered LynxMenu handler DLL path under HKCU or HKLM, if any.
 pub fn registered_dll_path() -> Option<String> {
-    let subkey = wide_null(REG_HANDLER_INPROC_SUBKEY);
+    select_registered_dll_path(
+        read_reg_default_sz(HKEY_CURRENT_USER, REG_HANDLER_INPROC_SUBKEY),
+        read_reg_default_sz(HKEY_LOCAL_MACHINE, REG_HANDLER_INPROC_SUBKEY),
+    )
+}
+
+fn select_registered_dll_path(hkcu: Option<String>, hklm: Option<String>) -> Option<String> {
+    hkcu.or(hklm)
+}
+
+fn read_reg_default_sz(root: HKEY, subkey: &str) -> Option<String> {
+    let subkey = wide_null(subkey);
     let mut size: u32 = 0;
     let first = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            root,
             PCWSTR(subkey.as_ptr()),
             PCWSTR::null(),
             RRF_RT_REG_SZ,
@@ -56,7 +68,7 @@ pub fn registered_dll_path() -> Option<String> {
     let mut buf = vec![0u16; (size as usize).div_ceil(2)];
     let second = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            root,
             PCWSTR(subkey.as_ptr()),
             PCWSTR::null(),
             RRF_RT_REG_SZ,
@@ -613,5 +625,24 @@ mod tests {
             super::format_startup_command(Path::new(r"C:\Program Files\LynxMenu\lynx-menu.exe")),
             "\"C:\\Program Files\\LynxMenu\\lynx-menu.exe\""
         );
+    }
+
+    #[test]
+    fn registered_dll_path_prefers_hkcu_and_falls_back_to_hklm() {
+        assert_eq!(
+            super::select_registered_dll_path(
+                Some(r"C:\Users\Me\lynxmenu_hook.dll".into()),
+                Some(r"C:\Program Files\LynxMenu\lynxmenu_hook.dll".into()),
+            ),
+            Some(r"C:\Users\Me\lynxmenu_hook.dll".into())
+        );
+        assert_eq!(
+            super::select_registered_dll_path(
+                None,
+                Some(r"C:\Program Files\LynxMenu\lynxmenu_hook.dll".into()),
+            ),
+            Some(r"C:\Program Files\LynxMenu\lynxmenu_hook.dll".into())
+        );
+        assert_eq!(super::select_registered_dll_path(None, None), None);
     }
 }
