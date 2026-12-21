@@ -1,0 +1,31 @@
+name: Publish to WinGet
+
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (e.g. 0.1.0). Leave empty for latest."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Submit WinGet Manifest
+    runs-on: windows-latest
+    steps:
+      - name: Publish release to winget-pkgs
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        if: env.WINGET_TOKEN != ''
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          # Must match the PackageIdentifier submitted to microsoft/winget-pkgs
+          identifier: TheLynxHub.LynxMenu
+          installers-regex: '-Setup\.exe$'
+          version: ${{ inputs.version }}
+          token: ${{ secrets.WINGET_TOKEN }}

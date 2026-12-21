@@ -200,6 +200,18 @@ Read [CONTRIBUTING.md](./CONTRIBUTING.md) to get started, follow our [Code of Co
 
 License: [GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)](./LICENSE).
 
+### Contributors
+
+Thanks to everyone who has helped build and translate LynxMenu:
+
+<!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->
+<!-- prettier-ignore-start -->
+<!-- markdownlint-disable -->
+
+<!-- markdownlint-restore -->
+<!-- prettier-ignore-end -->
+<!-- ALL-CONTRIBUTORS-LIST:END -->
+
 ### Third-Party Licenses & Credits
 
 - **Vendored GPUI Windows crates** (`vendor/gpui_platform_windows`, `vendor/gpui_renderer_d3d11`): upstream [zed-industries/gpui](https://github.com/zed-industries/gpui), licensed under [Apache-2.0](./vendor/gpui_platform_windows/LICENSE-APACHE).

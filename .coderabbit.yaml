@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
+
+reviews:
+  profile: "chill"
+  high_level_summary: true
+  review_status: true
+  collapse_walkthrough: false
+  auto_review:
+    enabled: true
+    drafts: false
+    ignore_title_keywords:
+      - "chore(deps)"
+      - "chore(ci)"
+  path_filters:
+    - "!vendor/**"
+    - "!assets/**"
+    - "!readme/**"
+    - "!Cargo.lock"
+  path_instructions:
+    - path: "crates/hook/**"
+      instructions: >
+        This DLL loads directly into explorer.exe. Verify all FFI entrypoints
+        use std::panic::catch_unwind, avoid blocking calls or heavy allocations,
+        and fall back cleanly to the native Windows menu on any error or timeout.
+    - path: "src/i18n.rs"
+      instructions: >
+        Verify every new or changed user-facing string is translated across all
+        supported languages, including RTL languages (Persian and Arabic).
+    - path: "src/{popup_menu,shell_*}.rs"
+      instructions: >
+        Prioritize instant right-click latency and low RAM usage. Flag blocking
+        I/O, unnecessary thread spawns, or unbounded caches on the menu hot path.
+
+chat:
+  auto_reply: true
