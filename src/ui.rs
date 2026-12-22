@@ -19,11 +19,11 @@ use gpui_kit::{
 };
 
 use crate::heroui::{
-    HeroAlert, HeroButton, HeroCard, HeroChip, HeroChipColor, HeroChipVariant, HeroColorPicker,
-    HeroColorSwatchPicker, HeroDescriptionList, HeroKbd, HeroListBox, HeroListBoxItem,
-    HeroListBoxSection, HeroMotion, HeroProgressBar, HeroProgressColor, HeroScrollShadow,
-    HeroSelect, HeroSeparator, HeroSlider, HeroSwatchSize, HeroSwitch, HeroTabItem, HeroTabs,
-    HeroTokens,
+    HeroAlert, HeroButton, HeroCard, HeroCheckbox, HeroChip, HeroChipColor, HeroChipVariant,
+    HeroColorPicker, HeroColorSwatchPicker, HeroDescriptionList, HeroKbd, HeroListBox,
+    HeroListBoxItem, HeroListBoxSection, HeroMotion, HeroProgressBar, HeroProgressColor,
+    HeroScrollShadow, HeroSelect, HeroSeparator, HeroSlider, HeroSwatchSize, HeroSwitch,
+    HeroTabItem, HeroTabs, HeroTokens,
 };
 use crate::{
     LynxMenuApp, NavAppearance, NavGeneral, NavShortcuts, NavSystem, QuitApp, i18n::Strings,
@@ -1490,6 +1490,7 @@ fn render_integration_page(
     let card_alpha = card_surface_alpha(cx.theme(), app.window_opacity);
     let shell_ext_section =
         render_shell_extensions_section(app, card_alpha, rtl, cx).into_any_element();
+    let cache_section = render_cache_section(app, card_alpha, rtl, cx).into_any_element();
     let theme = cx.theme();
     let diag = &app.diagnostics;
     let hero = HeroTokens::for_theme(theme);
@@ -1704,6 +1705,7 @@ fn render_integration_page(
             rtl,
         ))
         .child(shell_ext_section)
+        .child(cache_section)
         .child(settings_card(
             s.card_troubleshooting,
             vec![
@@ -2963,6 +2965,280 @@ fn render_shell_extensions_section(
         );
 
     section_block(s.section_shell_extensions, card, cx.theme(), rtl)
+}
+
+fn render_cache_section(
+    app: &LynxMenuApp,
+    card_alpha: f32,
+    rtl: bool,
+    cx: &mut Context<LynxMenuApp>,
+) -> impl IntoElement {
+    let s = app.language.strings();
+    let theme = cx.theme();
+    let hero = HeroTokens::for_theme(theme);
+    let card_bg = if theme.is_dark() {
+        hero.surface.opacity(card_alpha)
+    } else {
+        theme.popover.opacity(card_alpha)
+    };
+    let sel = app.cache_selection;
+    let sizes = app.cache_sizes;
+    let selected_count = sel.selected_count();
+    let all_selected = sel.all();
+    let some_selected = selected_count > 0 && !all_selected;
+    let total_bytes = sizes.total_bytes();
+    let total_label = if total_bytes > 0 {
+        format_bytes(total_bytes)
+    } else {
+        s.cache_empty.to_string()
+    };
+
+    let fmt_size = |bytes: u64| {
+        if bytes > 0 {
+            format_bytes(bytes)
+        } else {
+            s.cache_empty.to_string()
+        }
+    };
+
+    #[derive(Clone, Copy)]
+    enum CacheKind {
+        MenuSnapshots,
+        Learned,
+        Icons,
+        WarmFiles,
+        SystemLists,
+    }
+
+    let items = [
+        (
+            CacheKind::MenuSnapshots,
+            "cache-menu-snapshots",
+            s.cache_menu_snapshots_title,
+            s.cache_menu_snapshots_desc,
+            sel.menu_snapshots,
+            fmt_size(sizes.menu_snapshots),
+        ),
+        (
+            CacheKind::Learned,
+            "cache-learned",
+            s.cache_learned_title,
+            s.cache_learned_desc,
+            sel.learned,
+            fmt_size(sizes.learned),
+        ),
+        (
+            CacheKind::Icons,
+            "cache-icons",
+            s.cache_icons_title,
+            s.cache_icons_desc,
+            sel.icons,
+            fmt_size(sizes.icons),
+        ),
+        (
+            CacheKind::WarmFiles,
+            "cache-warm-files",
+            s.cache_warm_title,
+            s.cache_warm_desc,
+            sel.warm_files,
+            fmt_size(sizes.warm_files),
+        ),
+        (
+            CacheKind::SystemLists,
+            "cache-system-lists",
+            s.cache_system_lists_title,
+            s.cache_system_lists_desc,
+            sel.system_lists,
+            s.cache_in_memory.to_string(),
+        ),
+    ];
+
+    let single_selection = |kind: CacheKind| match kind {
+        CacheKind::MenuSnapshots => crate::CacheSelection {
+            menu_snapshots: true,
+            ..Default::default()
+        },
+        CacheKind::Learned => crate::CacheSelection {
+            learned: true,
+            ..Default::default()
+        },
+        CacheKind::Icons => crate::CacheSelection {
+            icons: true,
+            ..Default::default()
+        },
+        CacheKind::WarmFiles => crate::CacheSelection {
+            warm_files: true,
+            ..Default::default()
+        },
+        CacheKind::SystemLists => crate::CacheSelection {
+            system_lists: true,
+            ..Default::default()
+        },
+    };
+
+    let header = h_flex()
+        .w_full()
+        .px_4()
+        .py_3()
+        .justify_between()
+        .items_center()
+        .gap_3()
+        .when(rtl, |r| r.flex_row_reverse())
+        .child(
+            HeroCheckbox::new("cache-select-all")
+                .checked(all_selected)
+                .indeterminate(some_selected)
+                .label(s.cache_select_all)
+                .on_change(cx.listener(move |this, _, _, cx| {
+                    this.cache_selection.set_all(!all_selected);
+                    cx.notify();
+                })),
+        )
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .when(rtl, |r| r.flex_row_reverse())
+                .when(selected_count > 0, |r| {
+                    r.child(
+                        HeroChip::new(format!(
+                            "{selected_count}/{}",
+                            crate::CacheSelection::TOTAL_KINDS
+                        ))
+                        .color(HeroChipColor::Accent)
+                        .variant(HeroChipVariant::Soft)
+                        .sm(),
+                    )
+                })
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(hero.muted)
+                        .child(total_label),
+                ),
+        );
+
+    let mut rows = v_flex().w_full();
+    for (ix, (kind, id, title, desc, checked, size_label)) in items.into_iter().enumerate() {
+        let one_sel = single_selection(kind);
+        let row = h_flex()
+            .w_full()
+            .px_4()
+            .py_2p5()
+            .justify_between()
+            .items_center()
+            .gap_3()
+            .when(rtl, |r| r.flex_row_reverse())
+            .child(
+                div().flex_1().min_w_0().child(
+                    HeroCheckbox::new(id)
+                        .checked(checked)
+                        .label(title)
+                        .description(desc)
+                        .on_change(cx.listener(move |this, next, _, cx| {
+                            match kind {
+                                CacheKind::MenuSnapshots => {
+                                    this.cache_selection.menu_snapshots = *next
+                                }
+                                CacheKind::Learned => this.cache_selection.learned = *next,
+                                CacheKind::Icons => this.cache_selection.icons = *next,
+                                CacheKind::WarmFiles => this.cache_selection.warm_files = *next,
+                                CacheKind::SystemLists => this.cache_selection.system_lists = *next,
+                            }
+                            cx.notify();
+                        })),
+                ),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_2()
+                    .when(rtl, |r| r.flex_row_reverse())
+                    .child(
+                        div()
+                            .min_w(px(64.))
+                            .text_xs()
+                            .text_color(hero.muted)
+                            .when(rtl, |d| d.text_left())
+                            .when(!rtl, |d| d.text_right())
+                            .child(size_label),
+                    )
+                    .child(
+                        HeroButton::new(("cache-clear", ix))
+                            .ghost()
+                            .sm()
+                            .label(s.cache_clear_one)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.clear_caches(one_sel, window, cx);
+                            })),
+                    ),
+            );
+        if ix > 0 {
+            rows = rows.child(div().w_full().px_4().child(HeroSeparator::horizontal()));
+        }
+        rows = rows.child(row);
+    }
+
+    let footer = h_flex()
+        .w_full()
+        .px_4()
+        .py_3()
+        .flex_wrap()
+        .justify_between()
+        .items_center()
+        .gap_3()
+        .when(rtl, |r| r.flex_row_reverse())
+        .child(
+            div()
+                .text_xs()
+                .text_color(hero.muted)
+                .when(rtl, |d| d.text_right())
+                .child(s.cache_hint),
+        )
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .when(rtl, |r| r.flex_row_reverse())
+                .child(
+                    HeroButton::new("clear-selected-caches")
+                        .outline()
+                        .sm()
+                        .label(s.cache_clear_selected)
+                        .disabled(!sel.any())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.clear_caches(sel, window, cx);
+                        })),
+                )
+                .child(
+                    HeroButton::new("clear-all-caches")
+                        .danger_soft()
+                        .sm()
+                        .icon(IconName::Trash)
+                        .label(s.cache_clear_all)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.clear_caches(crate::CacheSelection::ALL, window, cx);
+                        })),
+                ),
+        );
+
+    let card = v_flex()
+        .w_full()
+        .rounded(px(crate::ui_tweaks::SETTINGS_CARD_RADIUS_PX))
+        .bg(card_bg)
+        .border_1()
+        .border_color(hero.border.opacity(crate::ui_tweaks::SETTINGS_BORDER_OPACITY))
+        .shadow(hero.surface_shadow())
+        .child(header)
+        .child(div().w_full().px_4().child(HeroSeparator::horizontal()))
+        .child(rows)
+        .child(div().w_full().px_4().child(HeroSeparator::horizontal()))
+        .child(footer);
+
+    section_block(s.card_cache, card, theme, rtl)
 }
 
 fn format_bytes(bytes: u64) -> String {

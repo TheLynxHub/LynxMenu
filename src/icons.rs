@@ -846,6 +846,20 @@ type DuotoneCacheKey = (MenuIconKind, SolarIconStyle, (u8, u8, u8), (u8, u8, u8)
 static SOLAR_DUOTONE_SVG_CACHE: OnceLock<Mutex<HashMap<DuotoneCacheKey, Option<Arc<RenderImage>>>>> =
     OnceLock::new();
 
+/// Clears cached rasterized Explorer and Solar duotone icon textures from memory.
+pub(crate) fn clear_icon_caches() {
+    if let Some(cache) = WINDOWS_EXPLORER_SVG_CACHE.get()
+        && let Ok(mut guard) = cache.lock()
+    {
+        guard.clear();
+    }
+    if let Some(cache) = SOLAR_DUOTONE_SVG_CACHE.get()
+        && let Ok(mut guard) = cache.lock()
+    {
+        guard.clear();
+    }
+}
+
 const WINDOWS_BLUE_DARK: (u8, u8, u8) = (0x4C, 0xC2, 0xFF);
 const WINDOWS_BLUE_LIGHT: (u8, u8, u8) = (0x00, 0x78, 0xD4);
 const MAX_DUOTONE_CACHE: usize = 256;

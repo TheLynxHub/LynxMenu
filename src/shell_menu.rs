@@ -509,6 +509,27 @@ fn terminal_icon_cache_path() -> PathBuf {
     crate::config::config_path().with_file_name("terminal_icon.ico")
 }
 
+/// Current on-disk size of `terminal_icon.ico` in bytes (`0` if missing).
+pub(crate) fn terminal_icon_cache_bytes() -> u64 {
+    std::fs::metadata(terminal_icon_cache_path())
+        .map(|m| m.len())
+        .unwrap_or(0)
+}
+
+/// Clears the cached Windows Terminal icon from memory and deletes `terminal_icon.ico`.
+pub(crate) fn clear_terminal_icon_cache() -> Result<(), String> {
+    TERMINAL_ICON_SAVED.store(false, Ordering::Release);
+    if let Ok(mut guard) = TERMINAL_ICON_CACHE.lock() {
+        *guard = TerminalIconCache::Uninit;
+    }
+    let path = terminal_icon_cache_path();
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("Failed to remove {}: {err}", path.display())),
+    }
+}
+
 pub(crate) fn terminal_icon(override_ico: Option<MenuIcon>) -> Option<MenuIcon> {
     if let Some(ico) = override_ico {
         // Persist the real IContextMenu bitmap icon in memory and on disk so subsequent

@@ -412,6 +412,70 @@ pub(crate) struct ExtensionDiagRow {
 
 const MAX_EXT_DIAG_ROWS: usize = 128;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CacheSelection {
+    pub menu_snapshots: bool,
+    pub learned: bool,
+    pub icons: bool,
+    pub warm_files: bool,
+    pub system_lists: bool,
+}
+
+impl CacheSelection {
+    pub const ALL: Self = Self {
+        menu_snapshots: true,
+        learned: true,
+        icons: true,
+        warm_files: true,
+        system_lists: true,
+    };
+
+    pub const TOTAL_KINDS: usize = 5;
+
+    pub fn selected_count(self) -> usize {
+        usize::from(self.menu_snapshots)
+            + usize::from(self.learned)
+            + usize::from(self.icons)
+            + usize::from(self.warm_files)
+            + usize::from(self.system_lists)
+    }
+
+    pub fn any(self) -> bool {
+        self.selected_count() > 0
+    }
+
+    pub fn all(self) -> bool {
+        self.selected_count() == Self::TOTAL_KINDS
+    }
+
+    pub fn set_all(&mut self, checked: bool) {
+        *self = if checked { Self::ALL } else { Self::default() };
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CacheSizes {
+    pub menu_snapshots: u64,
+    pub learned: u64,
+    pub icons: u64,
+    pub warm_files: u64,
+}
+
+impl CacheSizes {
+    pub fn collect() -> Self {
+        Self {
+            menu_snapshots: shell_menu_cache::cache_bytes(),
+            learned: shell_host::learned::cache_bytes(),
+            icons: shell_menu::terminal_icon_cache_bytes(),
+            warm_files: shell_host::warm_cache_bytes(),
+        }
+    }
+
+    pub fn total_bytes(self) -> u64 {
+        self.menu_snapshots + self.learned + self.icons + self.warm_files
+    }
+}
+
 pub(crate) struct LynxMenuApp {
     config: config::Config,
     pub(crate) active_page: ui::AppPage,
@@ -457,6 +521,8 @@ pub(crate) struct LynxMenuApp {
     pub(crate) post_update_restart_prompt: bool,
     pub(crate) update_state: updater::UpdateState,
     pub(crate) diagnostics: registry::DiagnosticsSnapshot,
+    pub(crate) cache_selection: CacheSelection,
+    pub(crate) cache_sizes: CacheSizes,
     pub(crate) ext_timings: Vec<ExtensionDiagRow>,
     pub(crate) ext_timings_scroll: gpui_kit::ScrollHandle,
     window_visible: bool,
@@ -984,9 +1050,12 @@ impl LynxMenuApp {
             None
         };
 
-        if active_page == ui::AppPage::Integration {
+        let cache_sizes = if active_page == ui::AppPage::Integration {
             shell_backend.set_profiling(true);
-        }
+            CacheSizes::collect()
+        } else {
+            CacheSizes::default()
+        };
 
         let mut ext_timings = Vec::new();
         for raw in &config.active_menu_profile().blocked_extensions {
@@ -1045,6 +1114,8 @@ impl LynxMenuApp {
             post_update_restart_prompt,
             update_state: updater::initial_state(),
             diagnostics,
+            cache_selection: CacheSelection::default(),
+            cache_sizes,
             ext_timings,
             ext_timings_scroll: gpui_kit::ScrollHandle::new(),
             window_visible: true,
@@ -1128,6 +1199,7 @@ impl LynxMenuApp {
             self.active_page = page;
             if page == ui::AppPage::Integration {
                 self.diagnostics = registry::collect_diagnostics();
+                self.cache_sizes = CacheSizes::collect();
                 self.sync_blocked_extension_rows();
             }
             self.sync_profiling_state();
@@ -1250,6 +1322,7 @@ impl LynxMenuApp {
         self.installed = registry::is_hook_installed();
         self.enabled = registry::is_enabled();
         self.diagnostics = registry::collect_diagnostics();
+        self.cache_sizes = CacheSizes::collect();
         self.sync_blocked_extension_rows();
         self.tray.update_status(self.installed, self.enabled);
         cx.notify();
@@ -2211,6 +2284,60 @@ impl LynxMenuApp {
             }
         });
         self._update_action_task = Some(task);
+    }
+
+    pub(crate) fn clear_caches(
+        &mut self,
+        sel: CacheSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !sel.any() {
+            return;
+        }
+        let mut errors = Vec::new();
+        if sel.menu_snapshots {
+            match shell_menu_cache::clear() {
+                Ok(()) => self.cache_selection.menu_snapshots = false,
+                Err(err) => errors.push(err),
+            }
+        }
+        if sel.learned {
+            match shell_host::learned::clear() {
+                Ok(()) => self.cache_selection.learned = false,
+                Err(err) => errors.push(err),
+            }
+        }
+        if sel.icons {
+            icons::clear_icon_caches();
+            match shell_menu::clear_terminal_icon_cache() {
+                Ok(()) => self.cache_selection.icons = false,
+                Err(err) => errors.push(err),
+            }
+        }
+        if sel.warm_files {
+            match shell_host::clear_warm_cache() {
+                Ok(()) => self.cache_selection.warm_files = false,
+                Err(err) => errors.push(err),
+            }
+        }
+        if sel.system_lists {
+            shell_send_to::clear_caches();
+            shell_new::clear_cache();
+            shell_sources::clear_caches();
+            self.cache_selection.system_lists = false;
+        }
+        self.cache_sizes = CacheSizes::collect();
+        let s = self.language.strings();
+        if errors.is_empty() {
+            window.push_notification(Notification::info(s.notif_cache_cleared), cx);
+        } else {
+            window.push_notification(
+                Notification::error(errors.join("\n")).title(s.notif_cache_clear_failed),
+                cx,
+            );
+        }
+        cx.notify();
     }
 
     pub(crate) fn clear_debug_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {

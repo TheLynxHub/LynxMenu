@@ -240,6 +240,34 @@ fn log_anomaly(line: &str) {
 
 static IS_HOST: AtomicBool = AtomicBool::new(false);
 
+pub(crate) fn warm_cache_dir() -> PathBuf {
+    std::env::temp_dir().join("lynxmenu-warm")
+}
+
+/// Total size in bytes of files inside `%TEMP%\lynxmenu-warm`.
+pub(crate) fn warm_cache_bytes() -> u64 {
+    let dir = warm_cache_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+
+/// Removes `%TEMP%\lynxmenu-warm` stand-in files created for background warm-up.
+pub(crate) fn clear_warm_cache() -> Result<(), String> {
+    let dir = warm_cache_dir();
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("Failed to remove {}: {err}", dir.display())),
+    }
+}
+
 pub fn is_host() -> bool {
     IS_HOST.load(Ordering::Relaxed)
 }
@@ -471,7 +499,7 @@ fn warm_host(
         });
     }
 
-    let warm_dir = std::env::temp_dir().join("lynxmenu-warm");
+    let warm_dir = warm_cache_dir();
     let _ = std::fs::create_dir_all(&warm_dir);
 
     for (idx, warmer) in menus.iter().enumerate() {

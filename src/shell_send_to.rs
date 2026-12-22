@@ -58,6 +58,16 @@ type CachedDrives = (u32, Instant, Vec<SendToTarget>);
 static DRIVES_CACHE: Mutex<Option<CachedDrives>> = Mutex::new(None);
 const DRIVES_CACHE_FOR: Duration = Duration::from_secs(5);
 
+/// Clears cached Send To folder targets and drive entries from memory.
+pub(crate) fn clear_caches() {
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = None;
+    }
+    if let Ok(mut guard) = DRIVES_CACHE.lock() {
+        *guard = None;
+    }
+}
+
 /// Enumerates `FOLDERID_SendTo` targets (cached by folder modification time) and appends
 /// removable/mapped network drives unless blocked by Explorer policy.
 pub fn list_targets() -> Vec<SendToTarget> {

@@ -59,6 +59,13 @@ struct CacheState {
 static CACHE: Mutex<Option<CacheState>> = Mutex::new(None);
 static SCANNING: AtomicBool = AtomicBool::new(false);
 
+/// Clears cached `New` menu templates from memory so the next open rescans them.
+pub(crate) fn clear_cache() {
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = None;
+    }
+}
+
 /// Returns the cached `NewTypes` immediately and refreshes on a background thread if missing or
 /// older than 10 minutes. Never blocks.
 pub fn cached_or_refresh() -> NewTypes {

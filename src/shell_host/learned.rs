@@ -297,6 +297,7 @@ fn learned_path() -> PathBuf {
 
 static STATE: Mutex<Option<Learned>> = Mutex::new(None);
 static SAVING: AtomicBool = AtomicBool::new(false);
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn with_state<R>(f: impl FnOnce(&mut Learned) -> R) -> R {
     let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -313,11 +314,15 @@ fn save_soon() {
     if SAVING.swap(true, Ordering::AcqRel) {
         return;
     }
+    let generation = GENERATION.load(Ordering::Acquire);
     let _ = std::thread::Builder::new()
         .name("lynxmenu-learned-save".into())
-        .spawn(|| {
+        .spawn(move || {
             std::thread::sleep(SAVE_AFTER);
             SAVING.store(false, Ordering::Release);
+            if GENERATION.load(Ordering::Acquire) != generation {
+                return;
+            }
             let text = with_state(|l| to_text(l).ok());
             if let Some(text) = text {
                 let path = learned_path();
@@ -330,6 +335,28 @@ fn save_soon() {
                 }
             }
         });
+}
+
+/// Current on-disk size of `menu-learned.json` in bytes (`0` if missing).
+pub(crate) fn cache_bytes() -> u64 {
+    std::fs::metadata(learned_path()).map(|m| m.len()).unwrap_or(0)
+}
+
+/// Clears learned history in memory, cancels pending saves, and deletes `menu-learned.json`.
+pub(crate) fn clear() -> Result<(), String> {
+    GENERATION.fetch_add(1, Ordering::AcqRel);
+    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(Learned::new());
+    let path = learned_path();
+    let tmp = path.with_extension("json.tmp");
+    for p in [&path, &tmp] {
+        if let Err(err) = std::fs::remove_file(p)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("Failed to remove {}: {err}", p.display()));
+        }
+    }
+    Ok(())
 }
 
 pub fn right_clicked(kind: &str, path: &Path) {
@@ -413,5 +440,22 @@ mod tests {
         assert_eq!(l.slow.len(), SLOW_SUBMENUS_KEPT);
         assert!(!l.slow.contains(&"tortoisegit".to_owned()));
         assert!(l.slow.contains(&"sub-19".to_owned()));
+    }
+
+    #[test]
+    fn clear_empties_learned_state_and_bumps_generation() {
+        let before = GENERATION.load(Ordering::Acquire);
+        {
+            let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            let learned = guard.get_or_insert_with(Learned::new);
+            learned.record_slow_submenu("WinRAR");
+        }
+        let _ = clear();
+        assert!(GENERATION.load(Ordering::Acquire) > before);
+        let guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let learned = guard.as_ref().expect("state initialized");
+        assert!(learned.recent.is_empty());
+        assert!(learned.slow.is_empty());
+        assert!(learned.stuck.is_empty());
     }
 }

@@ -375,6 +375,27 @@ pub(crate) fn record_send_to(targets: &[SendToTarget]) {
     }
 }
 
+/// Current on-disk size of `menu-cache.json` in bytes (`0` if missing).
+pub(crate) fn cache_bytes() -> u64 {
+    std::fs::metadata(cache_path()).map(|m| m.len()).unwrap_or(0)
+}
+
+/// Clears the in-memory menu snapshot cache and deletes `menu-cache.json` (and any `.tmp` file).
+pub(crate) fn clear() -> Result<(), String> {
+    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(CacheState::default());
+    let path = cache_path();
+    let tmp = path.with_extension("json.tmp");
+    for p in [&path, &tmp] {
+        if let Err(err) = std::fs::remove_file(p)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("Failed to remove {}: {err}", p.display()));
+        }
+    }
+    Ok(())
+}
+
 /// Flushes any pending dirty cache state synchronously (called on clean app shutdown so a quick
 /// right-click -> quit -> reopen cycle always preserves the cache).
 pub fn flush_if_dirty() {
@@ -1237,5 +1258,23 @@ mod tests {
             e,
             MenuEntry::Item { label, .. } if label == "DownloadList.txt"
         )));
+    }
+
+    #[test]
+    fn clear_resets_in_memory_state_and_dirty_flag() {
+        let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let state = guard.get_or_insert_with(CacheState::default);
+        state.dirty = true;
+        state.last_seen_primary_label = Some("sample".into());
+        drop(guard);
+
+        let _ = clear();
+        let guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let state = guard.as_ref().expect("state initialized");
+        assert!(!state.dirty);
+        assert!(state.kinds.is_empty());
+        assert!(state.icons.is_empty());
+        assert!(state.send_to.is_empty());
+        assert!(state.last_seen_primary_label.is_none());
     }
 }

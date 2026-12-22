@@ -411,11 +411,27 @@ fn take_pwstr(pw: PWSTR) -> Option<String> {
     out
 }
 
+static BLOCKED_CACHE: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+static PACKAGED_COMMANDS_CACHE: Mutex<Option<(Instant, Vec<(String, Vec<String>)>)>> =
+    Mutex::new(None);
+
+/// Clears cached blocked-extension and packaged-app manifest scans from memory.
+pub(crate) fn clear_caches() {
+    if let Ok(mut guard) = BLOCKED_CACHE.lock() {
+        *guard = None;
+    }
+    if let Ok(mut guard) = MANIFEST_CACHE.lock() {
+        *guard = None;
+    }
+    if let Ok(mut guard) = PACKAGED_COMMANDS_CACHE.lock() {
+        *guard = None;
+    }
+}
+
 /// Reads `Shell Extensions\Blocked` from HKLM and HKCU (cached for 5 minutes).
 pub fn blocked_extensions() -> Vec<String> {
     const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked";
-    static CACHE: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
-    if let Ok(guard) = CACHE.lock()
+    if let Ok(guard) = BLOCKED_CACHE.lock()
         && let Some((at, list)) = guard.as_ref()
         && at.elapsed() < BLOCKED_FOR
     {
@@ -429,7 +445,7 @@ pub fn blocked_extensions() -> Vec<String> {
             }
         }
     }
-    if let Ok(mut guard) = CACHE.lock() {
+    if let Ok(mut guard) = BLOCKED_CACHE.lock() {
         *guard = Some((Instant::now(), list.clone()));
     }
     list
@@ -487,8 +503,7 @@ pub fn packaged_new_types() -> Vec<(String, PathBuf, PackagedNew)> {
 }
 
 fn packaged_commands() -> Vec<(String, Vec<String>)> {
-    static CACHE: Mutex<Option<(Instant, Vec<(String, Vec<String>)>)>> = Mutex::new(None);
-    if let Ok(guard) = CACHE.lock()
+    if let Ok(guard) = PACKAGED_COMMANDS_CACHE.lock()
         && let Some((at, cmds)) = guard.as_ref()
         && at.elapsed() < BLOCKED_FOR
     {
@@ -498,7 +513,7 @@ fn packaged_commands() -> Vec<(String, Vec<String>)> {
     for (_, _, _, cmds) in load_manifests() {
         out.extend(cmds);
     }
-    if let Ok(mut guard) = CACHE.lock() {
+    if let Ok(mut guard) = PACKAGED_COMMANDS_CACHE.lock() {
         *guard = Some((Instant::now(), out.clone()));
     }
     out
