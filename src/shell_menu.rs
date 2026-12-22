@@ -35,9 +35,9 @@ use windows::Win32::UI::Shell::{
     FWF_SNAPTOGRID, GCS_VERBA, GCS_VERBW, IContextMenu, IContextMenu2, IContextMenu3,
     IDesktopWallpaper, IFolderView2, IPersistFolder2, IShellBrowser, IShellFolder, IShellItem,
     IShellItemArray, IShellWindows, SEE_MASK_UNICODE, SHBindToObject, SHBindToParent,
-    SHCreateItemFromIDList,
-    SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGetFileInfoW, SHParseDisplayName,
-    SID_STopLevelBrowser, SIGDN_FILESYSPATH, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN,
+    SHCreateItemFromIDList, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGetFileInfoW,
+    SHParseDisplayName, SHQUERYRBINFO, SHQueryRecycleBinW, SID_STopLevelBrowser,
+    SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN,
     SVGIO_SELECTION, SVSI_DESELECTOTHERS, SVSI_EDIT, SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT,
     SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellExecuteW, ShellWindows,
 };
@@ -1177,6 +1177,14 @@ fn build_menu_with_hoisted_mode(
     }
 }
 
+fn recycle_bin_has_items() -> bool {
+    let mut info = SHQUERYRBINFO {
+        cbSize: size_of::<SHQUERYRBINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { SHQueryRecycleBinW(PCWSTR::null(), &raw mut info) }.is_ok() && info.i64NumItems > 0
+}
+
 /// Reorganizes a flat Win32 shell `HMENU` (e.g. File Open / Save As `SHELLDLL_DefView`) into
 /// the Windows 11 layout (top command bar, primary actions, `App extensions ›`, `Show more options`),
 /// keeping the original Win32 command IDs intact and returning `Some(classic_items)` for 0 ms swap.
@@ -1196,6 +1204,24 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
 
     // [Cut, Copy, Paste, Rename, Share, Delete]
     let mut top_slots: [Option<TopAction>; 6] = std::array::from_fn(|_| None);
+    let mut has_recycle_empty = false;
+    let mut has_restore = false;
+    let mut has_open = false;
+    let mut has_bg_verb = false;
+    for entry in &req.items {
+        let (MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. }) = entry else {
+            continue;
+        };
+        match normalize_label(label).as_str() {
+            "empty recycle bin" => has_recycle_empty = true,
+            "restore" => has_restore = true,
+            "open" | "select" => has_open = true,
+            "view" | "sort by" | "group by" | "refresh" => has_bg_verb = true,
+            _ => {}
+        }
+    }
+    let is_recycle_item = has_restore && !has_open && !has_bg_verb;
+    let is_recycle_bin = has_recycle_empty || is_recycle_item;
     let mut primary_top = Vec::new();
     let mut primary_view = Vec::new();
     let mut primary_misc = Vec::new();
@@ -1206,7 +1232,7 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
     let mut seen_ext: HashSet<String> = HashSet::new();
     let mut hid_classic = false;
 
-    for entry in req.items {
+    for mut entry in req.items {
         if matches!(entry, MenuEntry::Separator) {
             app_extensions.push(MenuEntry::Separator);
             continue;
@@ -1235,19 +1261,45 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
             }
         }
 
-        if matches!(
-            norm.as_str(),
-            "select"
-                | "open"
-                | "open in new tab"
-                | "open in new window"
-                | "edit"
-                | "empty recycle bin"
-                | "open with"
-                | "send to"
-                | "compress to"
-        ) {
+        if (is_recycle_item && norm == "restore")
+            || matches!(
+                norm.as_str(),
+                "select"
+                    | "open"
+                    | "open in new tab"
+                    | "open in new window"
+                    | "edit"
+                    | "empty recycle bin"
+                    | "open with"
+                    | "send to"
+                    | "compress to"
+            )
+        {
             if seen_primary.insert(norm.clone()) {
+                if let MenuEntry::Item {
+                    icon,
+                    shortcut,
+                    disabled,
+                    ..
+                } = &mut entry
+                {
+                    if is_recycle_item && norm == "restore" && icon.is_none() {
+                        *icon = Some(MenuIcon::Named("restore-item".into()));
+                    } else if has_recycle_empty && norm == "open" {
+                        if icon.is_none() {
+                            *icon = Some(MenuIcon::Named("folder-open".into()));
+                        }
+                        if shortcut.is_none() {
+                            *shortcut = Some("Enter".into());
+                        }
+                    } else if norm == "empty recycle bin"
+                        && *disabled
+                        && recycle_bin_has_items()
+                    {
+                        // Guard against stale MFS_DISABLED from Explorer's classic handler when items exist.
+                        *disabled = false;
+                    }
+                }
                 if norm == "compress to" {
                     has_compress_to = true;
                 } else if norm == "send to"
@@ -1308,7 +1360,13 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
                 | "open in terminal"
                 | "properties"
         ) {
-            if seen_primary.insert(norm) {
+            if seen_primary.insert(norm.clone()) {
+                if norm == "properties"
+                    && let MenuEntry::Item { shortcut, .. } = &mut entry
+                    && shortcut.is_none()
+                {
+                    *shortcut = Some("Alt+Enter".into());
+                }
                 primary_misc.push(entry);
             }
             continue;
@@ -1337,9 +1395,12 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
     let app_extensions = tidy_entries(app_extensions);
     let has_app_ext = !app_extensions.is_empty();
     let mut items = Vec::new();
+    let merge_recycle_groups = is_recycle_bin && primary_view.is_empty();
     if !primary_top.is_empty() {
         items.extend(primary_top);
-        items.push(MenuEntry::Separator);
+        if !merge_recycle_groups {
+            items.push(MenuEntry::Separator);
+        }
     }
     if !primary_view.is_empty() {
         items.extend(primary_view);
@@ -1682,24 +1743,9 @@ fn resolve_sta_loop(rx: mpsc::Receiver<ResolveJob>) {
                 is_desktop,
                 reply,
             } => {
-                let mut resolved = shell_windows.as_ref().and_then(|sw| {
-                    resolve_via_shell_windows(
-                        sw,
-                        desktop_wallpaper.as_ref(),
-                        defview_hwnd,
-                        top_hwnd,
-                        source_hwnd,
-                        lparam,
-                        is_desktop,
-                    )
-                });
-
-                // If Explorer restarted, IShellWindows proxy goes stale; reconnect once.
-                if resolved.is_none() {
-                    shell_windows = create_shell_windows();
-                    desktop_wallpaper =
-                        unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL) }.ok();
-                    resolved = shell_windows.as_ref().and_then(|sw| {
+                let mut outcome = shell_windows
+                    .as_ref()
+                    .map(|sw| {
                         resolve_via_shell_windows(
                             sw,
                             desktop_wallpaper.as_ref(),
@@ -1709,9 +1755,35 @@ fn resolve_sta_loop(rx: mpsc::Receiver<ResolveJob>) {
                             lparam,
                             is_desktop,
                         )
-                    });
+                    })
+                    .unwrap_or(ResolveOutcome::Stale);
+
+                // If Explorer restarted, IShellWindows proxy goes stale; reconnect once.
+                // Skip reconnecting for confirmed virtual folders (Recycle Bin, This PC, etc.).
+                if matches!(outcome, ResolveOutcome::Stale) {
+                    shell_windows = create_shell_windows();
+                    desktop_wallpaper =
+                        unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL) }.ok();
+                    outcome = shell_windows
+                        .as_ref()
+                        .map(|sw| {
+                            resolve_via_shell_windows(
+                                sw,
+                                desktop_wallpaper.as_ref(),
+                                defview_hwnd,
+                                top_hwnd,
+                                source_hwnd,
+                                lparam,
+                                is_desktop,
+                            )
+                        })
+                        .unwrap_or(ResolveOutcome::Stale);
                 }
 
+                let resolved = match outcome {
+                    ResolveOutcome::Resolved(t) => Some(t),
+                    ResolveOutcome::VirtualFallback | ResolveOutcome::Stale => None,
+                };
                 let can_paste = unsafe { IsClipboardFormatAvailable(u32::from(CF_HDROP.0)) }.is_ok();
                 let _ = reply.send(resolved.map(|t| (t, can_paste)));
             }
@@ -1743,6 +1815,33 @@ fn create_shell_windows() -> Option<IShellWindows> {
     unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER) }.ok()
 }
 
+const RECYCLE_BIN_PARSING_NAME: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
+
+enum ResolveOutcome {
+    Resolved(ExplorerTarget),
+    VirtualFallback,
+    Stale,
+}
+
+fn is_recycle_bin_parsing_name(name: &str) -> bool {
+    name.trim().eq_ignore_ascii_case(RECYCLE_BIN_PARSING_NAME)
+}
+
+fn pidl_is_recycle_bin(pidl: *const ITEMIDLIST) -> bool {
+    if pidl.is_null() {
+        return false;
+    }
+    let Ok(item) = (unsafe { SHCreateItemFromIDList::<IShellItem>(pidl) }) else {
+        return false;
+    };
+    let Ok(pwstr) = (unsafe { item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) }) else {
+        return false;
+    };
+    let name = unsafe { pwstr.to_string() }.ok();
+    unsafe { CoTaskMemFree(Some(pwstr.0.cast())) };
+    name.as_deref().is_some_and(is_recycle_bin_parsing_name)
+}
+
 fn resolve_via_shell_windows(
     sw: &IShellWindows,
     wallpaper: Option<&IDesktopWallpaper>,
@@ -1751,27 +1850,46 @@ fn resolve_via_shell_windows(
     source_hwnd: isize,
     lparam: isize,
     is_desktop: bool,
-) -> Option<ExplorerTarget> {
+) -> ResolveOutcome {
     let view = if is_desktop {
-        find_desktop_folder_view(sw)?
+        find_desktop_folder_view(sw)
     } else {
-        find_tab_folder_view(sw, HWND(defview_hwnd as *mut _))?
+        find_tab_folder_view(sw, HWND(defview_hwnd as *mut _))
+    };
+    let Some(view) = view else {
+        return ResolveOutcome::Stale;
     };
 
-    let folder_persist: IPersistFolder2 = unsafe { view.GetFolder() }.ok()?;
-    let folder_pidl = unsafe { folder_persist.GetCurFolder() }.ok()?;
-    let folder_path = pidl_to_fs_path(folder_pidl);
+    let Ok(folder_persist) = (unsafe { view.GetFolder::<IPersistFolder2>() }) else {
+        return ResolveOutcome::Stale;
+    };
+    let Ok(folder_pidl) = (unsafe { folder_persist.GetCurFolder() }) else {
+        return ResolveOutcome::Stale;
+    };
+    let is_recycle_bin = pidl_is_recycle_bin(folder_pidl);
+    let folder_path = if is_recycle_bin {
+        None
+    } else {
+        pidl_to_fs_path(folder_pidl)
+    };
     unsafe { CoTaskMemFree(Some(folder_pidl.cast())) };
+    // Deleted items inside Recycle Bin still expose a `$RECYCLE.BIN\$R...` filesystem path,
+    // so always fall back to Explorer's native Recycle Bin context menu (Restore / Empty).
+    if is_recycle_bin {
+        return ResolveOutcome::VirtualFallback;
+    }
 
     let mut selected = Vec::new();
     if let Ok(items) = unsafe { view.Items::<IShellItemArray>(SVGIO_SELECTION) } {
         let count = unsafe { items.GetCount() }.unwrap_or(0);
         for i in 0..count {
             let Ok(shell_item) = (unsafe { items.GetItemAt(i) }) else {
-                return None;
+                return ResolveOutcome::VirtualFallback;
             };
             // Any virtual item (e.g. Recycle Bin / This PC icon on Desktop) triggers classic fallback.
-            let path = shell_item_fs_path(&shell_item)?;
+            let Some(path) = shell_item_fs_path(&shell_item) else {
+                return ResolveOutcome::VirtualFallback;
+            };
             selected.push(path);
         }
     }
@@ -1782,7 +1900,9 @@ fn resolve_via_shell_windows(
     let folder = match folder_path {
         Some(f) => f,
         None => {
-            let first = selected.first()?;
+            let Some(first) = selected.first() else {
+                return ResolveOutcome::VirtualFallback;
+            };
             first.parent().unwrap_or(first).to_path_buf()
         }
     };
@@ -1808,7 +1928,7 @@ fn resolve_via_shell_windows(
         snapshot.open_icon = extract_path_icon(first);
     }
 
-    Some(ExplorerTarget {
+    ResolveOutcome::Resolved(ExplorerTarget {
         folder,
         selected,
         is_desktop,
@@ -3896,5 +4016,122 @@ mod tests {
             e,
             MenuEntry::Item { label, .. } if label == "Format..."
         )));
+    }
+
+    #[test]
+    fn recycle_bin_detection_and_classic_menus_preserve_correct_actions() {
+        assert!(is_recycle_bin_parsing_name("::{645FF040-5081-101B-9F08-00AA002F954E}"));
+        assert!(is_recycle_bin_parsing_name("::{645ff040-5081-101b-9f08-00aa002f954e}"));
+        assert!(!is_recycle_bin_parsing_name(r"C:\Temp"));
+        assert!(!is_recycle_bin_parsing_name("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"));
+
+        // Deleted item inside Recycle Bin: Restore stays at top (with restore-item icon),
+        // Properties gets Alt+Enter, no separator between them, and no bogus App extensions.
+        let item_req = MenuRequest {
+            x: 0,
+            y: 0,
+            top_actions: Vec::new(),
+            items: vec![
+                MenuEntry::Item {
+                    id: 167,
+                    label: "Restore".into(),
+                    shortcut: None,
+                    disabled: false,
+                    checked: false,
+                    radio: false,
+                    icon: None,
+                    mnemonic: Some('e'),
+                },
+                MenuEntry::Separator,
+                item(25, "Cut", None, false, "scissors"),
+                MenuEntry::Separator,
+                item(18, "Delete", None, false, "trash"),
+                MenuEntry::Separator,
+                item(20, "Properties", None, false, "wrench"),
+            ],
+            is_shell_menu: true,
+            tpm_align: 0,
+        };
+        let (org_item, _) = organize_classic_shell_menu(item_req);
+        let top_labels: Vec<&str> = org_item.top_actions.iter().map(|a| a.label.as_str()).collect();
+        assert_eq!(top_labels, vec!["Cut", "Delete"]);
+        assert!(matches!(
+            org_item.items.first(),
+            Some(MenuEntry::Item { id: 167, label, icon: Some(MenuIcon::Named(n)), .. })
+                if label == "Restore" && n == "restore-item"
+        ));
+        assert!(matches!(
+            org_item.items.get(1),
+            Some(MenuEntry::Item { id: 20, label, shortcut: Some(sc), .. })
+                if label == "Properties" && sc == "Alt+Enter"
+        ));
+        assert!(!org_item.items.iter().any(|e| matches!(
+            e,
+            MenuEntry::Submenu { label, .. } if label == APP_EXTENSIONS_LABEL
+        )));
+
+        // Desktop Recycle Bin icon matches Win11: Rename in top bar, Create shortcut hidden under
+        // Show more options, Open uses folder-open + Enter, Properties uses Alt+Enter, single group.
+        let icon_req = MenuRequest {
+            x: 0,
+            y: 0,
+            top_actions: Vec::new(),
+            items: vec![
+                MenuEntry::Item {
+                    id: 34,
+                    label: "Open".into(),
+                    shortcut: None,
+                    disabled: false,
+                    checked: false,
+                    radio: false,
+                    icon: None,
+                    mnemonic: Some('o'),
+                },
+                item(38, "Pin to Quick access", None, false, "pin"),
+                item(39, "Search Everything...", None, false, "search"),
+                item(31, "Empty Recycle Bin", None, false, "trash"),
+                item(30, "Pin to Start", None, false, "pin"),
+                MenuEntry::Separator,
+                item(17, "Create shortcut", None, false, "link"),
+                item(19, "Rename", None, false, "text-cursor-input"),
+                MenuEntry::Separator,
+                item(20, "Properties", None, false, "wrench"),
+            ],
+            is_shell_menu: true,
+            tpm_align: 0,
+        };
+        let (org_icon, _) = organize_classic_shell_menu(icon_req);
+        let icon_top: Vec<&str> = org_icon.top_actions.iter().map(|a| a.label.as_str()).collect();
+        assert_eq!(icon_top, vec!["Rename"]);
+        assert!(matches!(
+            org_icon.items.first(),
+            Some(MenuEntry::Item { label, shortcut: Some(sc), icon: Some(MenuIcon::Named(n)), .. })
+                if label == "Open" && sc == "Enter" && n == "folder-open"
+        ));
+        let labels: Vec<&str> = org_icon
+            .items
+            .iter()
+            .filter_map(|e| match e {
+                MenuEntry::Item { label, .. } => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Open",
+                "Empty Recycle Bin",
+                "Pin to Quick access",
+                "Pin to Start",
+                "Properties",
+                "Show more options",
+            ]
+        );
+        assert!(matches!(
+            org_icon.items.get(4),
+            Some(MenuEntry::Item { label, shortcut: Some(sc), .. })
+                if label == "Properties" && sc == "Alt+Enter"
+        ));
+        assert!(!matches!(org_icon.items.get(2), Some(MenuEntry::Separator)));
     }
 }

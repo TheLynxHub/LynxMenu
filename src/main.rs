@@ -96,6 +96,7 @@ fn menu_context_for_request(req: &MenuRequest) -> &'static str {
     let mut has_bg_verb = false;
     let mut has_open = false;
     let mut has_recycle = false;
+    let mut has_restore = false;
     let mut has_drive = false;
     let mut has_sysmenu = false;
     for entry in &req.items {
@@ -111,7 +112,11 @@ fn menu_context_for_request(req: &MenuRequest) -> &'static str {
             "open" | "select" => has_open = true,
             "empty recycle bin" => has_recycle = true,
             "format" | "eject" => has_drive = true,
-            "restore" | "minimize" | "maximize" => has_sysmenu = true,
+            "restore" => {
+                has_restore = true;
+                has_sysmenu = true;
+            }
+            "minimize" | "maximize" => has_sysmenu = true,
             _ => {}
         }
     }
@@ -121,6 +126,8 @@ fn menu_context_for_request(req: &MenuRequest) -> &'static str {
         "virtual_bg"
     } else if has_recycle {
         "recycle_bin"
+    } else if has_restore && !has_open {
+        "recycle_bin_item"
     } else if has_drive {
         "drive"
     } else {

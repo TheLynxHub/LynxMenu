@@ -24,17 +24,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetFocus, VK
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, EnumChildWindows, GA_ROOT, GetAncestor, GetClassNameW,
-    GetCursorPos, GetForegroundWindow, GetMenuItemCount, GetMenuItemInfoW, GetParent,
-    GetSystemMenu, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, GWL_STYLE, HMENU,
-    HTCAPTION, HTSYSMENU, IsIconic, IsZoomed, MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED,
-    MFS_GRAYED, MFT_RADIOCHECK, MFT_SEPARATOR, MIIM_BITMAP, MIIM_CHECKMARKS, MIIM_FTYPE, MIIM_ID,
-    MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, PostMessageW, RegisterWindowMessageW, SC_KEYMENU,
-    SC_MAXIMIZE, SC_MINIMIZE,
-    SC_MOUSEMENU, SC_MOVE, SC_RESTORE, SC_SIZE, SendMessageW, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPMPARAMS, WM_COMMAND, WM_CONTEXTMENU, WM_INITMENU, WM_INITMENUPOPUP, WM_NCDESTROY,
-    WM_NCHITTEST, WM_SYSCOMMAND, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME, WindowFromPoint,
+    GetCursorPos, GetForegroundWindow, GetMenuItemCount, GetMenuItemInfoW, GetParent, GetPropW,
+    GetSystemMenu, GetWindowLongW,
+    GetWindowRect, GetWindowThreadProcessId, GWL_STYLE, HMENU, HTCAPTION, HTSYSMENU, IsIconic,
+    IsZoomed, MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_RADIOCHECK, MFT_SEPARATOR,
+    MIIM_BITMAP, MIIM_CHECKMARKS, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU,
+    PostMessageW, RegisterWindowMessageW, RemovePropW, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE,
+    SC_MOUSEMENU, SC_MOVE, SC_RESTORE, SC_SIZE, SendMessageW, SetPropW, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPMPARAMS, WM_COMMAND, WM_CONTEXTMENU, WM_INITMENU, WM_INITMENUPOPUP,
+    WM_NCDESTROY, WM_NCHITTEST, WM_SYSCOMMAND, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
+    WindowFromPoint,
 };
-use windows::core::{BOOL as CoreBOOL, GUID, HRESULT, PCWSTR, PWSTR};
+use windows::core::{BOOL as CoreBOOL, GUID, HRESULT, PCWSTR, PWSTR, w};
 
 use crate::{iat, invalidate_intercept_cache, should_intercept, trace, wide_null};
 
@@ -142,9 +143,27 @@ const CABINET_SUBCLASS_ID: usize = 0x5243_4C4C;
 /// Undocumented Win32 message posted by `ExplorerFrame.dll` / `FileExplorerExtensions.dll`
 /// to `CabinetWClass` to open the title-bar system menu without calling `TrackPopupMenuEx`.
 const WM_POPUPSYSTEMMENU: u32 = 0x0313;
+const BYPASS_PROP_NAME: PCWSTR = w!("LynxMenu.FallbackBypass");
 
 thread_local! {
     static BYPASS_CONTEXTMENU: Cell<bool> = const { Cell::new(false) };
+}
+
+struct BypassGuard(HWND);
+
+impl BypassGuard {
+    fn enter(hwnd: HWND) -> Self {
+        BYPASS_CONTEXTMENU.with(|b| b.set(true));
+        let _ = unsafe { SetPropW(hwnd, BYPASS_PROP_NAME, Some(HANDLE(1 as *mut _))) };
+        Self(hwnd)
+    }
+}
+
+impl Drop for BypassGuard {
+    fn drop(&mut self) {
+        let _ = unsafe { RemovePropW(self.0, BYPASS_PROP_NAME) };
+        BYPASS_CONTEXTMENU.with(|b| b.set(false));
+    }
 }
 
 fn fallback_msg_id() -> u32 {
@@ -384,14 +403,14 @@ unsafe extern "system" fn defview_subclass_proc(
     if fb_msg != 0 && umsg == fb_msg {
         // lynx-menu.exe saw a virtual folder (Recycle Bin, This PC, etc.); replay WM_CONTEXTMENU
         // directly to Explorer's classic handler (caught by our TrackPopupMenuEx fallback hook).
-        BYPASS_CONTEXTMENU.with(|b| b.set(true));
-        let res = unsafe { DefSubclassProc(hwnd, WM_CONTEXTMENU, wparam, lparam) };
-        BYPASS_CONTEXTMENU.with(|b| b.set(false));
-        return res;
+        // The window property prevents ping-pong loops if two copies of the hook DLL coexist.
+        let _guard = BypassGuard::enter(hwnd);
+        return unsafe { DefSubclassProc(hwnd, WM_CONTEXTMENU, wparam, lparam) };
     }
 
     if umsg == WM_CONTEXTMENU {
-        let bypassed = BYPASS_CONTEXTMENU.with(Cell::get);
+        let bypassed = BYPASS_CONTEXTMENU.with(Cell::get)
+            || !unsafe { GetPropW(hwnd, BYPASS_PROP_NAME) }.is_invalid();
         if !bypassed {
             let handled = std::panic::catch_unwind(|| {
                 let x = (lparam.0 & 0xFFFF) as i16 as i32;
