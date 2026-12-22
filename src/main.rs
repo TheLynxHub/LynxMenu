@@ -209,6 +209,21 @@ pub(crate) fn extract_hwnd_raw(window: &Window) -> isize {
     win32.hwnd.get()
 }
 
+fn capture_settings_window_size(window: &Window) -> Option<[u32; 2]> {
+    let size = window.window_bounds().get_bounds().size;
+    let w = f32::from(size.width).round();
+    let h = f32::from(size.height).round();
+    if w.is_finite()
+        && h.is_finite()
+        && w >= config::MIN_SETTINGS_WINDOW_SIZE[0] as f32
+        && h >= config::MIN_SETTINGS_WINDOW_SIZE[1] as f32
+    {
+        Some([w as u32, h as u32])
+    } else {
+        None
+    }
+}
+
 fn show_main_window(main_window: AnyWindowHandle, hwnd_raw: isize, cx: &mut App) {
     if hwnd_raw != 0 {
         cx.foreground_executor()
@@ -436,6 +451,8 @@ pub(crate) struct LynxMenuApp {
     force_quit: Arc<AtomicBool>,
     main_window: AnyWindowHandle,
     main_hwnd_raw: isize,
+    last_window_size: [u32; 2],
+    window_size_dirty: bool,
     tray: Arc<tray::TrayHandle>,
     pub(crate) hook_error: Option<String>,
     pub(crate) restarting_explorer: bool,
@@ -443,6 +460,7 @@ pub(crate) struct LynxMenuApp {
     shell_backend: Arc<shell_menu::ShellBackend>,
     _appearance_sub: Subscription,
     _activation_sub: Subscription,
+    _window_bounds_sub: Subscription,
     _language_sub: Subscription,
     _font_sub: Subscription,
     _menu_theme_sub: Subscription,
@@ -462,6 +480,7 @@ pub(crate) struct LynxMenuApp {
     _font_picker_task: Option<Task<()>>,
     _update_auto_task: Task<()>,
     _update_action_task: Option<Task<()>>,
+    _window_size_save_task: Option<Task<()>>,
 }
 
 impl LynxMenuApp {
@@ -469,6 +488,7 @@ impl LynxMenuApp {
         config: config::Config,
         rx: async_channel::Receiver<pipe_server::PipeEvent>,
         post_update_restart_prompt: bool,
+        initial_window_size: [u32; 2],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -516,7 +536,11 @@ impl LynxMenuApp {
         let close_flag_cb = Arc::clone(&close_to_tray_flag);
         let force_quit_cb = Arc::clone(&force_quit);
         let tray_cb = Arc::clone(&tray);
-        window.on_window_should_close(cx, move |_window, cx| {
+        let weak_close = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = weak_close.update(cx, |app, _| {
+                app.flush_window_size_save(Some(window));
+            });
             let ctrl_held = unsafe { (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
             if !force_quit_cb.load(Ordering::Acquire)
                 && !ctrl_held
@@ -718,6 +742,10 @@ impl LynxMenuApp {
 
         let activation_sub = cx.observe_window_activation(window, |_, _, cx| {
             cx.notify();
+        });
+
+        let window_bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
+            this.note_window_size(window, cx);
         });
 
         let lang_items = language_select_items(language);
@@ -982,6 +1010,8 @@ impl LynxMenuApp {
             force_quit,
             main_window,
             main_hwnd_raw,
+            last_window_size: initial_window_size,
+            window_size_dirty: false,
             tray,
             hook_error: None,
             restarting_explorer: false,
@@ -989,6 +1019,7 @@ impl LynxMenuApp {
             shell_backend,
             _appearance_sub: appearance_sub,
             _activation_sub: activation_sub,
+            _window_bounds_sub: window_bounds_sub,
             _language_sub: language_sub,
             _font_sub: font_sub,
             _menu_theme_sub: menu_theme_sub,
@@ -1008,7 +1039,44 @@ impl LynxMenuApp {
             _font_picker_task: None,
             _update_auto_task: update_auto_task,
             _update_action_task: None,
+            _window_size_save_task: None,
         }
+    }
+
+    fn note_window_size(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(next) = capture_settings_window_size(window) else {
+            return;
+        };
+        if next == self.last_window_size {
+            return;
+        }
+        self.last_window_size = next;
+        self.config.settings_window_size = Some(next);
+        self.window_size_dirty = true;
+        self._window_size_save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(350))
+                .await;
+            let _ = this.update(cx, |app, _| {
+                app.flush_window_size_save(None);
+            });
+        }));
+    }
+
+    fn flush_window_size_save(&mut self, window: Option<&Window>) {
+        if let Some(window) = window
+            && let Some(next) = capture_settings_window_size(window)
+            && next != self.last_window_size
+        {
+            self.last_window_size = next;
+            self.config.settings_window_size = Some(next);
+            self.window_size_dirty = true;
+        }
+        if self.window_size_dirty {
+            let _ = self.config.save();
+            self.window_size_dirty = false;
+        }
+        self._window_size_save_task = None;
     }
 
     pub(crate) fn select_page(&mut self, page: ui::AppPage, cx: &mut Context<Self>) {
@@ -1030,6 +1098,7 @@ impl LynxMenuApp {
     }
 
     pub(crate) fn quit_app(&mut self, cx: &mut Context<Self>) {
+        self.flush_window_size_save(None);
         self.force_quit.store(true, Ordering::Release);
         let _ = registry::sync_win11_classic_override(false);
         self.shell_backend.shutdown();
@@ -2343,10 +2412,29 @@ fn main() {
                 KeyBinding::new("ctrl-q", QuitApp, Some("LynxMenuApp")),
             ]);
 
-            let bounds = Bounds::centered(None, size(px(880.), px(620.)), cx);
+            let max_window_size = cx.primary_display().map(|d| {
+                let s = d.visible_bounds().size;
+                [
+                    f32::from(s.width).max(0.0) as u32,
+                    f32::from(s.height).max(0.0) as u32,
+                ]
+            });
+            let initial_window_size =
+                config::resolve_settings_window_size(cfg.settings_window_size, max_window_size);
+            let bounds = Bounds::centered(
+                None,
+                size(
+                    px(initial_window_size[0] as f32),
+                    px(initial_window_size[1] as f32),
+                ),
+                cx,
+            );
             let mut options = TitleBar::window_options();
             options.window_bounds = Some(WindowBounds::Windowed(bounds));
-            options.window_min_size = Some(size(px(740.), px(520.)));
+            options.window_min_size = Some(size(
+                px(config::MIN_SETTINGS_WINDOW_SIZE[0] as f32),
+                px(config::MIN_SETTINGS_WINDOW_SIZE[1] as f32),
+            ));
             if let Some(titlebar) = options.titlebar.as_mut() {
                 titlebar.title = Some("LynxMenu".into());
             }
@@ -2356,7 +2444,16 @@ fn main() {
             options.window_background = WindowBackgroundAppearance::Blurred;
 
             gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| LynxMenuApp::new(cfg, pipe_rx, post_update_restart, window, cx))
+                cx.new(|cx| {
+                    LynxMenuApp::new(
+                        cfg,
+                        pipe_rx,
+                        post_update_restart,
+                        initial_window_size,
+                        window,
+                        cx,
+                    )
+                })
             })
             .detach_and_log_err(cx);
         });

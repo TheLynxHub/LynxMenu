@@ -9,6 +9,10 @@ use crate::registry;
 /// Current on-disk `config.json` schema version.
 pub const CURRENT_VERSION: u32 = 1;
 
+/// Default and minimum logical pixel dimensions for the Settings window.
+pub const DEFAULT_SETTINGS_WINDOW_SIZE: [u32; 2] = [880, 620];
+pub const MIN_SETTINGS_WINDOW_SIZE: [u32; 2] = [740, 520];
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemePreference {
@@ -466,6 +470,8 @@ pub struct Config {
     pub auto_check_updates: bool,
     #[serde(default)]
     pub skipped_update_version: Option<String>,
+    #[serde(default)]
+    pub settings_window_size: Option<[u32; 2]>,
     pub active_profile: String,
     pub profiles: BTreeMap<String, MenuProfile>,
     pub exclusions: ExclusionRules,
@@ -501,6 +507,7 @@ impl Default for Config {
             debug_logging: false,
             auto_check_updates: true,
             skipped_update_version: None,
+            settings_window_size: None,
             active_profile: "default".to_string(),
             profiles: BTreeMap::new(),
             exclusions: ExclusionRules::default(),
@@ -679,6 +686,19 @@ impl Config {
         self.profiles.insert(key, profile);
         self.save()
     }
+}
+
+/// Clamps a saved Settings window size to the minimum and optional display bounds.
+pub fn resolve_settings_window_size(
+    saved: Option<[u32; 2]>,
+    max_size: Option<[u32; 2]>,
+) -> [u32; 2] {
+    let [w, h] = saved.unwrap_or(DEFAULT_SETTINGS_WINDOW_SIZE);
+    let [min_w, min_h] = MIN_SETTINGS_WINDOW_SIZE;
+    let [max_w, max_h] = max_size
+        .map(|[mw, mh]| [mw.max(min_w), mh.max(min_h)])
+        .unwrap_or([u32::MAX, u32::MAX]);
+    [w.clamp(min_w, max_w), h.clamp(min_h, max_h)]
 }
 
 /// Canonical comparison key for matching menu entries across sessions and file types.
@@ -2069,5 +2089,38 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_settings_window_size_clamps_and_round_trips() {
+        assert_eq!(
+            resolve_settings_window_size(None, None),
+            DEFAULT_SETTINGS_WINDOW_SIZE
+        );
+        assert_eq!(
+            resolve_settings_window_size(Some([400, 300]), Some([1920, 1080])),
+            MIN_SETTINGS_WINDOW_SIZE
+        );
+        assert_eq!(
+            resolve_settings_window_size(Some([2560, 1600]), Some([1280, 720])),
+            [1280, 720]
+        );
+        assert_eq!(
+            resolve_settings_window_size(Some([1024, 700]), Some([1280, 720])),
+            [1024, 700]
+        );
+        assert_eq!(
+            resolve_settings_window_size(Some([900, 650]), Some([600, 400])),
+            MIN_SETTINGS_WINDOW_SIZE
+        );
+
+        let cfg: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(cfg.settings_window_size, None);
+
+        let mut cfg = Config::default();
+        cfg.settings_window_size = Some([1040, 760]);
+        let json = serde_json::to_string(&cfg).unwrap();
+        let decoded: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.settings_window_size, Some([1040, 760]));
     }
 }
