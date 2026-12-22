@@ -3785,6 +3785,46 @@ impl PopupCoordinator {
         }
         self._hover_task = None;
 
+        // Keep an already-open submenu in place instead of rebuilding and replaying its appear animation.
+        if !self.edit_mode
+            && let SessionMode::Ready {
+                levels,
+                active_level,
+                ..
+            } = &mut self.mode
+            && let Some(parent_label) = levels
+                .get(parent_level)
+                .and_then(|p| p.items.get(row_idx))
+                .and_then(|e| match e {
+                    MenuEntry::Submenu {
+                        label,
+                        disabled: false,
+                        ..
+                    } => Some(label.as_str()),
+                    _ => None,
+                })
+            && levels.get(parent_level + 1).is_some_and(|existing| {
+                existing.parent_row == Some(row_idx)
+                    && existing.submenu_label.as_deref() == Some(parent_label)
+            })
+        {
+            if focus_first_child {
+                let child_level = parent_level + 1;
+                let mut changed = *active_level != child_level;
+                *active_level = child_level;
+                if let Some(child) = levels.get_mut(child_level)
+                    && child.highlighted.is_none()
+                {
+                    child.highlighted = first_selectable(&child.items);
+                    changed |= child.highlighted.is_some();
+                }
+                if changed {
+                    cx.notify();
+                }
+            }
+            return;
+        }
+
         // Hide an already-open sibling submenu before populating the next one so the new items
         // never paint inside the old sibling's window rect before `SetWindowPos` moves it.
         if let SessionMode::Ready { seq, levels, .. } = &mut self.mode
