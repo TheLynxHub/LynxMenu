@@ -47,6 +47,13 @@ pub const SETTINGS_CARD_RADIUS_PX: f32 = 24.0;
 /// Global large corner radius (px) for HeroUI dialogs, notifications, and large overlays.
 pub const CORNER_RADIUS_LG_PX: f32 = 24.0;
 
+/// Threshold (microseconds) above which a shell extension load time shows a warning badge.
+pub const EXT_TIMING_SLOW_US: u64 = 30_000;
+/// Threshold (microseconds) above which a shell extension load time shows a danger badge.
+pub const EXT_TIMING_VERY_SLOW_US: u64 = 100_000;
+/// Max height (px) for the scrollable shell extensions timing list on the Integration page.
+pub const EXT_TIMING_LIST_MAX_HEIGHT_PX: f32 = 300.0;
+
 /// Corner radius (px) for context menu items, submenu items, top-bar buttons, and keycaps.
 pub const POPUP_ITEM_RADIUS_PX: f32 = 8.0;
 

@@ -150,6 +150,8 @@ enum HostRequest {
         defer: Vec<String>,
         #[serde(default)]
         blocked: Vec<String>,
+        #[serde(default)]
+        profile: bool,
     },
     QuerySendTo {
         id: u64,
@@ -199,6 +201,8 @@ enum Reply {
         lazy_submenus: Vec<String>,
         slow_submenus: Vec<String>,
         elapsed_ms: u64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        timings: Vec<com_block::ExtensionTiming>,
     },
     SendTo {
         seq: u64,
@@ -571,11 +575,16 @@ fn handle_sta_request(
             extended,
             defer,
             blocked,
+            profile,
         } => {
             *active = None;
             com_block::set_blocked(&blocked);
-            if !blocked.is_empty() {
+            if profile || !blocked.is_empty() {
                 com_block::install();
+            }
+            com_block::set_profiling(profile);
+            if profile {
+                com_block::clear_timings();
             }
             let target = wire.into_target();
             let started = Instant::now();
@@ -597,6 +606,13 @@ fn handle_sta_request(
             };
             stuck::end();
             let _ = watch_tx.send(false);
+            let timings = if profile {
+                let collected = com_block::take_timings();
+                com_block::set_profiling(false);
+                collected
+            } else {
+                Vec::new()
+            };
 
             let elapsed_ms = started.elapsed().as_millis() as u64;
             for lbl in &slow_submenus {
@@ -615,6 +631,7 @@ fn handle_sta_request(
                     lazy_submenus,
                     slow_submenus,
                     elapsed_ms,
+                    timings,
                 }),
             });
             false
@@ -754,6 +771,7 @@ struct Inner {
     submenu_tx: async_channel::Sender<LazySubmenuUpdate>,
     send_to_tx: async_channel::Sender<SendToUpdate>,
     blocked_extensions: Vec<String>,
+    profiling: bool,
 }
 
 /// Thread-safe supervisor owning the active `--shell-host` and a warm `--spare`.
@@ -780,6 +798,7 @@ impl ShellHostClient {
             submenu_tx,
             send_to_tx,
             blocked_extensions: com_block::normalize_clsids(&blocked_extensions),
+            profiling: false,
         }));
 
         // Spawn a low-priority warm spare right away so the first right-click is hot.
@@ -855,6 +874,7 @@ impl ShellHostClient {
 
         let defer = learned::slow_submenus();
         let blocked = g.blocked_extensions.clone();
+        let profile = g.profiling;
         let need_send_to = !target.selected.is_empty();
         g.last_target = Some((seq, target.clone(), can_paste));
         g.pending_invoke = None;
@@ -871,6 +891,7 @@ impl ShellHostClient {
             extended,
             defer,
             blocked,
+            profile,
         };
         let send_to_req = need_send_to.then_some(HostRequest::QuerySendTo {
             id: send_to_id,
@@ -910,6 +931,12 @@ impl ShellHostClient {
     pub fn set_blocked_extensions(&self, clsids: Vec<String>) {
         if let Ok(mut g) = self.inner.lock() {
             g.blocked_extensions = com_block::normalize_clsids(&clsids);
+        }
+    }
+
+    pub fn set_profiling(&self, enabled: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.profiling = enabled;
         }
     }
 
@@ -1284,6 +1311,7 @@ fn handle_reply_msg(
             lazy_submenus,
             slow_submenus,
             elapsed_ms: _,
+            timings,
         } => {
             if let Ok(mut f) = in_flight.lock()
                 && let Some((fid, kind, _)) = f.as_ref()
@@ -1339,6 +1367,7 @@ fn handle_reply_msg(
                 items: hydrated.items,
                 classic_items,
                 lazy_submenus: active_lazy,
+                timings,
             });
         }
         Reply::SendTo { seq, targets } => {
@@ -1436,6 +1465,7 @@ mod tests {
             submenu_tx,
             send_to_tx,
             blocked_extensions: Vec::new(),
+            profiling: false,
         }));
         let in_flight = Arc::new(Mutex::new(None));
         let hoisted = HoistedSlots {
@@ -1462,6 +1492,7 @@ mod tests {
                     lazy_submenus: Vec::new(),
                     slow_submenus: Vec::new(),
                     elapsed_ms: 10,
+                    timings: Vec::new(),
                 }),
             },
             &in_flight,

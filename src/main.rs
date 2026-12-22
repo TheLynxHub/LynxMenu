@@ -400,6 +400,17 @@ pub(crate) fn decode_brand_icon(cx: &App) -> Option<Arc<RenderImage>> {
         .ok()
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ExtensionDiagRow {
+    pub clsid: String,
+    pub name: String,
+    pub last_elapsed_us: Option<u64>,
+    pub is_local_server: bool,
+    pub blocked: bool,
+}
+
+const MAX_EXT_DIAG_ROWS: usize = 128;
+
 pub(crate) struct LynxMenuApp {
     config: config::Config,
     pub(crate) active_page: ui::AppPage,
@@ -445,6 +456,9 @@ pub(crate) struct LynxMenuApp {
     pub(crate) post_update_restart_prompt: bool,
     pub(crate) update_state: updater::UpdateState,
     pub(crate) diagnostics: registry::DiagnosticsSnapshot,
+    pub(crate) ext_timings: Vec<ExtensionDiagRow>,
+    pub(crate) ext_timings_scroll: gpui_kit::ScrollHandle,
+    window_visible: bool,
     pub(crate) brand_icon: Option<Arc<RenderImage>>,
     pub(crate) focus_handle: FocusHandle,
     close_to_tray_flag: Arc<AtomicBool>,
@@ -540,6 +554,10 @@ impl LynxMenuApp {
         window.on_window_should_close(cx, move |window, cx| {
             let _ = weak_close.update(cx, |app, _| {
                 app.flush_window_size_save(Some(window));
+                if !force_quit_cb.load(Ordering::Acquire) && close_flag_cb.load(Ordering::Acquire) {
+                    app.window_visible = false;
+                    app.sync_profiling_state();
+                }
             });
             let ctrl_held = unsafe { (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
             if !force_quit_cb.load(Ordering::Acquire)
@@ -656,6 +674,9 @@ impl LynxMenuApp {
                             update.lazy_submenus,
                             cx,
                         );
+                    }
+                    if !update.timings.is_empty() {
+                        app.record_extension_timings(update.timings, cx);
                     }
                 });
             }
@@ -962,6 +983,22 @@ impl LynxMenuApp {
             None
         };
 
+        if active_page == ui::AppPage::Integration {
+            shell_backend.set_profiling(true);
+        }
+
+        let mut ext_timings = Vec::new();
+        for raw in &config.active_menu_profile().blocked_extensions {
+            let (name, is_local_server) = registry::describe_clsid(raw);
+            ext_timings.push(ExtensionDiagRow {
+                clsid: raw.clone(),
+                name,
+                last_elapsed_us: None,
+                is_local_server,
+                blocked: true,
+            });
+        }
+
         Self {
             config,
             active_page,
@@ -1007,6 +1044,9 @@ impl LynxMenuApp {
             post_update_restart_prompt,
             update_state: updater::initial_state(),
             diagnostics,
+            ext_timings,
+            ext_timings_scroll: gpui_kit::ScrollHandle::new(),
+            window_visible: true,
             brand_icon,
             focus_handle,
             close_to_tray_flag,
@@ -1087,15 +1127,129 @@ impl LynxMenuApp {
             self.active_page = page;
             if page == ui::AppPage::Integration {
                 self.diagnostics = registry::collect_diagnostics();
+                self.sync_blocked_extension_rows();
             }
+            self.sync_profiling_state();
             cx.notify();
         }
+    }
+
+    pub(crate) fn sync_profiling_state(&self) {
+        self.shell_backend
+            .set_profiling(self.active_page == ui::AppPage::Integration && self.window_visible);
+    }
+
+    fn sort_extension_rows(&mut self) {
+        self.ext_timings.sort_by(|a, b| {
+            b.last_elapsed_us
+                .unwrap_or(0)
+                .cmp(&a.last_elapsed_us.unwrap_or(0))
+                .then_with(|| b.blocked.cmp(&a.blocked))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+    }
+
+    pub(crate) fn sync_blocked_extension_rows(&mut self) {
+        let blocked = shell_host::com_block::normalize_clsids(
+            &self.config.active_menu_profile().blocked_extensions,
+        );
+        for row in &mut self.ext_timings {
+            row.blocked = blocked.iter().any(|b| b == &row.clsid);
+        }
+        for clsid in blocked {
+            if !self.ext_timings.iter().any(|r| r.clsid == clsid) {
+                let (name, is_local_server) = registry::describe_clsid(&clsid);
+                self.ext_timings.push(ExtensionDiagRow {
+                    clsid,
+                    name,
+                    last_elapsed_us: None,
+                    is_local_server,
+                    blocked: true,
+                });
+            }
+        }
+        self.sort_extension_rows();
+    }
+
+    pub(crate) fn record_extension_timings(
+        &mut self,
+        timings: Vec<shell_host::com_block::ExtensionTiming>,
+        cx: &mut Context<Self>,
+    ) {
+        let blocked_set = shell_host::com_block::normalize_clsids(
+            &self.config.active_menu_profile().blocked_extensions,
+        );
+        for sample in timings {
+            let is_blocked = sample.blocked || blocked_set.iter().any(|b| b == &sample.clsid);
+            if let Some(existing) = self.ext_timings.iter_mut().find(|r| r.clsid == sample.clsid) {
+                if !sample.blocked {
+                    existing.last_elapsed_us = Some(sample.elapsed_us);
+                }
+                existing.is_local_server |= sample.is_local_server;
+                existing.blocked = is_blocked;
+            } else if self.ext_timings.len() < MAX_EXT_DIAG_ROWS {
+                let (name, reg_local) = registry::describe_clsid(&sample.clsid);
+                self.ext_timings.push(ExtensionDiagRow {
+                    clsid: sample.clsid,
+                    name,
+                    last_elapsed_us: (!sample.blocked).then_some(sample.elapsed_us),
+                    is_local_server: sample.is_local_server || reg_local,
+                    blocked: is_blocked,
+                });
+            }
+        }
+        self.sort_extension_rows();
+        cx.notify();
+    }
+
+    pub(crate) fn set_extension_blocked(
+        &mut self,
+        clsid: String,
+        blocked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(guid) = shell_host::com_block::parse_guid(&clsid) else {
+            return;
+        };
+        let norm = shell_host::com_block::format_guid(&guid);
+        let mut profile = self.config.active_menu_profile();
+        let mut list = shell_host::com_block::normalize_clsids(&profile.blocked_extensions);
+        if blocked {
+            if !list.iter().any(|c| c == &norm) {
+                list.push(norm.clone());
+            }
+        } else {
+            list.retain(|c| c != &norm);
+        }
+        profile.blocked_extensions = list.clone();
+        self.shell_backend.set_blocked_extensions(list);
+        if let Some(handle) = self.popup_window.as_ref() {
+            popup_menu::set_menu_profile(handle, profile.clone(), cx);
+        }
+        if let Err(err) = self.config.set_active_menu_profile(profile) {
+            eprintln!("Failed to save menu profile: {err}");
+        }
+        if let Some(row) = self.ext_timings.iter_mut().find(|r| r.clsid == norm) {
+            row.blocked = blocked;
+        }
+        self.sort_extension_rows();
+        cx.notify();
+    }
+
+    pub(crate) fn clear_extension_timings(&mut self, cx: &mut Context<Self>) {
+        self.ext_timings.retain(|r| r.blocked);
+        for row in &mut self.ext_timings {
+            row.last_elapsed_us = None;
+        }
+        self.sync_blocked_extension_rows();
+        cx.notify();
     }
 
     pub(crate) fn refresh_diagnostics(&mut self, cx: &mut Context<Self>) {
         self.installed = registry::is_hook_installed();
         self.enabled = registry::is_enabled();
         self.diagnostics = registry::collect_diagnostics();
+        self.sync_blocked_extension_rows();
         self.tray.update_status(self.installed, self.enabled);
         cx.notify();
     }
@@ -1112,7 +1266,10 @@ impl LynxMenuApp {
     fn handle_tray_event(&mut self, event: tray::TrayEvent, cx: &mut Context<Self>) {
         match event {
             tray::TrayEvent::ShowWindow => {
+                self.window_visible = true;
                 self.diagnostics = registry::collect_diagnostics();
+                self.sync_blocked_extension_rows();
+                self.sync_profiling_state();
                 cx.notify();
                 show_main_window(self.main_window, self.main_hwnd_raw, cx)
             }
@@ -1201,21 +1358,30 @@ impl LynxMenuApp {
                 .await;
             let _ = this.update(cx, |app, cx| match selected {
                 ID_SHOW => {
+                    app.window_visible = true;
                     app.diagnostics = registry::collect_diagnostics();
+                    app.sync_blocked_extension_rows();
+                    app.sync_profiling_state();
                     cx.notify();
                     show_main_window(app.main_window, app.main_hwnd_raw, cx);
                 }
                 ID_TOGGLE if app.installed => app.toggle_enabled(!app.enabled, cx),
                 ID_RESTART => app.restart_explorer(None, cx),
                 ID_UPDATE_AVAILABLE => {
+                    app.window_visible = true;
                     app.active_page = ui::AppPage::Integration;
                     app.diagnostics = registry::collect_diagnostics();
+                    app.sync_blocked_extension_rows();
+                    app.sync_profiling_state();
                     cx.notify();
                     show_main_window(app.main_window, app.main_hwnd_raw, cx);
                 }
                 ID_CHECK_UPDATES => {
+                    app.window_visible = true;
                     app.active_page = ui::AppPage::Integration;
                     app.diagnostics = registry::collect_diagnostics();
+                    app.sync_blocked_extension_rows();
+                    app.sync_profiling_state();
                     show_main_window(app.main_window, app.main_hwnd_raw, cx);
                     app.check_for_updates(true, cx);
                 }

@@ -8,6 +8,9 @@
 use std::ffi::{CStr, c_void};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
 
 use windows::Win32::Foundation::{E_NOINTERFACE, REGDB_E_CLASSNOTREG};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER};
@@ -57,15 +60,32 @@ const TARGET_MODULES: &[PCWSTR] = &[
     w!("explorerframe.dll"),
 ];
 
+const MAX_TIMINGS: usize = 128;
+
+/// Timing sample captured for a single `IContextMenu` / `IExplorerCommand` activation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionTiming {
+    pub clsid: String,
+    pub elapsed_us: u64,
+    pub is_local_server: bool,
+    pub blocked: bool,
+}
+
 static ORIGINAL_CCI: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static ORIGINAL_SH_CCI: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static HAS_BLOCKED: AtomicBool = AtomicBool::new(false);
+static PROFILING: AtomicBool = AtomicBool::new(false);
 static BLOCKED_COUNT: AtomicUsize = AtomicUsize::new(0);
 static BLOCKED_LIST: OnceLock<Mutex<Vec<GUID>>> = OnceLock::new();
+static TIMINGS: OnceLock<Mutex<Vec<ExtensionTiming>>> = OnceLock::new();
 static PATCHED_SLOTS: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
 
 fn blocked_list() -> &'static Mutex<Vec<GUID>> {
     BLOCKED_LIST.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn timings_list() -> &'static Mutex<Vec<ExtensionTiming>> {
+    TIMINGS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 fn patched_slots() -> &'static Mutex<Vec<usize>> {
@@ -148,6 +168,53 @@ pub fn set_blocked(clsids: &[String]) {
     HAS_BLOCKED.store(any, Ordering::Release);
 }
 
+/// Enables or disables per-extension `CoCreateInstance` timing collection.
+/// When disabled, hooks take a single relaxed atomic check with zero allocation or timer cost.
+pub fn set_profiling(enabled: bool) {
+    PROFILING.store(enabled, Ordering::Release);
+}
+
+/// Clears any buffered timing samples before starting a profiled query.
+pub fn clear_timings() {
+    if let Ok(mut list) = timings_list().lock() {
+        list.clear();
+    }
+}
+
+/// Drains timing samples captured since the last `clear_timings` / `take_timings` call.
+pub fn take_timings() -> Vec<ExtensionTiming> {
+    timings_list()
+        .lock()
+        .map(|mut list| std::mem::take(&mut *list))
+        .unwrap_or_default()
+}
+
+fn record_timing(clsid: &GUID, elapsed_us: u64, is_local_server: bool, blocked: bool) {
+    if *clsid == GUID::zeroed() {
+        return;
+    }
+    let key = format_guid(clsid);
+    let Ok(mut list) = timings_list().lock() else {
+        return;
+    };
+    if let Some(existing) = list
+        .iter_mut()
+        .find(|t| t.clsid == key && t.is_local_server == is_local_server)
+    {
+        existing.elapsed_us = existing.elapsed_us.max(elapsed_us);
+        existing.blocked |= blocked;
+        return;
+    }
+    if list.len() < MAX_TIMINGS {
+        list.push(ExtensionTiming {
+            clsid: key,
+            elapsed_us,
+            is_local_server,
+            blocked,
+        });
+    }
+}
+
 /// Returns the number of `CoCreateInstance` calls blocked since process start (or last reset).
 #[cfg(test)]
 pub fn blocked_count() -> usize {
@@ -175,13 +242,17 @@ fn is_target_context_menu_call(dw_cls_context: u32, riid: &GUID) -> bool {
     }
 }
 
-fn should_block(clsid: &GUID, dw_cls_context: u32, riid: &GUID) -> bool {
-    if !HAS_BLOCKED.load(Ordering::Relaxed) || !is_target_context_menu_call(dw_cls_context, riid) {
-        return false;
-    }
+fn is_clsid_blocked(clsid: &GUID) -> bool {
     blocked_list()
         .lock()
         .is_ok_and(|list| list.iter().any(|b| b == clsid))
+}
+
+#[cfg(test)]
+fn should_block(clsid: &GUID, dw_cls_context: u32, riid: &GUID) -> bool {
+    HAS_BLOCKED.load(Ordering::Relaxed)
+        && is_target_context_menu_call(dw_cls_context, riid)
+        && is_clsid_blocked(clsid)
 }
 
 unsafe extern "system" fn hooked_co_create_instance(
@@ -191,19 +262,45 @@ unsafe extern "system" fn hooked_co_create_instance(
     riid: *const GUID,
     ppv: *mut *mut c_void,
 ) -> HRESULT {
-    if HAS_BLOCKED.load(Ordering::Relaxed) && !rclsid.is_null() && !riid.is_null() {
-        let block = std::panic::catch_unwind(|| {
+    let has_blocked = HAS_BLOCKED.load(Ordering::Relaxed);
+    let profiling = PROFILING.load(Ordering::Relaxed);
+    if (has_blocked || profiling) && !rclsid.is_null() && !riid.is_null() {
+        let (is_target, is_local, block) = std::panic::catch_unwind(|| {
             let clsid = unsafe { *rclsid };
             let iface = unsafe { *riid };
-            should_block(&clsid, dw_cls_context, &iface)
+            let target = is_target_context_menu_call(dw_cls_context, &iface);
+            let local = (dw_cls_context & CLSCTX_LOCAL_SERVER.0) != 0
+                && (dw_cls_context & CLSCTX_INPROC_SERVER.0) == 0;
+            let blk = target && has_blocked && is_clsid_blocked(&clsid);
+            (target, local, blk)
         })
-        .unwrap_or(false);
+        .unwrap_or((false, false, false));
         if block {
             if !ppv.is_null() {
                 unsafe { *ppv = std::ptr::null_mut() };
             }
             BLOCKED_COUNT.fetch_add(1, Ordering::Relaxed);
+            if profiling {
+                let _ = std::panic::catch_unwind(|| {
+                    record_timing(unsafe { &*rclsid }, 0, is_local, true);
+                });
+            }
             return E_NOINTERFACE;
+        }
+        if profiling && is_target {
+            let orig = ORIGINAL_CCI.load(Ordering::Acquire);
+            if orig.is_null() {
+                return REGDB_E_CLASSNOTREG;
+            }
+            let func: CoCreateInstanceFn =
+                unsafe { std::mem::transmute::<*const c_void, CoCreateInstanceFn>(orig) };
+            let started = Instant::now();
+            let hr = unsafe { func(rclsid, punk_outer, dw_cls_context, riid, ppv) };
+            let elapsed_us = started.elapsed().as_micros() as u64;
+            let _ = std::panic::catch_unwind(|| {
+                record_timing(unsafe { &*rclsid }, elapsed_us, is_local, false);
+            });
+            return hr;
         }
     }
 
@@ -223,8 +320,10 @@ unsafe extern "system" fn hooked_sh_co_create_instance(
     riid: *const GUID,
     ppv: *mut *mut c_void,
 ) -> HRESULT {
-    if HAS_BLOCKED.load(Ordering::Relaxed) && !riid.is_null() {
-        let block = std::panic::catch_unwind(|| {
+    let has_blocked = HAS_BLOCKED.load(Ordering::Relaxed);
+    let profiling = PROFILING.load(Ordering::Relaxed);
+    if (has_blocked || profiling) && !riid.is_null() {
+        let parsed = std::panic::catch_unwind(|| {
             let clsid = if !pclsid.is_null() {
                 unsafe { *pclsid }
             } else if !psz_clsid.is_null() {
@@ -234,17 +333,40 @@ unsafe extern "system" fn hooked_sh_co_create_instance(
                 return None;
             };
             let iface = unsafe { *riid };
-            Some(should_block(&clsid, CLSCTX_INPROC_SERVER.0, &iface))
+            let target = is_target_context_menu_call(CLSCTX_INPROC_SERVER.0, &iface);
+            let blk = target && has_blocked && is_clsid_blocked(&clsid);
+            Some((clsid, target, blk))
         })
         .ok()
-        .flatten()
-        .unwrap_or(false);
-        if block {
-            if !ppv.is_null() {
-                unsafe { *ppv = std::ptr::null_mut() };
+        .flatten();
+        if let Some((clsid, is_target, block)) = parsed {
+            if block {
+                if !ppv.is_null() {
+                    unsafe { *ppv = std::ptr::null_mut() };
+                }
+                BLOCKED_COUNT.fetch_add(1, Ordering::Relaxed);
+                if profiling {
+                    let _ = std::panic::catch_unwind(|| {
+                        record_timing(&clsid, 0, false, true);
+                    });
+                }
+                return E_NOINTERFACE;
             }
-            BLOCKED_COUNT.fetch_add(1, Ordering::Relaxed);
-            return E_NOINTERFACE;
+            if profiling && is_target {
+                let orig = ORIGINAL_SH_CCI.load(Ordering::Acquire);
+                if orig.is_null() {
+                    return REGDB_E_CLASSNOTREG;
+                }
+                let func: SHCoCreateInstanceFn =
+                    unsafe { std::mem::transmute::<*const c_void, SHCoCreateInstanceFn>(orig) };
+                let started = Instant::now();
+                let hr = unsafe { func(psz_clsid, pclsid, punk_outer, riid, ppv) };
+                let elapsed_us = started.elapsed().as_micros() as u64;
+                let _ = std::panic::catch_unwind(|| {
+                    record_timing(&clsid, elapsed_us, false, false);
+                });
+                return hr;
+            }
         }
     }
 
@@ -632,5 +754,20 @@ mod tests {
 
         let _ = std::fs::remove_file(&tmp);
         unsafe { OleUninitialize() };
+    }
+
+    #[test]
+    fn profiling_records_merges_and_ignores_zero_guid() {
+        let g = parse_guid("{23170F69-40C1-278A-1000-000100020000}").unwrap();
+        clear_timings();
+        record_timing(&GUID::zeroed(), 500, false, false);
+        record_timing(&g, 1200, false, false);
+        record_timing(&g, 450, false, false);
+        record_timing(&g, 2800, false, true);
+        let out = take_timings();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].elapsed_us, 2800);
+        assert!(out[0].blocked);
+        assert!(take_timings().is_empty());
     }
 }

@@ -14,16 +14,16 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     Process32FirstW, Process32NextW, TH32CS_SNAPMODULE, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WRITE, REG_DWORD,
-    REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW,
-    RegSetValueExW,
+    HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE,
+    KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD,
+    RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW,
+    RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetShellWindow, GetWindowThreadProcessId, SW_SHOWNORMAL,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, PWSTR};
 
 fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -35,6 +35,116 @@ pub fn hook_dll_path() -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("lynxmenu_hook.dll")))
         .unwrap_or_else(|| PathBuf::from("lynxmenu_hook.dll"))
+}
+
+fn read_first_subkey(root: HKEY, subkey: &str) -> Option<String> {
+    let subkey_w = wide_null(subkey);
+    let mut hkey = HKEY::default();
+    if unsafe { RegOpenKeyExW(root, PCWSTR(subkey_w.as_ptr()), None, KEY_READ, &raw mut hkey) }
+        .is_err()
+    {
+        return None;
+    }
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    let res = unsafe {
+        RegEnumKeyExW(
+            hkey,
+            0,
+            Some(PWSTR(buf.as_mut_ptr())),
+            &raw mut len,
+            None,
+            None,
+            None,
+            None,
+        )
+    };
+    let _ = unsafe { RegCloseKey(hkey) };
+    res.is_ok()
+        .then(|| String::from_utf16_lossy(&buf[..len as usize]))
+        .filter(|s| !s.is_empty())
+}
+
+fn resolve_display_text(pkg: &str, raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let resolved = if let Some(res_name) = trimmed.strip_prefix("ms-resource:") {
+        let direct = crate::shell_new::resolve_indirect(&format!("@{{{pkg}?{trimmed}}}"));
+        if !direct.starts_with('@') && !direct.trim().is_empty() {
+            direct
+        } else {
+            let pkg_id = pkg.split('_').next().unwrap_or(pkg);
+            let res_key = res_name.trim_start_matches('/');
+            let qualified = if res_key.contains('/') {
+                format!("@{{{pkg}?ms-resource://{pkg_id}/{res_key}}}")
+            } else {
+                format!("@{{{pkg}?ms-resource://{pkg_id}/Resources/{res_key}}}")
+            };
+            crate::shell_new::resolve_indirect(&qualified)
+        }
+    } else if trimmed.starts_with('@') {
+        crate::shell_new::resolve_indirect(trimmed)
+    } else {
+        trimmed.to_string()
+    };
+    (!resolved.is_empty()
+        && !resolved.starts_with('@')
+        && !resolved.starts_with("ms-resource:"))
+        .then_some(resolved)
+}
+
+fn clean_package_name(pkg: &str) -> String {
+    let id = pkg.split('_').next().unwrap_or(pkg);
+    id.rsplit_once('.')
+        .map(|(_, app)| app)
+        .filter(|app| !app.is_empty())
+        .unwrap_or(id)
+        .to_string()
+}
+
+/// Resolves a shell extension CLSID's friendly name (checking both classic `HKCR\CLSID` and
+/// Windows 11 MSIX `HKCR\PackagedCom\ClassIndex`) and whether it is a packaged/local server.
+pub fn describe_clsid(clsid: &str) -> (String, bool) {
+    let base = format!(r"CLSID\{clsid}");
+    let inproc = read_reg_default_sz(HKEY_CLASSES_ROOT, &format!(r"{base}\InprocServer32"));
+    let local = read_reg_default_sz(HKEY_CLASSES_ROOT, &format!(r"{base}\LocalServer32"));
+    let classic_name = read_reg_default_sz(HKEY_CLASSES_ROOT, &base)
+        .and_then(|s| resolve_display_text("", &s));
+    if let Some(name) = classic_name {
+        return (name, inproc.is_none() && local.is_some());
+    }
+    if let Some(file_name) = inproc
+        .as_deref()
+        .or(local.as_deref())
+        .and_then(|p| Path::new(p).file_name())
+        .map(|f| f.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+    {
+        return (file_name, inproc.is_none() && local.is_some());
+    }
+
+    // Windows 11 packaged / MSIX IExplorerCommand extensions live under PackagedCom\ClassIndex.
+    if let Some(pkg) = read_first_subkey(HKEY_CLASSES_ROOT, &format!(r"PackagedCom\ClassIndex\{clsid}"))
+    {
+        let pkg_key = format!(
+            r"Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages\{pkg}"
+        );
+        let display = read_reg_sz(HKEY_CLASSES_ROOT, &pkg_key, Some("DisplayName"))
+            .and_then(|raw| resolve_display_text(&pkg, &raw));
+        let name = display
+            .or_else(|| {
+                let class_key = format!(r"PackagedCom\Package\{pkg}\Class\{clsid}");
+                read_reg_sz(HKEY_CLASSES_ROOT, &class_key, Some("DllPath"))
+                    .and_then(|p| Path::new(&p).file_name().map(|f| f.to_string_lossy().into_owned()))
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| clean_package_name(&pkg));
+        return (name, true);
+    }
+
+    (clsid.to_string(), false)
 }
 
 /// Returns the currently registered LynxMenu handler DLL path under HKCU or HKLM, if any.
@@ -695,6 +805,36 @@ mod tests {
             r#""C:\definitely-missing-lynxmenu-dir\lynx-menu.exe" --autostart"#
         ));
         assert!(!super::startup_command_target_exists("   "));
+    }
+
+    #[test]
+    fn clean_package_name_strips_publisher_and_version() {
+        assert_eq!(
+            super::clean_package_name(
+                "Microsoft.WindowsTerminal_1.25.3521.0_x64__8wekyb3d8bbwe"
+            ),
+            "WindowsTerminal"
+        );
+        assert_eq!(
+            super::clean_package_name("ZedIndustries.Zed_1.0.0.0_neutral__japxn1gcva8rg"),
+            "Zed"
+        );
+    }
+
+    #[test]
+    fn describes_real_packaged_com_clsid_if_present() {
+        let (name, is_local) = super::describe_clsid("{6A1F6B13-3B82-48A1-9E06-7BB0A6D0BFFD}");
+        if name != "{6A1F6B13-3B82-48A1-9E06-7BB0A6D0BFFD}" {
+            assert!(is_local);
+            assert!(!name.starts_with('{'));
+            assert!(!name.starts_with("ms-resource:"));
+        }
+        // Check Windows Terminal resource resolution when installed.
+        let (wt, is_local) = super::describe_clsid("{9F156763-7844-4DC4-B2B1-901F640F5155}");
+        if wt != "{9F156763-7844-4DC4-B2B1-901F640F5155}" {
+            assert!(is_local);
+            assert_eq!(wt, "Windows Terminal");
+        }
     }
 
     #[test]

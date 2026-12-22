@@ -1487,10 +1487,12 @@ fn render_integration_page(
     let s = lang.strings();
     let rtl = app.is_rtl();
     let updates_card = render_updates_card(app, rtl, cx).into_any_element();
+    let card_alpha = card_surface_alpha(cx.theme(), app.window_opacity);
+    let shell_ext_section =
+        render_shell_extensions_section(app, card_alpha, rtl, cx).into_any_element();
     let theme = cx.theme();
     let diag = &app.diagnostics;
     let hero = HeroTokens::for_theme(theme);
-    let card_alpha = card_surface_alpha(theme, app.window_opacity);
 
     let dll_path_str = diag.hook_dll_path.display().to_string();
     let dll_status = if diag.hook_dll_exists {
@@ -1701,6 +1703,7 @@ fn render_integration_page(
             theme,
             rtl,
         ))
+        .child(shell_ext_section)
         .child(settings_card(
             s.card_troubleshooting,
             vec![
@@ -2666,6 +2669,302 @@ fn mono_value(id: &'static str, value: String, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
+fn format_elapsed_us(us: u64) -> String {
+    let ms = us as f64 / 1000.0;
+    if ms < 10.0 {
+        format!("{ms:.1} ms")
+    } else {
+        format!("{ms:.0} ms")
+    }
+}
+
+fn render_shell_extensions_section(
+    app: &LynxMenuApp,
+    card_alpha: f32,
+    rtl: bool,
+    cx: &mut Context<LynxMenuApp>,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let s = app.language.strings();
+    let hero = HeroTokens::for_theme(theme);
+    let mono_font = theme.mono_font_family.clone();
+    let has_measured = app.ext_timings.iter().any(|r| r.last_elapsed_us.is_some());
+    let rows = app.ext_timings.clone();
+    let scroll_handle = app.ext_timings_scroll.clone();
+    let scroll_for_wheel = scroll_handle.clone();
+    let card_bg = hero.surface.opacity(card_alpha);
+
+    let header = h_flex()
+        .w_full()
+        .px_4()
+        .py_2p5()
+        .gap_3()
+        .items_center()
+        .when(rtl, |r| r.flex_row_reverse())
+        .text_xs()
+        .font_medium()
+        .text_color(hero.muted)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .when(rtl, |d| d.text_right())
+                .child(s.ext_col_name),
+        )
+        .child(
+            div()
+                .w(px(76.))
+                .flex_shrink_0()
+                .when(!rtl, |d| d.text_right())
+                .when(rtl, |d| d.text_left())
+                .child(s.ext_col_load_time),
+        )
+        .child(
+            div()
+                .w(px(86.))
+                .flex_shrink_0()
+                .text_center()
+                .child(s.ext_col_status),
+        )
+        .child(div().w(px(88.)).flex_shrink_0());
+
+    let body: AnyElement = if rows.is_empty() {
+        div()
+            .w_full()
+            .px_4()
+            .py_5()
+            .text_xs()
+            .text_color(hero.muted)
+            .text_center()
+            .child(s.ext_empty_hint)
+            .into_any_element()
+    } else {
+        let list = v_flex()
+            .w_full()
+            .children(rows.into_iter().enumerate().map(|(ix, row)| {
+                let clsid_for_btn = row.clsid.clone();
+                let show_clsid_sub = row.name != row.clsid;
+                let clsid_for_tip = SharedString::from(row.clsid.clone());
+                let name_for_tip = SharedString::from(row.name.clone());
+                let is_blocked = row.blocked;
+                let time_label = row
+                    .last_elapsed_us
+                    .map(format_elapsed_us)
+                    .unwrap_or_else(|| "—".to_string());
+                let (badge_label, badge_color) = if is_blocked {
+                    (s.ext_status_blocked, HeroChipColor::Default)
+                } else if row
+                    .last_elapsed_us
+                    .is_some_and(|us| us >= crate::ui_tweaks::EXT_TIMING_VERY_SLOW_US)
+                {
+                    (s.ext_status_slow, HeroChipColor::Danger)
+                } else if row
+                    .last_elapsed_us
+                    .is_some_and(|us| us >= crate::ui_tweaks::EXT_TIMING_SLOW_US)
+                {
+                    (s.ext_status_slow, HeroChipColor::Warning)
+                } else {
+                    (s.ext_status_fast, HeroChipColor::Success)
+                };
+
+                v_flex()
+                    .w_full()
+                    .when(ix > 0, |this| {
+                        this.child(div().w_full().px_4().child(HeroSeparator::horizontal()))
+                    })
+                    .child(
+                        h_flex()
+                            .id(("ext-row", ix))
+                            .w_full()
+                            .px_4()
+                            .py_2p5()
+                            .gap_3()
+                            .items_center()
+                            .when(rtl, |r| r.flex_row_reverse())
+                            .hover(|st| st.bg(hero.default.opacity(0.45)))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .when(rtl, |c| c.items_end())
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .gap_1p5()
+                                            .items_center()
+                                            .when(rtl, |r| r.flex_row_reverse())
+                                            .child(
+                                                div()
+                                                    .id(("ext-name", ix))
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_sm()
+                                                    .font_medium()
+                                                    .text_color(if is_blocked {
+                                                        hero.muted
+                                                    } else {
+                                                        hero.foreground
+                                                    })
+                                                    .tooltip(move |w, cx| {
+                                                        Tooltip::new(name_for_tip.clone())
+                                                            .build(w, cx)
+                                                    })
+                                                    .child(row.name),
+                                            )
+                                            .when(row.is_local_server, |r| {
+                                                r.child(
+                                                    HeroChip::new(s.ext_tag_uwp)
+                                                        .color(HeroChipColor::Accent)
+                                                        .variant(HeroChipVariant::Soft)
+                                                        .sm(),
+                                                )
+                                            }),
+                                    )
+                                    .when(show_clsid_sub, |col| {
+                                        col.child(
+                                            div()
+                                                .id(("ext-clsid", ix))
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_xs()
+                                                .font_family(mono_font.clone())
+                                                .text_color(hero.muted)
+                                                .tooltip(move |w, cx| {
+                                                    Tooltip::new(clsid_for_tip.clone())
+                                                        .build(w, cx)
+                                                })
+                                                .child(row.clsid),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(76.))
+                                    .flex_shrink_0()
+                                    .font_family(mono_font.clone())
+                                    .text_xs()
+                                    .text_color(if is_blocked {
+                                        hero.muted
+                                    } else {
+                                        hero.foreground
+                                    })
+                                    .when(!rtl, |d| d.text_right())
+                                    .when(rtl, |d| d.text_left())
+                                    .child(time_label),
+                            )
+                            .child(
+                                h_flex()
+                                    .w(px(86.))
+                                    .flex_shrink_0()
+                                    .justify_center()
+                                    .child(
+                                        HeroChip::new(badge_label)
+                                            .color(badge_color)
+                                            .variant(HeroChipVariant::Soft)
+                                            .sm(),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .w(px(88.))
+                                    .flex_shrink_0()
+                                    .justify_end()
+                                    .when(rtl, |r| r.justify_start())
+                                    .child(
+                                        HeroButton::new(("ext-toggle", ix))
+                                            .sm()
+                                            .outline()
+                                            .label(if is_blocked {
+                                                s.ext_action_enable
+                                            } else {
+                                                s.ext_action_disable
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_extension_blocked(
+                                                    clsid_for_btn.clone(),
+                                                    !is_blocked,
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
+                            ),
+                    )
+            }));
+
+        div()
+            .relative()
+            .w_full()
+            .on_scroll(move |_, _, cx| {
+                if scroll_for_wheel.max_offset().y > px(0.5) {
+                    cx.stop_propagation();
+                }
+            })
+            .child(
+                div()
+                    .id("ext-timings-scroll")
+                    .w_full()
+                    .max_h(px(crate::ui_tweaks::EXT_TIMING_LIST_MAX_HEIGHT_PX))
+                    .overflow_y_scroll()
+                    .lock_scroll_axis()
+                    .track_scroll(&scroll_handle)
+                    .child(list),
+            )
+            .child(HeroScrollShadow::vertical(&scroll_handle).alpha_mask(true))
+            .child(
+                Scrollbar::vertical(&scroll_handle).placement(if rtl {
+                    ScrollbarPlacement::BottomLeft
+                } else {
+                    ScrollbarPlacement::BottomRight
+                }),
+            )
+            .into_any_element()
+    };
+
+    let card = v_flex()
+        .w_full()
+        .rounded(px(crate::ui_tweaks::SETTINGS_CARD_RADIUS_PX))
+        .bg(card_bg)
+        .border_1()
+        .border_color(hero.border.opacity(crate::ui_tweaks::SETTINGS_BORDER_OPACITY))
+        .shadow(hero.surface_shadow())
+        .child(header)
+        .child(div().w_full().px_4().child(HeroSeparator::horizontal()))
+        .child(body)
+        .child(div().w_full().px_4().child(HeroSeparator::horizontal()))
+        .child(
+            h_flex()
+                .w_full()
+                .px_4()
+                .py_2p5()
+                .justify_between()
+                .items_center()
+                .gap_3()
+                .when(rtl, |r| r.flex_row_reverse())
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(hero.muted)
+                        .when(rtl, |d| d.text_right())
+                        .child(s.ext_profiling_hint),
+                )
+                .when(has_measured, |r| {
+                    r.child(
+                        HeroButton::new("clear-ext-timings")
+                            .ghost()
+                            .sm()
+                            .label(s.ext_action_clear)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.clear_extension_timings(cx);
+                            })),
+                    )
+                }),
+        );
+
+    section_block(s.section_shell_extensions, card, cx.theme(), rtl)
+}
+
 fn format_bytes(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
@@ -2682,6 +2981,14 @@ mod tests {
     use gpui_kit::component::kbd::Kbd;
 
     use super::format_bytes;
+
+    #[test]
+    fn formats_extension_timings_cleanly() {
+        assert_eq!(super::format_elapsed_us(420), "0.4 ms");
+        assert_eq!(super::format_elapsed_us(3_250), "3.2 ms");
+        assert_eq!(super::format_elapsed_us(42_800), "43 ms");
+        assert_eq!(super::format_elapsed_us(185_000), "185 ms");
+    }
 
     #[test]
     fn formats_log_sizes_cleanly() {

@@ -212,6 +212,7 @@ pub struct ShellMenuUpdate {
     pub items: Vec<MenuEntry>,
     pub classic_items: Vec<MenuEntry>,
     pub lazy_submenus: Vec<String>,
+    pub timings: Vec<crate::shell_host::com_block::ExtensionTiming>,
 }
 
 enum ResolveJob {
@@ -315,6 +316,11 @@ impl ShellBackend {
     /// Updates the CLSIDs blocked before COM instantiation inside `--shell-host`.
     pub fn set_blocked_extensions(&self, clsids: Vec<String>) {
         self.host.set_blocked_extensions(clsids);
+    }
+
+    /// Enables or disables per-extension timing capture inside `--shell-host`.
+    pub fn set_profiling(&self, enabled: bool) {
+        self.host.set_profiling(enabled);
     }
 
     /// Requests lazy fill for a deferred slow submenu inside `--shell-host`.
