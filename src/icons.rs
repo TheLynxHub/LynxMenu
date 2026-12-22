@@ -56,6 +56,7 @@ embedded_pack_assets!(
         "close",
         "copy",
         "crop",
+        "danger-circle",
         "display",
         "document-text",
         "file",
@@ -63,6 +64,7 @@ embedded_pack_assets!(
         "folder",
         "folder-open",
         "folder-zip",
+        "forbidden-circle",
         "forward",
         "frame",
         "gallery-circle",
@@ -257,6 +259,8 @@ pub enum MenuIconKind {
     DiskFormat,
     Eject,
     DisconnectDrive,
+    Ban,
+    Important,
 }
 
 /// Representative menu icons shown in the Appearance settings live preview strip.
@@ -284,7 +288,7 @@ macro_rules! solar_path_for_style {
 
 impl MenuIconKind {
     #[cfg(test)]
-    pub const ALL: [Self; 64] = [
+    pub const ALL: [Self; 66] = [
         Self::LayoutGrid,
         Self::ArrowUpDown,
         Self::ImagePlay,
@@ -349,6 +353,8 @@ impl MenuIconKind {
         Self::DiskFormat,
         Self::Eject,
         Self::DisconnectDrive,
+        Self::Ban,
+        Self::Important,
     ];
 
     /// Maps a `MenuIcon::Named` wire key to a canonical `MenuIconKind`.
@@ -418,6 +424,8 @@ impl MenuIconKind {
             "disk-format" | "hard-drive" => Self::DiskFormat,
             "eject" => Self::Eject,
             "disconnect-drive" => Self::DisconnectDrive,
+            "ban" => Self::Ban,
+            "important" | "circle-alert" => Self::Important,
             _ => return None,
         })
     }
@@ -541,6 +549,8 @@ impl MenuIconKind {
             Self::DiskFormat => IconName::HardDrive,
             Self::Eject => IconName::ExternalLink,
             Self::DisconnectDrive => IconName::Link,
+            Self::Ban => IconName::Ban,
+            Self::Important => IconName::CircleAlert,
         }
     }
 
@@ -608,6 +618,8 @@ impl MenuIconKind {
             Self::DiskFormat => solar_path_for_style!(style, "refresh"),
             Self::Eject => solar_path_for_style!(style, "square-bottom-up"),
             Self::DisconnectDrive => solar_path_for_style!(style, "link-minimalistic-2"),
+            Self::Ban => solar_path_for_style!(style, "forbidden-circle"),
+            Self::Important => solar_path_for_style!(style, "danger-circle"),
         }
     }
 
@@ -677,6 +689,8 @@ impl MenuIconKind {
             Self::DiskFormat => "icons/pixelarticons/reload.svg",
             Self::Eject => "icons/pixelarticons/external-link.svg",
             Self::DisconnectDrive => "icons/pixelarticons/link.svg",
+            Self::Ban => "icons/pixelarticons/close.svg",
+            Self::Important => "icons/pixelarticons/notification.svg",
         }
     }
 
@@ -798,6 +812,8 @@ impl MenuIconKind {
             Self::DiskFormat => "\u{EDA2}",
             Self::Eject => "\u{E836}",
             Self::DisconnectDrive => "\u{E8CD}",
+            Self::Ban => "\u{F140}",
+            Self::Important => "\u{E8C9}",
         }
     }
 

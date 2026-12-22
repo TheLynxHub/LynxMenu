@@ -70,6 +70,7 @@ LynxMenu pairs a tiny, crash-proof hook DLL inside `explorer.exe` with a persist
 
 - **Every Explorer surface:** Intercepts right-clicks on files, folders, folder backgrounds, the Desktop, drives, standard Open/Save file dialogs (`DefView`), and window system menus.
 - **Taskbar & `Win+X` menus:** Optional themed replacements for Windows 11 taskbar right-click and `Win+X` quick-link menus.
+- **Notification Center menus:** Optional replacement for right-click menus on notifications, app headers, and empty space (off by default in Settings; opens beside the panel edge due to Windows 11 window-layer limits).
 - **Instant bypass & exclusions:** Hold `Ctrl` while right-clicking at any time to open the original Windows menu immediately, or configure per-folder and per-process exclusion rules so specific locations or apps always use the native menu.
 - **Zero-crash design:** Every FFI entrypoint in `lynxmenu_hook.dll` is wrapped in `catch_unwind` and automatically hands control back to Windows on any error, timeout, or disabled state.
 
