@@ -2371,9 +2371,13 @@ fn main() {
         return;
     }
 
+    let is_autostart = std::env::args_os().any(|a| a == registry::AUTOSTART_ARG);
+
     // Prevent duplicate GUI/pipe instances in the same Windows session and focus the existing window.
     let Some(_instance_guard) = SingleInstanceGuard::acquire("Local\\LynxMenuSingleInstance") else {
-        tray::notify_existing_instance();
+        if !is_autostart {
+            tray::notify_existing_instance();
+        }
         return;
     };
 
@@ -2387,7 +2391,7 @@ fn main() {
     let post_update_restart = std::env::args_os().any(|a| a == updater::POST_UPDATE_RESTART_ARG);
 
     let cfg = config::Config::load();
-    if cfg.auto_startup {
+    if cfg.auto_startup && !cfg!(debug_assertions) {
         let _ = registry::sync_auto_startup(true);
     }
     let _ = registry::sync_debug_logging(cfg.debug_logging);

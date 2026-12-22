@@ -630,8 +630,13 @@ fn unregister_handler_for_scope(scope: InstallScope) {
 fn sync_startup_for_scope(scope: InstallScope, exe_path: &Path, enabled: bool) -> Result<(), String> {
     let hkey = root_hkey(scope);
     if enabled {
-        let cmd = format!("\"{}\"", exe_path.display());
-        write_reg_sz(hkey, REG_RUN_KEY, Some(REG_RUN_VALUE_NAME), &cmd)
+        let cmd = registry::format_startup_command(exe_path);
+        write_reg_sz(hkey, REG_RUN_KEY, Some(REG_RUN_VALUE_NAME), &cmd)?;
+        // Clear any older per-user entry when installing All-Users so Windows doesn't launch twice.
+        if scope == InstallScope::AllUsers {
+            let _ = delete_reg_value(HKEY_CURRENT_USER, REG_RUN_KEY, REG_RUN_VALUE_NAME);
+        }
+        Ok(())
     } else {
         delete_reg_value(hkey, REG_RUN_KEY, REG_RUN_VALUE_NAME)
     }

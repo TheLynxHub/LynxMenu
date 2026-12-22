@@ -50,13 +50,21 @@ fn select_registered_dll_path(hkcu: Option<String>, hklm: Option<String>) -> Opt
 }
 
 fn read_reg_default_sz(root: HKEY, subkey: &str) -> Option<String> {
+    read_reg_sz(root, subkey, None)
+}
+
+fn read_reg_sz(root: HKEY, subkey: &str, value_name: Option<&str>) -> Option<String> {
     let subkey = wide_null(subkey);
+    let value_w = value_name.map(wide_null);
+    let value_ptr = value_w
+        .as_ref()
+        .map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr()));
     let mut size: u32 = 0;
     let first = unsafe {
         RegGetValueW(
             root,
             PCWSTR(subkey.as_ptr()),
-            PCWSTR::null(),
+            value_ptr,
             RRF_RT_REG_SZ,
             None,
             None,
@@ -72,7 +80,7 @@ fn read_reg_default_sz(root: HKEY, subkey: &str) -> Option<String> {
         RegGetValueW(
             root,
             PCWSTR(subkey.as_ptr()),
-            PCWSTR::null(),
+            value_ptr,
             RRF_RT_REG_SZ,
             None,
             Some(buf.as_mut_ptr().cast()),
@@ -424,14 +432,36 @@ pub fn collect_diagnostics() -> DiagnosticsSnapshot {
     }
 }
 
-fn format_startup_command(exe_path: &Path) -> String {
-    format!("\"{}\"", exe_path.display())
+pub const AUTOSTART_ARG: &str = "--autostart";
+
+pub(crate) fn format_startup_command(exe_path: &Path) -> String {
+    format!("\"{}\" {AUTOSTART_ARG}", exe_path.display())
+}
+
+fn startup_command_target_exists(cmd: &str) -> bool {
+    let trimmed = cmd.trim();
+    let exe = if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("")
+    } else {
+        trimmed.split_whitespace().next().unwrap_or("")
+    };
+    !exe.is_empty() && Path::new(exe).exists()
+}
+
+fn has_live_hklm_startup_entry() -> bool {
+    read_reg_sz(HKEY_LOCAL_MACHINE, REG_RUN_KEY, Some(REG_RUN_VALUE_NAME))
+        .is_some_and(|cmd| startup_command_target_exists(&cmd))
 }
 
 pub fn sync_auto_startup(enabled: bool) -> Result<(), String> {
     if enabled {
         let exe = std::env::current_exe()
             .map_err(|e| format!("Failed to resolve current executable path: {e}"))?;
+        // Avoid adding a duplicate HKCU Run entry when an All-Users HKLM entry already exists.
+        if has_live_hklm_startup_entry() {
+            let _ = delete_hkcu_value(REG_RUN_KEY, REG_RUN_VALUE_NAME);
+            return Ok(());
+        }
         let cmd = format_startup_command(&exe);
         write_hkcu_sz(REG_RUN_KEY, Some(REG_RUN_VALUE_NAME), &cmd)
     } else {
@@ -645,12 +675,26 @@ fn write_hkcu_sz(subkey: &str, value_name: Option<&str>, data: &str) -> Result<(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn startup_command_quotes_executable_path() {
+    fn startup_command_quotes_executable_path_and_adds_autostart_arg() {
         use std::path::Path;
         assert_eq!(
             super::format_startup_command(Path::new(r"C:\Program Files\LynxMenu\lynx-menu.exe")),
-            "\"C:\\Program Files\\LynxMenu\\lynx-menu.exe\""
+            "\"C:\\Program Files\\LynxMenu\\lynx-menu.exe\" --autostart"
         );
+    }
+
+    #[test]
+    fn startup_command_target_exists_parses_quoted_and_unquoted_paths() {
+        let exe = std::env::current_exe().unwrap();
+        assert!(super::startup_command_target_exists(&format!(
+            "\"{}\" --autostart",
+            exe.display()
+        )));
+        assert!(super::startup_command_target_exists(&exe.display().to_string()));
+        assert!(!super::startup_command_target_exists(
+            r#""C:\definitely-missing-lynxmenu-dir\lynx-menu.exe" --autostart"#
+        ));
+        assert!(!super::startup_command_target_exists("   "));
     }
 
     #[test]
