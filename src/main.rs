@@ -8,6 +8,7 @@ mod i18n;
 mod icons;
 mod installer;
 mod liquid_glass;
+mod mui;
 mod pipe_server;
 mod popup_menu;
 mod registry;

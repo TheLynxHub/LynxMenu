@@ -423,7 +423,16 @@ pub fn display_label_from<'a>(renames: &'a BTreeMap<String, String>, label: &'a 
         return label;
     }
     let key = normalize_item_key(label);
-    renames.get(&key).map(String::as_str).unwrap_or(label)
+    if let Some(renamed) = renames.get(&key) {
+        return renamed.as_str();
+    }
+    let raw = label.trim().to_lowercase();
+    if raw != key
+        && let Some(renamed) = renames.get(&raw)
+    {
+        return renamed.as_str();
+    }
+    label
 }
 
 /// Partial values read from legacy `HKCU\Software\LynxMenu` DWORDs during first-run migration.
@@ -704,9 +713,16 @@ pub fn resolve_settings_window_size(
     [w.clamp(min_w, max_w), h.clamp(min_h, max_h)]
 }
 
-/// Canonical comparison key for matching menu entries across sessions and file types.
+/// Canonical comparison key for matching menu entries across sessions, file types, and Windows locales.
 pub fn normalize_item_key(label: &str) -> String {
-    label.trim().to_lowercase()
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(canon) = crate::mui::canonical_key(trimmed) {
+        return canon.to_owned();
+    }
+    trimmed.to_lowercase()
 }
 
 /// Joins a parent submenu path (`""` for root) and a child label into a normalized path key.

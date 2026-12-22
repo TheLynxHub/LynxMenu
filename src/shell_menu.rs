@@ -1347,9 +1347,9 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
                 | "new"
                 | "display settings"
                 | "personalize"
-        ) || norm.starts_with("undo ")
+        ) || crate::mui::is_undo_label(label)
         {
-            let dedup_key = if norm.starts_with("undo ") {
+            let dedup_key = if crate::mui::is_undo_label(label) {
                 "undo".to_owned()
             } else {
                 norm
@@ -2232,7 +2232,7 @@ pub(crate) fn build_classic_entries(
                     MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
                         let norm = normalize_label(label);
                         norm == label_match
-                            || (label_match == "undo" && norm.starts_with("undo "))
+                            || (label_match == "undo" && crate::mui::is_undo_label(label))
                     }
                     MenuEntry::Separator => false,
                 }
@@ -2350,9 +2350,12 @@ pub(crate) fn build_classic_entries(
 }
 
 pub(crate) fn normalize_label(label: &str) -> String {
+    if let Some(canon) = crate::mui::canonical_key(label) {
+        return canon.to_owned();
+    }
     label
         .trim()
-        .to_ascii_lowercase()
+        .to_lowercase()
         .trim_end_matches("...")
         .trim_end_matches('…')
         .trim()
@@ -2420,9 +2423,8 @@ fn is_builtin_or_classic_verb(verb: &str) -> bool {
     )
 }
 
-// shortcut: label fallback matches English Windows 11 labels; canonical verbs above cover all locales.
 fn is_builtin_or_classic_label(norm: &str) -> bool {
-    if norm == "undo" || norm.starts_with("undo ") {
+    if crate::mui::is_undo_label(norm) {
         return true;
     }
     matches!(
@@ -2594,7 +2596,7 @@ pub(crate) fn partition_ext_entries(target: &ExplorerTarget, tagged: Vec<TaggedE
             hoisted.new_children = Some(children);
             continue;
         }
-        if (verb_str == "undo" || norm == "undo" || norm.starts_with("undo "))
+        if (verb_str == "undo" || crate::mui::is_undo_label(label_str))
             && hoisted.undo_item.is_none()
             && let Some(id) = entry_id
         {

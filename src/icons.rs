@@ -430,10 +430,18 @@ impl MenuIconKind {
         })
     }
 
-    /// Infers a canonical icon from standard English Win32 / Explorer menu labels when no icon is attached.
+    /// Infers a canonical icon from built-in Win32 / Explorer menu labels across Windows locales.
     pub fn from_label(label: &str) -> Option<Self> {
-        let lower = label.trim().to_ascii_lowercase();
-        let base = lower.trim_end_matches("...").trim_end_matches('…').trim();
+        if crate::mui::is_undo_label(label) {
+            return Some(Self::Undo2);
+        }
+        let lower;
+        let base = if let Some(canon) = crate::mui::canonical_key(label) {
+            canon
+        } else {
+            lower = label.trim().to_lowercase();
+            lower.trim_end_matches("...").trim_end_matches('…').trim()
+        };
         if base == "undo" || base.starts_with("undo ") {
             return Some(Self::Undo2);
         }
