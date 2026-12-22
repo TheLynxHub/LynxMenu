@@ -583,7 +583,9 @@ impl LynxMenuApp {
             installed && enabled && notification_center_menus,
         );
 
-        let (backend, more_rx, submenu_rx, send_to_rx) = shell_menu::ShellBackend::start();
+        let initial_profile = config.active_menu_profile();
+        let (backend, more_rx, submenu_rx, send_to_rx) =
+            shell_menu::ShellBackend::start(initial_profile.blocked_extensions.clone());
         let shell_backend = Arc::new(backend);
         // Kick off background ShellNew scan immediately so the first right-click's "New" is hot.
         let _ = shell_new::cached_or_refresh();
@@ -592,7 +594,6 @@ impl LynxMenuApp {
         let initial_compact = menu_density.is_compact();
         let initial_rtl = language.is_rtl() && rtl_layout;
         let initial_font = fonts::resolve_font_preference(&font_pref, language, cx).family;
-        let initial_profile = config.active_menu_profile();
         let backend_fill = Arc::clone(&shell_backend);
         popup_menu::warm_up_popup(
             move |handle, cx| {
@@ -617,6 +618,8 @@ impl LynxMenuApp {
                     &handle,
                     move |profile, cx| {
                         let _ = weak_save.update(cx, |app, _| {
+                            app.shell_backend
+                                .set_blocked_extensions(profile.blocked_extensions.clone());
                             if let Err(err) = app.config.set_active_menu_profile(profile) {
                                 eprintln!("Failed to save menu profile: {err}");
                             }

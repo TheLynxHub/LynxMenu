@@ -244,7 +244,9 @@ pub struct ShellBackend {
 }
 
 impl ShellBackend {
-    pub fn start() -> (
+    pub fn start(
+        blocked_extensions: Vec<String>,
+    ) -> (
         Self,
         async_channel::Receiver<ShellMenuUpdate>,
         async_channel::Receiver<crate::shell_host::LazySubmenuUpdate>,
@@ -265,7 +267,12 @@ impl ShellBackend {
             .spawn(move || resolve_sta_loop(resolve_rx))
             .expect("spawn shell resolve STA thread");
 
-        let host = crate::shell_host::ShellHostClient::start(update_tx, submenu_tx, send_to_tx);
+        let host = crate::shell_host::ShellHostClient::start(
+            update_tx,
+            submenu_tx,
+            send_to_tx,
+            blocked_extensions,
+        );
 
         (Self { resolve_tx, host }, update_rx, submenu_rx, send_to_rx)
     }
@@ -303,6 +310,11 @@ impl ShellBackend {
         extended: bool,
     ) {
         self.host.load_menu(seq, target, can_paste, extended);
+    }
+
+    /// Updates the CLSIDs blocked before COM instantiation inside `--shell-host`.
+    pub fn set_blocked_extensions(&self, clsids: Vec<String>) {
+        self.host.set_blocked_extensions(clsids);
     }
 
     /// Requests lazy fill for a deferred slow submenu inside `--shell-host`.

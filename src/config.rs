@@ -316,6 +316,9 @@ pub struct MenuProfile {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub item_renames: BTreeMap<String, String>,
     pub shortcuts: BTreeMap<String, String>,
+    /// Third-party shell extension CLSIDs blocked before COM instantiation in `--shell-host`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_extensions: Vec<String>,
 }
 
 impl MenuProfile {

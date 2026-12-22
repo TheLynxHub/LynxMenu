@@ -10,6 +10,7 @@
 //! - Runs `Invoke` / `SendToInvoke` / `SourceInvoke` in the host, then retires it (20 s linger
 //!   for background dialogs or zip tasks) while promoting the spare for the next right-click.
 
+pub mod com_block;
 pub mod learned;
 pub mod stuck;
 
@@ -137,6 +138,8 @@ enum HostRequest {
         menus: Vec<Warmer>,
         #[serde(default)]
         defer: Vec<String>,
+        #[serde(default)]
+        blocked: Vec<String>,
     },
     Query {
         id: u64,
@@ -145,6 +148,8 @@ enum HostRequest {
         can_paste: bool,
         extended: bool,
         defer: Vec<String>,
+        #[serde(default)]
+        blocked: Vec<String>,
     },
     QuerySendTo {
         id: u64,
@@ -437,12 +442,20 @@ fn warm_host(
     shell_windows: &mut Option<IShellWindows>,
     send_reply: &impl Fn(&HostReply),
 ) -> Option<HostRequest> {
-    let (mut menus, defer) = match rx.recv_timeout(WARM_WAIT) {
-        Ok(HostRequest::Warm { menus, defer }) => (menus, defer),
+    let (mut menus, defer, blocked) = match rx.recv_timeout(WARM_WAIT) {
+        Ok(HostRequest::Warm {
+            menus,
+            defer,
+            blocked,
+        }) => (menus, defer, blocked),
         Ok(req) => return Some(req),
-        Err(mpsc::RecvTimeoutError::Timeout) => (Vec::new(), Vec::new()),
+        Err(mpsc::RecvTimeoutError::Timeout) => (Vec::new(), Vec::new(), Vec::new()),
         Err(mpsc::RecvTimeoutError::Disconnected) => return None,
     };
+    com_block::set_blocked(&blocked);
+    if !blocked.is_empty() {
+        com_block::install();
+    }
 
     let Ok(exe) = std::env::current_exe() else {
         return None;
@@ -557,8 +570,13 @@ fn handle_sta_request(
             can_paste,
             extended,
             defer,
+            blocked,
         } => {
             *active = None;
+            com_block::set_blocked(&blocked);
+            if !blocked.is_empty() {
+                com_block::install();
+            }
             let target = wire.into_target();
             let started = Instant::now();
             let _ = watch_tx.send(true);
@@ -735,6 +753,7 @@ struct Inner {
     update_tx: async_channel::Sender<ShellMenuUpdate>,
     submenu_tx: async_channel::Sender<LazySubmenuUpdate>,
     send_to_tx: async_channel::Sender<SendToUpdate>,
+    blocked_extensions: Vec<String>,
 }
 
 /// Thread-safe supervisor owning the active `--shell-host` and a warm `--spare`.
@@ -747,6 +766,7 @@ impl ShellHostClient {
         update_tx: async_channel::Sender<ShellMenuUpdate>,
         submenu_tx: async_channel::Sender<LazySubmenuUpdate>,
         send_to_tx: async_channel::Sender<SendToUpdate>,
+        blocked_extensions: Vec<String>,
     ) -> Self {
         let inner = Arc::new(Mutex::new(Inner {
             active: None,
@@ -759,6 +779,7 @@ impl ShellHostClient {
             update_tx,
             submenu_tx,
             send_to_tx,
+            blocked_extensions: com_block::normalize_clsids(&blocked_extensions),
         }));
 
         // Spawn a low-priority warm spare right away so the first right-click is hot.
@@ -833,6 +854,7 @@ impl ShellHostClient {
         }
 
         let defer = learned::slow_submenus();
+        let blocked = g.blocked_extensions.clone();
         let need_send_to = !target.selected.is_empty();
         g.last_target = Some((seq, target.clone(), can_paste));
         g.pending_invoke = None;
@@ -848,6 +870,7 @@ impl ShellHostClient {
             can_paste,
             extended,
             defer,
+            blocked,
         };
         let send_to_req = need_send_to.then_some(HostRequest::QuerySendTo {
             id: send_to_id,
@@ -881,6 +904,12 @@ impl ShellHostClient {
                 }
                 let _ = host.send(&req);
             }
+        }
+    }
+
+    pub fn set_blocked_extensions(&self, clsids: Vec<String>) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.blocked_extensions = com_block::normalize_clsids(&clsids);
         }
     }
 
@@ -1029,7 +1058,12 @@ fn ensure_spare(g: &mut Inner, inner_arc: &Arc<Mutex<Inner>>) {
     if let Some(mut spare) = spawn_host(true, inner_arc) {
         let menus = learned::warmers();
         let defer = learned::slow_submenus();
-        let _ = spare.send(&HostRequest::Warm { menus, defer });
+        let blocked = g.blocked_extensions.clone();
+        let _ = spare.send(&HostRequest::Warm {
+            menus,
+            defer,
+            blocked,
+        });
         g.spare = Some(spare);
     }
 }
@@ -1401,6 +1435,7 @@ mod tests {
             update_tx,
             submenu_tx,
             send_to_tx,
+            blocked_extensions: Vec::new(),
         }));
         let in_flight = Arc::new(Mutex::new(None));
         let hoisted = HoistedSlots {
