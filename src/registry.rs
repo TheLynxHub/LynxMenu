@@ -251,8 +251,8 @@ fn set_win11_classic_override(enable: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Applies (when running and enabled) or clears (on exit) the HKCU classic-menu overrides
-/// without modifying the saved `Enabled` preference.
+/// Removes any stale HKCU classic-menu overrides so `Ctrl+Right-Click` opens Windows 11's modern
+/// XAML menu (LynxMenu intercepts dynamically via `shell32.dll` / `windows.storage.dll` hooks).
 pub fn sync_win11_classic_override(active: bool) -> Result<(), String> {
     if !has_handler_registered() {
         return Ok(());
@@ -262,11 +262,11 @@ pub fn sync_win11_classic_override(active: bool) -> Result<(), String> {
     if active && read_hkcu_dword(REG_CONFIG_KEY, REG_ENABLED_VALUE).is_none() {
         return set_enabled(true);
     }
-    set_win11_classic_override(active && is_enabled())
+    set_win11_classic_override(false)
 }
 
 pub fn is_hook_installed() -> bool {
-    has_handler_registered() && (!is_enabled() || has_win11_classic_override())
+    has_handler_registered()
 }
 
 /// Installs the per-user HKCU registration (no Administrator elevation required):
@@ -671,15 +671,9 @@ pub fn windows_accent_palette() -> Option<WindowsAccentPalette> {
 
 pub fn set_enabled(enabled: bool) -> Result<(), String> {
     write_hkcu_dword(REG_CONFIG_KEY, REG_ENABLED_VALUE, u32::from(enabled))?;
-
-    // Restore the default Windows 11 XAML menu while paused; only redirect when installed and enabled.
-    if enabled {
-        if has_handler_registered() {
-            set_win11_classic_override(true)?;
-        }
-    } else {
-        set_win11_classic_override(false)?;
-    }
+    // Keep HKCU Win11 XAML CLSIDs clean so Ctrl+Right-Click and pausing always show the modern
+    // Windows 11 menu; LynxMenu toggles dynamically in-memory inside explorer.exe.
+    set_win11_classic_override(false)?;
     Ok(())
 }
 

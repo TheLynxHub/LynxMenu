@@ -98,14 +98,9 @@ pub(crate) fn is_explorer() -> bool {
     IN_EXPLORER.load(Ordering::Relaxed)
 }
 
-/// Returns true only when the hook is installed, LynxMenu is enabled in HKCU, Ctrl is not held,
-/// and the GPUI daemon pipe is alive.
-pub(crate) fn should_intercept() -> bool {
+/// Returns true when the hook is installed, LynxMenu is enabled in HKCU, and the daemon pipe is alive.
+pub(crate) fn is_intercept_ready() -> bool {
     if !HOOK_INSTALLED.load(Ordering::Relaxed) {
-        return false;
-    }
-    // Hold Ctrl while right-clicking to temporarily bypass LynxMenu and show Windows' menu.
-    if unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) } < 0 {
         return false;
     }
 
@@ -122,6 +117,16 @@ pub(crate) fn should_intercept() -> bool {
     let packed = (now.max(1) << 2) | (u64::from(debug) << 1) | u64::from(ready);
     INTERCEPT_CACHE.store(packed, Ordering::Relaxed);
     ready
+}
+
+/// Returns true only when the hook is installed, LynxMenu is enabled in HKCU, Ctrl is not held,
+/// and the GPUI daemon pipe is alive.
+pub(crate) fn should_intercept() -> bool {
+    // Hold Ctrl while right-clicking to temporarily bypass LynxMenu and show Windows' menu.
+    if unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) } < 0 {
+        return false;
+    }
+    is_intercept_ready()
 }
 
 fn read_hkcu_dword(subkey_str: &str, value_str: &str) -> u32 {

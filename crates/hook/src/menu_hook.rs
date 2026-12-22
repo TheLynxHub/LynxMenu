@@ -20,7 +20,10 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetFocus, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetFocus, GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_LCONTROL,
+    VK_RCONTROL, VK_SHIFT,
+};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, EnumChildWindows, GA_ROOT, GetAncestor, GetClassNameW,
@@ -32,8 +35,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostMessageW, RegisterWindowMessageW, RemovePropW, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE,
     SC_MOUSEMENU, SC_MOVE, SC_RESTORE, SC_SIZE, SendMessageW, SetPropW, TPM_NONOTIFY,
     TPM_RETURNCMD, TPMPARAMS, WM_COMMAND, WM_CONTEXTMENU, WM_INITMENU, WM_INITMENUPOPUP,
-    WM_NCDESTROY, WM_NCHITTEST, WM_SYSCOMMAND, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
-    WindowFromPoint,
+    WM_NCDESTROY, WM_NCHITTEST, WM_RBUTTONDOWN, WM_SYSCOMMAND, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_THICKFRAME, WindowFromPoint,
 };
 use windows::core::{BOOL as CoreBOOL, GUID, HRESULT, PCWSTR, PWSTR, w};
 
@@ -140,6 +143,8 @@ static PENDING_SEQ_MS: AtomicU64 = AtomicU64::new(0);
 static FALLBACK_MSG_ID: AtomicU32 = AtomicU32::new(0);
 const DEFVIEW_SUBCLASS_ID: usize = 0x5243_4C4B;
 const CABINET_SUBCLASS_ID: usize = 0x5243_4C4C;
+const VIEW_SUBCLASS_ID: usize = 0x5243_4C4D;
+const MK_CONTROL_FLAG: usize = 0x0008;
 /// Undocumented Win32 message posted by `ExplorerFrame.dll` / `FileExplorerExtensions.dll`
 /// to `CabinetWClass` to open the title-bar system menu without calling `TrackPopupMenuEx`.
 const WM_POPUPSYSTEMMENU: u32 = 0x0313;
@@ -219,7 +224,103 @@ pub fn ensure_defview_subclassed(hint: Option<HWND>) {
     let _ = fallback_msg_id();
     let ok = unsafe { SetWindowSubclass(defview, Some(defview_subclass_proc), DEFVIEW_SUBCLASS_ID, 0) }
         .as_bool();
+    ensure_view_children_subclassed(defview);
     trace(&format!("ensure_defview_subclassed hwnd=0x{:X} ok={ok}", defview.0 as usize));
+}
+
+fn clear_ctrl_key_bits(state: &mut [u8; 256]) {
+    for vk in [VK_CONTROL, VK_LCONTROL, VK_RCONTROL] {
+        state[usize::from(vk.0)] &= !0x80;
+    }
+}
+
+struct CtrlStateGuard {
+    saved: [u8; 256],
+    active: bool,
+}
+
+impl CtrlStateGuard {
+    fn enter() -> Self {
+        let mut saved = [0u8; 256];
+        if unsafe { GetKeyboardState(&mut saved) }.is_err() {
+            return Self {
+                saved,
+                active: false,
+            };
+        }
+        let mut cleared = saved;
+        clear_ctrl_key_bits(&mut cleared);
+        let active = unsafe { SetKeyboardState(&cleared) }.is_ok();
+        Self { saved, active }
+    }
+}
+
+impl Drop for CtrlStateGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = unsafe { SetKeyboardState(&self.saved) };
+        }
+    }
+}
+
+/// Subclasses `SHELLDLL_DefView`'s direct view child (`SysListView32` on Desktop,
+/// `DirectUIHWND` in File Explorer) so `Ctrl+Right-Click` still selects the clicked item.
+fn ensure_view_children_subclassed(defview: HWND) {
+    unsafe extern "system" fn child_cb(child: HWND, lparam: LPARAM) -> CoreBOOL {
+        let parent = HWND(lparam.0 as *mut _);
+        if unsafe { GetParent(child) }.ok() == Some(parent) {
+            let tid = unsafe { GetWindowThreadProcessId(child, None) };
+            if tid != 0 && tid == unsafe { GetCurrentThreadId() } {
+                let cls = window_class_name(child);
+                let ref_data = if cls == "SysListView32" {
+                    0
+                } else if cls == "DirectUIHWND" {
+                    1
+                } else {
+                    return CoreBOOL(1);
+                };
+                let _ = unsafe {
+                    SetWindowSubclass(child, Some(view_subclass_proc), VIEW_SUBCLASS_ID, ref_data)
+                };
+            }
+        }
+        CoreBOOL(1)
+    }
+    let _ = unsafe {
+        EnumChildWindows(Some(defview), Some(child_cb), LPARAM(defview.0 as isize))
+    };
+}
+
+unsafe extern "system" fn view_subclass_proc(
+    hwnd: HWND,
+    umsg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    uid_subclass: usize,
+    dw_ref_data: usize,
+) -> LRESULT {
+    if umsg == WM_NCDESTROY {
+        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(view_subclass_proc), uid_subclass) };
+        return unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) };
+    }
+
+    // Only strip Ctrl on WM_RBUTTONDOWN (never WM_RBUTTONUP, so CtrlStateGuard cannot linger
+    // across a synchronous WM_CONTEXTMENU modal loop). SysListView32 (Desktop) only checks
+    // MK_CONTROL in wparam; DirectUIHWND (Explorer) also checks GetKeyState(VK_CONTROL).
+    if umsg == WM_RBUTTONDOWN && (wparam.0 & MK_CONTROL_FLAG) != 0 {
+        let should_strip = std::panic::catch_unwind(|| {
+            let ctrl_down = unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) } < 0;
+            ctrl_down && crate::is_intercept_ready()
+        })
+        .unwrap_or(false);
+        if should_strip {
+            let _guard = (dw_ref_data == 1).then(CtrlStateGuard::enter);
+            let stripped = WPARAM(wparam.0 & !MK_CONTROL_FLAG);
+            return unsafe { DefSubclassProc(hwnd, umsg, stripped, lparam) };
+        }
+    }
+
+    unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
 }
 
 fn is_file_dialog_window(hwnd: HWND) -> bool {
@@ -1387,5 +1488,21 @@ mod tests {
             .map(|e| matches!(e, MenuEntry::Item { disabled: true, .. }))
             .collect();
         assert_eq!(max_flags, vec![false, true, true, false, true]);
+    }
+
+    #[test]
+    fn clear_ctrl_key_bits_leaves_shift_and_toggle_bits_intact() {
+        let mut state = [0u8; 256];
+        state[usize::from(VK_CONTROL.0)] = 0x81;
+        state[usize::from(VK_LCONTROL.0)] = 0x80;
+        state[usize::from(VK_RCONTROL.0)] = 0x81;
+        state[usize::from(VK_SHIFT.0)] = 0x80;
+
+        clear_ctrl_key_bits(&mut state);
+
+        assert_eq!(state[usize::from(VK_CONTROL.0)], 0x01);
+        assert_eq!(state[usize::from(VK_LCONTROL.0)], 0x00);
+        assert_eq!(state[usize::from(VK_RCONTROL.0)], 0x01);
+        assert_eq!(state[usize::from(VK_SHIFT.0)], 0x80);
     }
 }

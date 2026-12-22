@@ -111,19 +111,19 @@ impl IatPatch {
 }
 
 static TRACK_POPUP_PATCH: IatPatch = IatPatch::new();
-static QUERY_SERVICE_PATCH: IatPatch = IatPatch::new();
-static CO_CREATE_PATCH: IatPatch = IatPatch::new();
+static QUERY_SERVICE_PATCHES: [IatPatch; 3] = [IatPatch::new(), IatPatch::new(), IatPatch::new()];
+static CO_CREATE_PATCHES: [IatPatch; 3] = [IatPatch::new(), IatPatch::new(), IatPatch::new()];
 
 pub fn original_fn() -> *const c_void {
     TRACK_POPUP_PATCH.original()
 }
 
 pub fn original_query_service() -> *const c_void {
-    QUERY_SERVICE_PATCH.original()
+    QUERY_SERVICE_PATCHES[0].original()
 }
 
 pub fn original_co_create_instance() -> *const c_void {
-    CO_CREATE_PATCH.original()
+    CO_CREATE_PATCHES[0].original()
 }
 
 /// Patches `user32.dll`'s Import Address Table entry for `NtUserTrackPopupMenuEx`.
@@ -142,37 +142,67 @@ pub unsafe fn install(hook_fn: *const c_void) -> bool {
     unsafe { TRACK_POPUP_PATCH.patch(slot, None, hook_fn) }
 }
 
-/// Patches `shell32.dll`'s delay-load IAT entries for `IUnknown_QueryService` and
-/// `CoCreateInstance` so LynxMenu can dynamically toggle between the default Windows 11 XAML
-/// menu and the intercepted `TrackPopupMenuEx` pipeline without restarting `explorer.exe`.
+/// Patches `IUnknown_QueryService` and `CoCreateInstance` across `shell32.dll` (delay-IAT),
+/// `windows.storage.dll` (delay-IAT), and `explorerframe.dll` (IAT) so LynxMenu dynamically
+/// toggles between the default modern Windows 11 XAML menu and LynxMenu without writing
+/// `HKCU` CLSID overrides (which would force `Ctrl+Right-Click` to show the old Win32 menu).
 pub unsafe fn install_shell_hooks(
     query_service_hook: *const c_void,
     co_create_hook: *const c_void,
 ) -> (bool, bool) {
-    let Ok(shell32) = (unsafe { GetModuleHandleW(w!("shell32.dll")) }) else {
-        return (false, false);
-    };
-    let base = shell32.0 as *const u8;
+    let qs_orig = unsafe { resolve_export(w!("shcore.dll"), s!("IUnknown_QueryService")) };
+    let cci_orig = unsafe { resolve_export(w!("combase.dll"), s!("CoCreateInstance")) };
 
-    let qs_ok = unsafe {
-        resolve_export(w!("shcore.dll"), s!("IUnknown_QueryService"))
-            .zip(find_delay_import_slot(base, "IUnknown_QueryService"))
-            .is_some_and(|(orig, slot)| QUERY_SERVICE_PATCH.patch(slot, Some(orig), query_service_hook))
-    };
+    let targets: &[(PCWSTR, bool)] = &[
+        (w!("shell32.dll"), true),
+        (w!("windows.storage.dll"), true),
+        (w!("explorerframe.dll"), false),
+    ];
 
-    let cci_ok = unsafe {
-        resolve_export(w!("combase.dll"), s!("CoCreateInstance"))
-            .zip(find_delay_import_slot(base, "CoCreateInstance"))
-            .is_some_and(|(orig, slot)| CO_CREATE_PATCH.patch(slot, Some(orig), co_create_hook))
-    };
+    let mut qs_ok = false;
+    let mut cci_ok = false;
+    for (idx, &(dll, is_delay)) in targets.iter().enumerate() {
+        let Ok(hmod) = (unsafe { GetModuleHandleW(dll) }) else {
+            continue;
+        };
+        let base = hmod.0 as *const u8;
+        if let Some(orig) = qs_orig {
+            let slot = unsafe {
+                if is_delay {
+                    find_delay_import_slot(base, "IUnknown_QueryService")
+                } else {
+                    find_import_slot(base, "IUnknown_QueryService")
+                }
+            };
+            if let Some(s) = slot {
+                qs_ok |= unsafe { QUERY_SERVICE_PATCHES[idx].patch(s, Some(orig), query_service_hook) };
+            }
+        }
+        if let Some(orig) = cci_orig {
+            let slot = unsafe {
+                if is_delay {
+                    find_delay_import_slot(base, "CoCreateInstance")
+                } else {
+                    find_import_slot(base, "CoCreateInstance")
+                }
+            };
+            if let Some(s) = slot {
+                cci_ok |= unsafe { CO_CREATE_PATCHES[idx].patch(s, Some(orig), co_create_hook) };
+            }
+        }
+    }
 
     (qs_ok, cci_ok)
 }
 
 pub unsafe fn uninstall() {
     unsafe {
-        CO_CREATE_PATCH.restore();
-        QUERY_SERVICE_PATCH.restore();
+        for p in &CO_CREATE_PATCHES {
+            p.restore();
+        }
+        for p in &QUERY_SERVICE_PATCHES {
+            p.restore();
+        }
         TRACK_POPUP_PATCH.restore();
     }
 }
