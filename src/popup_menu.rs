@@ -3757,6 +3757,28 @@ impl PopupCoordinator {
         }
         self._hover_task = None;
 
+        // Hide an already-open sibling submenu before populating the next one so the new items
+        // never paint inside the old sibling's window rect before `SetWindowPos` moves it.
+        if let SessionMode::Ready { seq, levels, .. } = &mut self.mode
+            && levels
+                .get(parent_level + 1)
+                .is_some_and(|existing| existing.parent_row != Some(row_idx))
+        {
+            let seq = *seq;
+            let child_level = parent_level + 1;
+            levels.truncate(child_level);
+            self.hide_panels_from(child_level, cx);
+            cx.notify();
+            self._hover_task = Some(cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |coord, cx| {
+                    if matches!(coord.mode, SessionMode::Ready { seq: s, .. } if s == seq) {
+                        coord.open_submenu_at(parent_level, row_idx, focus_first_child, cx);
+                    }
+                });
+            }));
+            return;
+        }
+
         let scroll_y = self.panel_scroll_y(parent_level);
         let version = self.next_panel_version();
 
@@ -4190,7 +4212,7 @@ impl PopupCoordinator {
                     if !is_transparent && (!was_visible || activate) {
                         keep_backdrop_active(hwnd);
                     }
-                    if was_pending_uncloak {
+                    if needs_uncloak {
                         pending_uncloak.store(0, Ordering::Release);
                         set_cloaked(hwnd, false);
                     }

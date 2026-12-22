@@ -13,10 +13,11 @@ use lynxmenu_protocol::{MenuEntry, MenuIcon};
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Registry::HKEY_CLASSES_ROOT;
 use windows::Win32::UI::Shell::{
-    SHCNE_CREATE, SHCNE_MKDIR, SHCNF_FLUSH, SHCNF_PATHW, SHChangeNotify, SHFILEINFOW, SHGFI_ICON,
-    SHGFI_SMALLICON, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHLoadIndirectString,
+    ExtractIconExW, SHCNE_CREATE, SHCNE_MKDIR, SHCNF_FLUSH, SHCNF_PATHW, SHChangeNotify,
+    SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES,
+    SHGetFileInfoW, SHLoadIndirectString,
 };
-use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 use windows::core::PCWSTR;
 
 use crate::shell_menu::{CMD_NEW_FOLDER, CMD_NEW_SHORTCUT, CMD_NEW_TYPE_BASE, hicon_to_ico, wide_null};
@@ -47,6 +48,7 @@ pub struct NewType {
 pub struct NewTypes {
     pub types: Vec<NewType>,
     pub shortcut: Option<NewType>,
+    pub folder_icon: Option<MenuIcon>,
 }
 
 struct CacheState {
@@ -100,7 +102,10 @@ pub fn build_submenu_children(list: &NewTypes) -> Vec<MenuEntry> {
         disabled: false,
         checked: false,
         radio: false,
-        icon: Some(MenuIcon::Named("folder-plus".into())),
+        icon: list
+            .folder_icon
+            .clone()
+            .or_else(|| Some(MenuIcon::Named("folder-plus".into()))),
         mnemonic: Some('f'),
     });
     rows.push(MenuEntry::Item {
@@ -306,7 +311,11 @@ fn scan_all() -> NewTypes {
     if shortcut.fill == NewFill::Empty {
         shortcut.fill = NewFill::Command(LINK_WIZARD.into());
     }
+    if let Some(ico) = read_shell_new_icon(r".lnk\ShellNew") {
+        shortcut.icon = Some(ico);
+    }
     out.shortcut = Some(shortcut);
+    out.folder_icon = read_shell_new_icon(r"Folder\ShellNew");
 
     // Add packaged app ShellNew templates that aren't already in the registry.
     for (package, root, item) in shell_sources::packaged_new_types() {
@@ -497,6 +506,30 @@ fn ext_type_name(ext: &str) -> Option<String> {
     (!s.trim().is_empty()).then(|| s.trim().to_owned())
 }
 
+fn parse_icon_path(raw: &str) -> Option<(String, i32)> {
+    let expanded = expand_env(raw.trim());
+    let (file, idx_str) = expanded.rsplit_once(',')?;
+    let file = file.trim().trim_matches('"');
+    let idx = idx_str.trim().parse::<i32>().ok()?;
+    (!file.is_empty()).then(|| (file.to_owned(), idx))
+}
+
+fn read_shell_new_icon(subkey: &str) -> Option<MenuIcon> {
+    let raw = shell_sources::reg_string(HKEY_CLASSES_ROOT, subkey, "IconPath")?;
+    let (file, idx) = parse_icon_path(&raw)?;
+    let w = wide_null(&file);
+    let mut small = HICON::default();
+    let count = unsafe { ExtractIconExW(PCWSTR(w.as_ptr()), idx, None, Some(&raw mut small), 1) };
+    if count == 0 || small.is_invalid() {
+        return None;
+    }
+    let ico = hicon_to_ico(small);
+    unsafe {
+        let _ = DestroyIcon(small);
+    }
+    ico.map(MenuIcon::Ico)
+}
+
 fn ext_small_icon(ext: &str) -> Option<MenuIcon> {
     let dummy = if ext.starts_with('.') {
         format!("file{ext}")
@@ -539,13 +572,23 @@ mod tests {
                 icon: None,
             }],
             shortcut: Some(default_shortcut()),
+            folder_icon: None,
         };
         let rows = build_submenu_children(&list);
         assert_eq!(rows.len(), 4); // Folder, Shortcut, sep, Text Document
-        assert!(matches!(&rows[0], MenuEntry::Item { id: CMD_NEW_FOLDER, label, .. } if label == "Folder"));
-        assert!(matches!(&rows[1], MenuEntry::Item { id: CMD_NEW_SHORTCUT, label, .. } if label == "Shortcut"));
+        assert!(matches!(&rows[0], MenuEntry::Item { id: CMD_NEW_FOLDER, label, icon: Some(MenuIcon::Named(n)), .. } if label == "Folder" && n == "folder-plus"));
+        assert!(matches!(&rows[1], MenuEntry::Item { id: CMD_NEW_SHORTCUT, label, icon: Some(_), .. } if label == "Shortcut"));
         assert!(matches!(rows[2], MenuEntry::Separator));
         assert!(matches!(&rows[3], MenuEntry::Item { label, .. } if label == "Text Document"));
+
+        assert_eq!(
+            parse_icon_path(r"C:\Windows\system32\shell32.dll,-16769"),
+            Some((r"C:\Windows\system32\shell32.dll".into(), -16769))
+        );
+        assert_eq!(
+            parse_icon_path(r#""C:\Windows\system32\shell32.dll", 3"#),
+            Some((r"C:\Windows\system32\shell32.dll".into(), 3))
+        );
 
         let tmp = std::env::temp_dir().join(format!("lynxmenu-new-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
