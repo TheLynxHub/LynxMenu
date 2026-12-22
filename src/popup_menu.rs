@@ -46,8 +46,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateCursor, GWLP_WNDPROC, GetClientRect, GetCursorPos, GetForegroundWindow,
-    GetWindowRect, HCURSOR, HTCLIENT, HWND_TOPMOST, IDC_ARROW, LoadCursorW, SW_HIDE,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SendMessageW, SetCursor, SetForegroundWindow,
+    GetWindowRect, HCURSOR, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IsWindowVisible, LoadCursorW,
+    SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SendMessageW, SetCursor, SetForegroundWindow,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_NCACTIVATE, WM_SETCURSOR, WNDPROC,
 };
 use windows::core::{BOOL, w};
@@ -3254,26 +3254,33 @@ impl PopupCoordinator {
                             self.rtl,
                         );
                         levels[1].parent_row = Some(new_parent_row);
-                        levels[1].images = build_level_images(icon_cache, &children, cx);
-                        if edit_mode {
-                            rebuilt_l1_edit_items =
-                                Some(build_edit_rows(&children, &levels[1].images, &profile));
+                        let children_changed = levels[1].items != children;
+                        if children_changed {
+                            levels[1].images = build_level_images(icon_cache, &children, cx);
+                            if edit_mode {
+                                rebuilt_l1_edit_items =
+                                    Some(build_edit_rows(&children, &levels[1].images, &profile));
+                            }
+                            levels[1].items = children;
+                            levels[1].highlighted = None;
+                            levels[1].version = next_ver_child;
                         }
-                        levels[1].items = children;
-                        levels[1].highlighted = None;
-                        levels[1].rect = (cx_pos, cy_pos, child_w, child_h);
-                        levels[1].glass_image = render_panel_glass(
-                            backdrop.as_ref(),
-                            menu_theme,
-                            adapt_accent,
-                            accent_palette,
-                            menu_opacity,
-                            (cx_pos, cy_pos, child_w, child_h),
-                            parent_scale,
-                            cx,
-                        );
-                        levels[1].version = next_ver_child;
-                        reposition_level1 = Some((cx_pos, cy_pos, child_w, child_h, parent_scale));
+                        let new_child_rect = (cx_pos, cy_pos, child_w, child_h);
+                        if new_child_rect != levels[1].rect {
+                            levels[1].rect = new_child_rect;
+                            levels[1].glass_image = render_panel_glass(
+                                backdrop.as_ref(),
+                                menu_theme,
+                                adapt_accent,
+                                accent_palette,
+                                menu_opacity,
+                                new_child_rect,
+                                parent_scale,
+                                cx,
+                            );
+                            reposition_level1 =
+                                Some((cx_pos, cy_pos, child_w, child_h, parent_scale));
+                        }
                     }
                     _ => {
                         levels.truncate(1);
@@ -3479,6 +3486,7 @@ impl PopupCoordinator {
         let rebuild_for_layout =
             self.profile.has_layout_customizations() && self.drag_state.is_none();
         let mut updated_raw = false;
+        let mut any_changed = false;
         {
             let Self {
                 mode, icon_cache, ..
@@ -3508,8 +3516,10 @@ impl PopupCoordinator {
                     } = entry
                     {
                         if crate::shell_menu::normalize_label(label) == norm_label {
-                            *existing = children.to_vec();
-                            changed = true;
+                            if existing.as_slice() != children {
+                                *existing = children.to_vec();
+                                changed = true;
+                            }
                         } else if replace_submenu_children(existing, norm_label, children) {
                             changed = true;
                         }
@@ -3529,6 +3539,7 @@ impl PopupCoordinator {
                     if changed {
                         lvl.images = build_level_images(icon_cache, &lvl.items, cx);
                         lvl.version = next_ver;
+                        any_changed = true;
                     }
                 }
                 for (lvl_idx, child) in levels.iter_mut().enumerate().skip(1) {
@@ -3537,10 +3548,14 @@ impl PopupCoordinator {
                         .as_deref()
                         .is_some_and(|l| crate::shell_menu::normalize_label(l) == norm_label)
                     {
+                        let children_changed = child.items != children;
+                        if children_changed {
+                            child.items = children;
+                            child.images = build_level_images(icon_cache, &child.items, cx);
+                            child.version = next_ver;
+                            any_changed = true;
+                        }
                         let metrics = MenuMetrics::for_style(compact, menu_theme);
-                        child.items = children;
-                        child.images = build_level_images(icon_cache, &child.items, cx);
-                        child.version = next_ver;
                         let w = (estimate_width(&[], &child.items, false, show_keycaps, menu_theme, edit_mode)
                             * child.scale)
                             .ceil() as i32;
@@ -3557,8 +3572,11 @@ impl PopupCoordinator {
                             .ceil() as i32;
                         let (rx, ry, _) =
                             place_rect(child.rect.0, child.rect.1, w, h, child.work, 0, None);
-                        child.rect = (rx, ry, w, h);
-                        updated_open_child = Some((lvl_idx, rx, ry, w, h, child.scale));
+                        let new_rect = (rx, ry, w, h);
+                        if new_rect != child.rect {
+                            child.rect = new_rect;
+                            updated_open_child = Some((lvl_idx, rx, ry, w, h, child.scale));
+                        }
                         break;
                     }
                 }
@@ -3568,7 +3586,9 @@ impl PopupCoordinator {
             self.rebuild_levels_from_raw(cx);
             return;
         }
-        cx.notify();
+        if any_changed || updated_open_child.is_some() {
+            cx.notify();
+        }
         if let Some((lvl, x, y, w, h, scale)) = updated_open_child {
             self.queue_show_panel(lvl, x, y, w, h, scale, false, cx);
         }
@@ -4108,13 +4128,18 @@ impl PopupCoordinator {
                 } else {
                     SWP_SHOWWINDOW | SWP_NOACTIVATE
                 };
+                let was_visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+                let was_pending_uncloak = pending_uncloak.load(Ordering::Acquire) != 0;
                 let needs_paint =
                     target_version != 0 && rendered_version.load(Ordering::Acquire) < target_version;
-                if needs_paint {
-                    // Cloak while moving/resizing/painting so DWM never flashes the previous menu's frame.
+                // Only cloak hidden windows transitioning to visible; cloaking an already-visible
+                // submenu during live updates blinks it off and back on.
+                let needs_cloak = needs_paint && !was_visible;
+                let needs_uncloak = needs_cloak || was_pending_uncloak;
+                if needs_cloak {
                     set_cloaked(hwnd, true);
                 }
-                if !is_transparent {
+                if !is_transparent && (!was_visible || activate) {
                     // Flip to active *before* showing; flipping after makes DWM crossfade grey -> Acrylic.
                     keep_backdrop_active(hwnd);
                 }
@@ -4130,29 +4155,44 @@ impl PopupCoordinator {
                     );
                 }
                 if needs_paint {
-                    unsafe {
-                        let _ =
-                            RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
+                    // `SetWindowPos(SWP_SHOWWINDOW)` delivers `WM_SHOWWINDOW` -> synchronous draw.
+                    if rendered_version.load(Ordering::Acquire) < target_version {
+                        unsafe {
+                            let _ = RedrawWindow(
+                                Some(hwnd),
+                                None,
+                                None,
+                                RDW_INVALIDATE | RDW_UPDATENOW,
+                            );
+                        }
                     }
                     if rendered_version.load(Ordering::Acquire) >= target_version {
                         pending_uncloak.store(0, Ordering::Release);
                         if activate {
                             activate_hwnd(hwnd);
                         }
-                        if !is_transparent {
+                        if !is_transparent && (!was_visible || activate) {
                             keep_backdrop_active(hwnd);
                         }
-                        set_cloaked(hwnd, false);
-                    } else {
+                        if needs_uncloak {
+                            set_cloaked(hwnd, false);
+                        }
+                    } else if needs_uncloak {
                         pending_activate.store(activate, Ordering::Release);
                         pending_uncloak.store(generation, Ordering::Release);
+                    } else if activate {
+                        activate_hwnd(hwnd);
                     }
                 } else {
                     if activate {
                         activate_hwnd(hwnd);
                     }
-                    if !is_transparent {
+                    if !is_transparent && (!was_visible || activate) {
                         keep_backdrop_active(hwnd);
+                    }
+                    if was_pending_uncloak {
+                        pending_uncloak.store(0, Ordering::Release);
+                        set_cloaked(hwnd, false);
                     }
                 }
             })
