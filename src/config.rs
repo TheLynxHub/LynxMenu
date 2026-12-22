@@ -294,7 +294,7 @@ pub enum EditButtonMode {
     Disabled,
 }
 
-/// Named menu customization profile (ordering, moved items, custom submenus, hidden entries, and shortcuts).
+/// Named menu customization profile (ordering, moved items, custom submenus, hidden entries, renames, and shortcuts).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MenuProfile {
@@ -308,6 +308,9 @@ pub struct MenuProfile {
     pub item_moves: BTreeMap<String, String>,
     /// User-created submenus for organizing items.
     pub custom_submenus: Vec<CustomSubmenu>,
+    /// Maps normalized original item/submenu label -> custom display label.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub item_renames: BTreeMap<String, String>,
     pub shortcuts: BTreeMap<String, String>,
 }
 
@@ -319,6 +322,7 @@ impl MenuProfile {
             || !self.submenu_orders.is_empty()
             || !self.item_moves.is_empty()
             || !self.custom_submenus.is_empty()
+            || !self.item_renames.is_empty()
     }
 
     pub fn clear_layout(&mut self) {
@@ -328,6 +332,7 @@ impl MenuProfile {
         self.submenu_orders.clear();
         self.item_moves.clear();
         self.custom_submenus.clear();
+        self.item_renames.clear();
     }
 
     pub fn root_order(&self, context: &str) -> &[String] {
@@ -384,6 +389,34 @@ impl MenuProfile {
             .iter()
             .any(|s| normalize_item_key(&s.parent) == p && normalize_item_key(&s.label) == l)
     }
+
+    pub fn display_label<'a>(&'a self, label: &'a str) -> &'a str {
+        display_label_from(&self.item_renames, label)
+    }
+
+    /// Sets or clears a custom display label for `orig_label`. Returns `true` if changed.
+    pub fn set_item_rename(&mut self, orig_label: &str, new_label: &str) -> bool {
+        let key = normalize_item_key(orig_label);
+        if key.is_empty() {
+            return false;
+        }
+        let trimmed = new_label.trim();
+        if trimmed.is_empty() || trimmed == orig_label.trim() {
+            self.item_renames.remove(&key).is_some()
+        } else {
+            let prev = self.item_renames.insert(key, trimmed.to_string());
+            prev.as_deref() != Some(trimmed)
+        }
+    }
+}
+
+/// Resolves an item's display label from a rename map without allocating when empty.
+pub fn display_label_from<'a>(renames: &'a BTreeMap<String, String>, label: &'a str) -> &'a str {
+    if renames.is_empty() {
+        return label;
+    }
+    let key = normalize_item_key(label);
+    renames.get(&key).map(String::as_str).unwrap_or(label)
 }
 
 /// Partial values read from legacy `HKCU\Software\LynxMenu` DWORDs during first-run migration.
@@ -1944,6 +1977,40 @@ mod tests {
         profile.clear_layout();
         assert!(!profile.has_layout_customizations());
         assert_eq!(labels(&apply_menu_layout(raw, &profile, false)).len(), 7);
+    }
+
+    #[test]
+    fn menu_profile_renames_items_and_clears_on_reset() {
+        let mut profile = MenuProfile::default();
+        assert_eq!(profile.display_label("Copy"), "Copy");
+        assert!(!profile.has_layout_customizations());
+
+        assert!(profile.set_item_rename("  Copy ", "Duplicate"));
+        assert_eq!(profile.display_label("Copy"), "Duplicate");
+        assert_eq!(profile.display_label("copy"), "Duplicate");
+        assert_eq!(profile.display_label("Paste"), "Paste");
+        assert!(profile.has_layout_customizations());
+
+        // Repeating the same value is a no-op; casing change is allowed.
+        assert!(!profile.set_item_rename("Copy", "Duplicate"));
+        assert!(profile.set_item_rename("Copy", "COPY"));
+        assert_eq!(profile.display_label("Copy"), "COPY");
+
+        // Clearing or matching the original label restores the default name.
+        assert!(profile.set_item_rename("Copy", "   "));
+        assert_eq!(profile.display_label("Copy"), "Copy");
+        assert!(!profile.has_layout_customizations());
+
+        assert!(profile.set_item_rename("Properties", "Info"));
+        assert!(profile.set_item_rename("Properties", "Properties"));
+        assert_eq!(profile.display_label("Properties"), "Properties");
+        assert!(!profile.has_layout_customizations());
+
+        // Reset restores renamed labels.
+        assert!(profile.set_item_rename("Delete", "Trash"));
+        profile.clear_layout();
+        assert_eq!(profile.display_label("Delete"), "Delete");
+        assert!(!profile.has_layout_customizations());
     }
 
     #[test]

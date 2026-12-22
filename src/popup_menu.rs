@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -816,6 +816,7 @@ pub fn set_edit_button_mode(
         if mode == crate::config::EditButtonMode::Disabled && coord.edit_mode {
             coord.edit_mode = false;
             coord.creating_submenu = false;
+            coord.renaming_item = None;
             coord.drag_state = None;
             coord.last_released = None;
             coord._drag_task = None;
@@ -1576,6 +1577,7 @@ fn estimate_width(
     show_keycaps: bool,
     menu_theme: crate::config::MenuTheme,
     edit_mode: bool,
+    renames: &BTreeMap<String, String>,
 ) -> f32 {
     let mut w = if edit_mode {
         if is_root {
@@ -1624,7 +1626,9 @@ fn estimate_width(
                 mnemonic,
                 ..
             } => {
-                let trailing_w = if edit_mode { 22.0 } else { 0.0 };
+                let shown = crate::config::display_label_from(renames, label);
+                let rename_reset_w = if shown != label { 22.0 } else { 0.0 };
+                let trailing_w = if edit_mode { 44.0 + rename_reset_w } else { 0.0 };
                 let sc_w = if edit_mode {
                     0.0
                 } else {
@@ -1632,24 +1636,26 @@ fn estimate_width(
                         .as_deref()
                         .map_or(0.0, |s| s.chars().count() as f32 * 6.5 + 24.0)
                 };
-                let cap_w = if !edit_mode && show_keycaps && mnemonic.is_some() {
+                let cap_w = if !edit_mode && show_keycaps && mnemonic.is_some() && shown == label {
                     24.0
                 } else {
                     0.0
                 };
-                leading_chrome + trailing_w + label.chars().count() as f32 * char_w + sc_w + cap_w
+                leading_chrome + trailing_w + shown.chars().count() as f32 * char_w + sc_w + cap_w
             }
             MenuEntry::Submenu {
                 label, mnemonic, ..
             } => {
-                // Extra 20px for chevron, or 42px in edit mode to fit custom submenu delete button.
-                let trailing_w = if edit_mode { 42.0 } else { 20.0 };
-                let cap_w = if !edit_mode && show_keycaps && mnemonic.is_some() {
+                let shown = crate::config::display_label_from(renames, label);
+                let rename_reset_w = if shown != label { 22.0 } else { 0.0 };
+                // Extra 20px for chevron, or 64px in edit mode to fit rename + hide/delete + chevron.
+                let trailing_w = if edit_mode { 64.0 + rename_reset_w } else { 20.0 };
+                let cap_w = if !edit_mode && show_keycaps && mnemonic.is_some() && shown == label {
                     24.0
                 } else {
                     0.0
                 };
-                leading_chrome + trailing_w + label.chars().count() as f32 * char_w + cap_w
+                leading_chrome + trailing_w + shown.chars().count() as f32 * char_w + cap_w
             }
             MenuEntry::Separator => 0.0,
         };
@@ -1703,6 +1709,7 @@ fn can_open_edit_mode(
         || !raw_top_actions.is_empty()
         || !profile.custom_submenus.is_empty()
         || !profile.hidden_items.is_empty()
+        || !profile.item_renames.is_empty()
 }
 
 fn visible_top_actions(
@@ -2041,6 +2048,7 @@ struct EditRow {
     uid: u64,
     key: String,
     label: String,
+    display_label: String,
     is_submenu: bool,
     hidden: bool,
     entry: MenuEntry,
@@ -2076,6 +2084,7 @@ fn build_edit_rows(
             continue;
         }
         let label = entry_label(entry).unwrap_or_default().to_string();
+        let display_label = profile.display_label(&label).to_string();
         let key = crate::config::normalize_item_key(&label);
         let is_submenu = matches!(entry, MenuEntry::Submenu { .. });
         let hidden = profile.is_item_hidden(&label);
@@ -2088,6 +2097,7 @@ fn build_edit_rows(
             uid: hasher.finish(),
             key,
             label,
+            display_label,
             is_submenu,
             hidden,
             entry: entry.clone(),
@@ -2700,6 +2710,7 @@ pub struct PopupCoordinator {
     edit_mode: bool,
     ctrl_held: bool,
     creating_submenu: bool,
+    renaming_item: Option<(usize, u64, String)>,
     drag_state: Option<DragReorderState>,
     last_released: Option<(usize, u64, Instant)>,
     _drag_task: Option<Task<()>>,
@@ -2750,6 +2761,7 @@ impl PopupCoordinator {
             edit_mode: false,
             ctrl_held: false,
             creating_submenu: false,
+            renaming_item: None,
             drag_state: None,
             last_released: None,
             _drag_task: None,
@@ -2936,6 +2948,7 @@ impl PopupCoordinator {
             show_keycaps,
             self.menu_theme,
             false,
+            &self.profile.item_renames,
         );
         let logical_height = estimate_height_for_mode(
             &top_actions,
@@ -2970,6 +2983,7 @@ impl PopupCoordinator {
         self.edit_mode = false;
         self.ctrl_held = false;
         self.creating_submenu = false;
+        self.renaming_item = None;
         self.drag_state = None;
         self.last_released = None;
         self._drag_task = None;
@@ -3139,6 +3153,7 @@ impl PopupCoordinator {
                 show_keycaps,
                 menu_theme,
                 edit_mode,
+                &profile.item_renames,
             ) * root.scale)
                 .ceil() as i32;
             let new_h = (estimate_height_for_mode(
@@ -3227,6 +3242,7 @@ impl PopupCoordinator {
                             show_keycaps,
                             menu_theme,
                             edit_mode,
+                            &profile.item_renames,
                         ) * parent_scale)
                             .ceil() as i32;
                         let child_h = (estimate_height_for_mode(
@@ -3393,6 +3409,7 @@ impl PopupCoordinator {
                 show_keycaps,
                 *menu_theme,
                 false,
+                &self.profile.item_renames,
             ) * scale)
                 .ceil() as i32;
             let h_px = (estimate_height_for_mode(
@@ -3445,6 +3462,7 @@ impl PopupCoordinator {
         self.edit_mode = false;
         self.ctrl_held = false;
         self.creating_submenu = false;
+        self.renaming_item = None;
         self.drag_state = None;
         self.last_released = None;
         self._drag_task = None;
@@ -3489,7 +3507,10 @@ impl PopupCoordinator {
         let mut any_changed = false;
         {
             let Self {
-                mode, icon_cache, ..
+                mode,
+                icon_cache,
+                profile,
+                ..
             } = self;
             let SessionMode::Ready {
                 seq: current_seq,
@@ -3556,8 +3577,15 @@ impl PopupCoordinator {
                             any_changed = true;
                         }
                         let metrics = MenuMetrics::for_style(compact, menu_theme);
-                        let w = (estimate_width(&[], &child.items, false, show_keycaps, menu_theme, edit_mode)
-                            * child.scale)
+                        let w = (estimate_width(
+                            &[],
+                            &child.items,
+                            false,
+                            show_keycaps,
+                            menu_theme,
+                            edit_mode,
+                            &profile.item_renames,
+                        ) * child.scale)
                             .ceil() as i32;
                         let h = (estimate_height_for_mode(
                             &[],
@@ -3860,6 +3888,7 @@ impl PopupCoordinator {
                 show_keycaps,
                 *menu_theme,
                 edit_mode,
+                &profile.item_renames,
             ) * parent_scale)
                 .ceil() as i32;
             let child_h = (estimate_height_for_mode(
@@ -3998,6 +4027,9 @@ impl PopupCoordinator {
             self.drag_state = None;
             self._drag_task = None;
         }
+        if self.renaming_item.as_ref().is_some_and(|(lvl, _, _)| *lvl >= from_level) {
+            self.renaming_item = None;
+        }
         self.hide_panels_from(from_level, cx);
         cx.notify();
     }
@@ -4010,6 +4042,7 @@ impl PopupCoordinator {
         self.edit_mode = false;
         self.ctrl_held = false;
         self.creating_submenu = false;
+        self.renaming_item = None;
         self.drag_state = None;
         self.last_released = None;
         self._drag_task = None;
@@ -4434,6 +4467,7 @@ impl PopupCoordinator {
                     show_keycaps,
                     menu_theme,
                     edit_mode,
+                    &profile.item_renames,
                 ) * panel.scale)
                     .ceil() as i32;
                 let new_h = (estimate_height_for_mode(
@@ -4525,6 +4559,7 @@ impl PopupCoordinator {
         self.edit_mode = !self.edit_mode;
         self.ctrl_held = false;
         self.creating_submenu = false;
+        self.renaming_item = None;
         self.drag_state = None;
         self.last_released = None;
         self._drag_task = None;
@@ -4541,7 +4576,50 @@ impl PopupCoordinator {
             return;
         }
         self.creating_submenu = creating;
+        if creating {
+            self.renaming_item = None;
+        }
         self.rebuild_levels_from_raw(cx);
+    }
+
+    fn start_rename_item(
+        &mut self,
+        level: usize,
+        uid: u64,
+        orig_label: String,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.edit_mode || orig_label.trim().is_empty() {
+            return;
+        }
+        let was_creating = std::mem::replace(&mut self.creating_submenu, false);
+        self.renaming_item = Some((level, uid, orig_label));
+        if was_creating {
+            self.rebuild_levels_from_raw(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn cancel_rename_item(&mut self, cx: &mut Context<Self>) {
+        if self.renaming_item.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn commit_rename_item(
+        &mut self,
+        orig_label: String,
+        new_label: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.renaming_item = None;
+        if self.profile.set_item_rename(&orig_label, &new_label) {
+            self.persist_profile(cx);
+            self.rebuild_levels_from_raw(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn create_custom_submenu(&mut self, raw_name: String, cx: &mut Context<Self>) {
@@ -4610,6 +4688,15 @@ impl PopupCoordinator {
         self.profile
             .submenu_orders
             .retain(|k, _| !crate::config::is_same_or_descendant_path(&sub_path, k));
+        let still_used = self
+            .profile
+            .custom_submenus
+            .iter()
+            .any(|s| crate::config::normalize_item_key(&s.label) == l_norm);
+        if !still_used {
+            self.profile.item_renames.remove(&l_norm);
+        }
+        self.renaming_item = None;
         self.persist_profile(cx);
         self.rebuild_levels_from_raw(cx);
     }
@@ -4622,6 +4709,7 @@ impl PopupCoordinator {
         self.last_released = None;
         self._drag_task = None;
         self.creating_submenu = false;
+        self.renaming_item = None;
         self.profile.clear_layout();
         self.persist_profile(cx);
         self.rebuild_levels_from_raw(cx);
@@ -4662,6 +4750,7 @@ impl PopupCoordinator {
         if !self.edit_mode {
             return;
         }
+        self.renaming_item = None;
         let (idx, stride, key, is_submenu) = match &self.mode {
             SessionMode::Ready { levels, .. } => {
                 let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
@@ -5019,7 +5108,9 @@ impl PopupCoordinator {
 
         if self.edit_mode {
             if !mods.control && !mods.alt && !mods.platform && key == "escape" {
-                if self.creating_submenu {
+                if self.renaming_item.is_some() {
+                    self.cancel_rename_item(cx);
+                } else if self.creating_submenu {
                     self.set_creating_submenu(false, cx);
                 } else {
                     self.toggle_edit_mode(cx);
@@ -6092,6 +6183,8 @@ pub struct MenuPanelView {
     scroll: ScrollHandle,
     submenu_input: Option<Entity<InputState>>,
     was_creating_submenu: bool,
+    rename_input: Entity<InputState>,
+    was_renaming_key: Option<(u64, String)>,
     win_gen: Arc<AtomicU64>,
     rendered_version: Arc<AtomicU64>,
     pending_uncloak: Arc<AtomicU64>,
@@ -6137,6 +6230,26 @@ impl MenuPanelView {
             None
         };
 
+        let rename_input = cx.new(|cx| InputState::new(window, cx));
+        let coord_for_rename = weak_coord.clone();
+        let rename_sub = cx.subscribe_in(
+            &rename_input,
+            window,
+            move |_this, state, event: &InputEvent, _window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    let name = state.read(cx).value().to_string();
+                    let _ = coord_for_rename.update(cx, |coord, cx| {
+                        if let Some((ren_lvl, _, orig_label)) = coord.renaming_item.clone()
+                            && ren_lvl == level
+                        {
+                            coord.commit_rename_item(orig_label, name, cx);
+                        }
+                    });
+                }
+            },
+        );
+        subscriptions.push(rename_sub);
+
         let observe_sub = cx.observe(&coordinator, |this, coord, cx| {
             let coord_ref = coord.read(cx);
             let visible = coord_ref.is_level_visible(this.level);
@@ -6172,6 +6285,8 @@ impl MenuPanelView {
             scroll,
             submenu_input,
             was_creating_submenu: false,
+            rename_input,
+            was_renaming_key: None,
             win_gen: Arc::new(AtomicU64::new(0)),
             rendered_version: Arc::new(AtomicU64::new(0)),
             pending_uncloak: Arc::new(AtomicU64::new(0)),
@@ -6401,6 +6516,8 @@ impl Render for MenuPanelView {
                 needs_scroll: bool,
                 edit_mode: bool,
                 creating_submenu: bool,
+                renaming_row: Option<(u64, String, String)>,
+                renames: BTreeMap<String, String>,
                 edit_button_mode: crate::config::EditButtonMode,
                 edit_items: Vec<EditRow>,
                 custom_submenu_keys: Vec<String>,
@@ -6480,6 +6597,20 @@ impl Render for MenuPanelView {
                             open_child_row: levels.get(level + 1).and_then(|child| child.parent_row),
                             edit_mode: is_edit,
                             creating_submenu,
+                            renaming_row: is_edit
+                                .then(|| {
+                                    coord.renaming_item.as_ref().and_then(|(lvl, uid, orig)| {
+                                        (*lvl == level).then(|| {
+                                            (
+                                                *uid,
+                                                orig.clone(),
+                                                coord.profile.display_label(orig).to_string(),
+                                            )
+                                        })
+                                    })
+                                })
+                                .flatten(),
+                            renames: coord.profile.item_renames.clone(),
                             edit_button_mode,
                             edit_items: if is_edit {
                                 panel.edit_items.clone()
@@ -6540,6 +6671,24 @@ impl Render for MenuPanelView {
             }
         }
         self.was_creating_submenu = is_creating_submenu;
+        let active_renaming = match &snapshot {
+            PanelSnapshot::Ready {
+                renaming_row: Some((uid, orig, current)),
+                ..
+            } => Some((*uid, orig.clone(), current.clone())),
+            _ => None,
+        };
+        let next_renaming_key = active_renaming.as_ref().map(|(uid, orig, _)| (*uid, orig.clone()));
+        if next_renaming_key != self.was_renaming_key {
+            if let Some((_, orig, current)) = active_renaming {
+                self.rename_input.update(cx, |state, cx| {
+                    state.set_value(current, window, cx);
+                    state.set_placeholder(orig, window, cx);
+                    state.focus(window, cx);
+                });
+            }
+            self.was_renaming_key = next_renaming_key;
+        }
         let needs_scroll = matches!(snapshot, PanelSnapshot::Ready { needs_scroll: true, .. });
         let glass_image = match &snapshot {
             PanelSnapshot::Ready { glass_image, .. } => glass_image.clone(),
@@ -6558,6 +6707,8 @@ impl Render for MenuPanelView {
                 open_child_row,
                 edit_mode,
                 creating_submenu,
+                renaming_row,
+                renames,
                 edit_button_mode,
                 edit_items,
                 custom_submenu_keys,
@@ -6670,6 +6821,8 @@ impl Render for MenuPanelView {
                         );
 
                         let top_label = action.label.clone();
+                        let top_display =
+                            crate::config::display_label_from(&renames, &action.label).to_string();
                         let is_top_hidden = edit_mode
                             && hidden_top_keys
                                 .iter()
@@ -6704,7 +6857,7 @@ impl Render for MenuPanelView {
                                             .when(use_medium_font, |this| this.font_medium())
                                             .when(is_top_hidden, |this| this.line_through())
                                             .text_color(btn_text_color)
-                                            .child(SharedString::from(action.label)),
+                                            .child(SharedString::from(top_display)),
                                     ),
                             )
                             .when(is_top_hidden, |this| {
@@ -6932,6 +7085,10 @@ impl Render for MenuPanelView {
                         let uid = edit_row.uid;
                         let row_key = edit_row.key.clone();
                         let row_label_owned = edit_row.label.clone();
+                        let row_display_owned = edit_row.display_label.clone();
+                        let is_renaming_row = renaming_row
+                            .as_ref()
+                            .is_some_and(|(ren_uid, _, _)| *ren_uid == uid);
                         let is_dragging_row = active_uid == Some(uid);
                         let is_pressing_row = pressed_uid == Some(uid);
                         let is_top_layer = top_uid == Some(uid);
@@ -6993,6 +7150,7 @@ impl Render for MenuPanelView {
                                 p == crate::config::join_menu_path(&panel_path, &row_key)
                             });
                         let is_hidden = edit_row.hidden;
+                        let is_renamed_row = row_display_owned != row_label_owned;
                         let is_custom = is_submenu
                             && custom_submenu_keys.iter().any(|k| k == &row_key);
                         let row_text_color = if disabled || is_hidden {
@@ -7051,28 +7209,63 @@ impl Render for MenuPanelView {
                                     .text_color(if is_dark { fg } else { check_fg })
                                     .child(s.menu_edit_drop_into),
                             );
-                        } else if is_custom && !is_dragging_row {
-                            let del_label = row_label_owned.clone();
+                        } else if !is_dragging_row {
+                            if is_renamed_row {
+                                let reset_label = row_label_owned.clone();
+                                trailing = trailing.child(
+                                    h_flex()
+                                        .id(("edit-reset-name", (level as u64) << 48 ^ uid))
+                                        .size(px(18.))
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .text_color(secondary_fg.opacity(0.75))
+                                        .hover(move |st| st.bg(hover_bg).text_color(fg))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let orig = reset_label.clone();
+                                            this.coordinator.update(cx, |coord, cx| {
+                                                coord.commit_rename_item(orig, String::new(), cx);
+                                            });
+                                        }))
+                                        .child(crate::icons::render_menu_icon(
+                                            crate::icons::MenuIconKind::RestoreItem,
+                                            icon_pack,
+                                            solar_icon_style,
+                                            px(11.),
+                                            secondary_fg,
+                                            None,
+                                            cx,
+                                        )),
+                                );
+                            }
+                            let rename_label = row_label_owned.clone();
                             trailing = trailing.child(
                                 h_flex()
-                                    .id(("edit-del-sub", uid))
+                                    .id(("edit-rename-item", (level as u64) << 48 ^ uid))
                                     .size(px(18.))
                                     .items_center()
                                     .justify_center()
                                     .rounded(px(5.))
-                                    .hover(move |st| st.bg(danger_hover_bg))
+                                    .cursor_pointer()
+                                    .text_color(secondary_fg.opacity(0.65))
+                                    .hover(move |st| st.bg(hover_bg).text_color(fg))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        let lbl = del_label.clone();
+                                        let lbl = rename_label.clone();
                                         this.coordinator.update(cx, |coord, cx| {
-                                            coord.delete_custom_submenu(level, lbl, cx);
+                                            coord.start_rename_item(level, uid, lbl, cx);
                                         });
                                     }))
                                     .child(crate::icons::render_menu_icon(
-                                        crate::icons::MenuIconKind::X,
+                                        crate::icons::MenuIconKind::Pencil,
                                         icon_pack,
                                         solar_icon_style,
                                         px(11.),
@@ -7081,42 +7274,73 @@ impl Render for MenuPanelView {
                                         cx,
                                     )),
                             );
-                        } else if !is_dragging_row {
-                            let hide_label = row_label_owned.clone();
-                            trailing = trailing.child(
-                                h_flex()
-                                    .id(("edit-hide-item", (level as u64) << 48 ^ uid))
-                                    .size(px(18.))
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(5.))
-                                    .cursor_pointer()
-                                    .when(is_hidden, |this| this.bg(hover_bg.opacity(0.95)))
-                                    .text_color(if is_hidden {
-                                        fg
-                                    } else {
-                                        secondary_fg.opacity(0.65)
-                                    })
-                                    .hover(move |st| st.bg(hover_bg).text_color(fg))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        let lbl = hide_label.clone();
-                                        this.coordinator.update(cx, |coord, cx| {
-                                            coord.toggle_hidden_item(lbl, cx);
-                                        });
-                                    }))
-                                    .child(
-                                        Icon::new(if is_hidden {
-                                            IconName::EyeOff
-                                        } else {
-                                            IconName::Eye
+                            if is_custom {
+                                let del_label = row_label_owned.clone();
+                                trailing = trailing.child(
+                                    h_flex()
+                                        .id(("edit-del-sub", uid))
+                                        .size(px(18.))
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(5.))
+                                        .hover(move |st| st.bg(danger_hover_bg))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
                                         })
-                                        .size(px(12.)),
-                                    ),
-                            );
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let lbl = del_label.clone();
+                                            this.coordinator.update(cx, |coord, cx| {
+                                                coord.delete_custom_submenu(level, lbl, cx);
+                                            });
+                                        }))
+                                        .child(crate::icons::render_menu_icon(
+                                            crate::icons::MenuIconKind::X,
+                                            icon_pack,
+                                            solar_icon_style,
+                                            px(11.),
+                                            secondary_fg,
+                                            None,
+                                            cx,
+                                        )),
+                                );
+                            } else {
+                                let hide_label = row_label_owned.clone();
+                                trailing = trailing.child(
+                                    h_flex()
+                                        .id(("edit-hide-item", (level as u64) << 48 ^ uid))
+                                        .size(px(18.))
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .when(is_hidden, |this| this.bg(hover_bg.opacity(0.95)))
+                                        .text_color(if is_hidden {
+                                            fg
+                                        } else {
+                                            secondary_fg.opacity(0.65)
+                                        })
+                                        .hover(move |st| st.bg(hover_bg).text_color(fg))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let lbl = hide_label.clone();
+                                            this.coordinator.update(cx, |coord, cx| {
+                                                coord.toggle_hidden_item(lbl, cx);
+                                            });
+                                        }))
+                                        .child(
+                                            Icon::new(if is_hidden {
+                                                IconName::EyeOff
+                                            } else {
+                                                IconName::Eye
+                                            })
+                                            .size(px(12.)),
+                                        ),
+                                );
+                            }
                         }
                         if is_submenu {
                             trailing = trailing.child(crate::icons::render_menu_icon(
@@ -7138,7 +7362,121 @@ impl Render for MenuPanelView {
                             ));
                         }
 
-                        let row = h_flex()
+                        let row = if is_renaming_row {
+                            let save_input = self.rename_input.clone();
+                            let save_orig = row_label_owned.clone();
+                            let save_bg = check_fg.opacity(if is_dark { 0.24 } else { 0.16 });
+                            let save_hover = check_fg.opacity(if is_dark { 0.36 } else { 0.24 });
+                            let save_fg = if is_dark { fg } else { check_fg };
+                            h_flex()
+                                .id(("edit-reorder-row", (level as u64) << 48 ^ uid))
+                                .mx(px(metrics.row_margin_x))
+                                .h(px(metrics.row_height))
+                                .px(row_px)
+                                .gap(px(6.))
+                                .items_center()
+                                .when(rtl, |this| this.flex_row_reverse())
+                                .rounded(px(metrics.item_radius))
+                                .border_1()
+                                .border_color(check_fg.opacity(0.55))
+                                .bg(hover_bg.opacity(0.85))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .child(icon_el)
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h(px((metrics.row_height - 8.0).max(20.0)))
+                                        .px(px(6.))
+                                        .items_center()
+                                        .rounded(px(metrics.item_radius.min(6.0)))
+                                        .bg(hover_bg.opacity(0.55))
+                                        .child(
+                                            Input::new(&self.rename_input)
+                                                .with_size(Size::Small)
+                                                .appearance(false)
+                                                .bordered(false)
+                                                .focus_bordered(false)
+                                                .p_0()
+                                                .w_full()
+                                                .text_xs()
+                                                .text_color(fg),
+                                        ),
+                                )
+                                .when(is_renamed_row, |this| {
+                                    let reset_orig = row_label_owned.clone();
+                                    this.child(
+                                        h_flex()
+                                            .id(("edit-rename-reset", (level as u64) << 48 ^ uid))
+                                            .flex_shrink_0()
+                                            .size(px(20.))
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(5.))
+                                            .cursor_pointer()
+                                            .text_color(secondary_fg.opacity(0.8))
+                                            .hover(move |st| st.bg(hover_bg).text_color(fg))
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                let orig = reset_orig.clone();
+                                                this.coordinator.update(cx, |coord, cx| {
+                                                    coord.commit_rename_item(
+                                                        orig,
+                                                        String::new(),
+                                                        cx,
+                                                    );
+                                                });
+                                            }))
+                                            .child(crate::icons::render_menu_icon(
+                                                crate::icons::MenuIconKind::RestoreItem,
+                                                icon_pack,
+                                                solar_icon_style,
+                                                px(11.),
+                                                secondary_fg,
+                                                None,
+                                                cx,
+                                            )),
+                                    )
+                                })
+                                .child(
+                                    h_flex()
+                                        .id(("edit-rename-save", (level as u64) << 48 ^ uid))
+                                        .flex_shrink_0()
+                                        .size(px(20.))
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .bg(save_bg)
+                                        .hover(move |st| st.bg(save_hover))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let name = save_input.read(cx).value().to_string();
+                                            let orig = save_orig.clone();
+                                            this.coordinator.update(cx, |coord, cx| {
+                                                coord.commit_rename_item(orig, name, cx);
+                                            });
+                                        }))
+                                        .child(crate::icons::render_menu_icon(
+                                            crate::icons::MenuIconKind::Check,
+                                            icon_pack,
+                                            solar_icon_style,
+                                            px(12.),
+                                            save_fg,
+                                            None,
+                                            cx,
+                                        )),
+                                )
+                        } else {
+                            h_flex()
                             .id(("edit-reorder-row", (level as u64) << 48 ^ uid))
                             .mx(px((metrics.row_margin_x - expand_x).max(1.0)))
                             .h(px(metrics.row_height))
@@ -7217,10 +7555,11 @@ impl Render for MenuPanelView {
                                             .when(is_hidden, |this| {
                                                 this.line_through().opacity(0.65)
                                             })
-                                            .child(render_menu_label(label, None, None, rtl)),
+                                            .child(render_menu_label(&row_display_owned, None, None, rtl)),
                                     ),
                             )
-                            .child(trailing);
+                            .child(trailing)
+                        };
 
                         let positioned = div()
                             .absolute()
@@ -7349,7 +7688,11 @@ impl Render for MenuPanelView {
                                 row.bg(transparent_black())
                             };
 
-                            let display_mnemonic = (show_underline || show_accent).then_some(mnemonic).flatten();
+                            let shown_label = crate::config::display_label_from(&renames, &label);
+                            let is_renamed = shown_label != label;
+                            let display_mnemonic = (!is_renamed && (show_underline || show_accent))
+                                .then_some(mnemonic)
+                                .flatten();
                             let row_accent = accent_hint_color.map(|c| if disabled { c.opacity(0.38) } else { c });
                             let mut left = h_flex()
                                 .flex_1()
@@ -7358,7 +7701,7 @@ impl Render for MenuPanelView {
                                 .when(rtl, |this| this.flex_row_reverse());
                             match leading_layout {
                                 LeadingLayout::None => {
-                                    left = left.child(render_menu_label(&label, display_mnemonic, row_accent, rtl));
+                                    left = left.child(render_menu_label(shown_label, display_mnemonic, row_accent, rtl));
                                 }
                                 LeadingLayout::Single => {
                                     let icon_el = render_icon_slot(
@@ -7378,7 +7721,7 @@ impl Render for MenuPanelView {
                                     left = left
                                         .gap(px(12.))
                                         .child(icon_el)
-                                        .child(render_menu_label(&label, display_mnemonic, row_accent, rtl));
+                                        .child(render_menu_label(shown_label, display_mnemonic, row_accent, rtl));
                                 }
                                 LeadingLayout::CheckAndIcon => {
                                     let icon_el = render_icon_slot(
@@ -7413,12 +7756,12 @@ impl Render for MenuPanelView {
                                                 ))
                                                 .child(icon_el),
                                         )
-                                        .child(render_menu_label(&label, display_mnemonic, row_accent, rtl));
+                                        .child(render_menu_label(shown_label, display_mnemonic, row_accent, rtl));
                                 }
                             }
 
                             let row = row.child(left);
-                            let keycap_mnemonic = show_keycap.then_some(mnemonic).flatten();
+                            let keycap_mnemonic = (!is_renamed && show_keycap).then_some(mnemonic).flatten();
                             let row = if shortcut.is_some() || keycap_mnemonic.is_some() {
                                 let mut right = h_flex()
                                     .flex_shrink_0()
@@ -7541,7 +7884,11 @@ impl Render for MenuPanelView {
                                 row.bg(transparent_black())
                             };
 
-                            let display_mnemonic = (show_underline || show_accent).then_some(mnemonic).flatten();
+                            let shown_label = crate::config::display_label_from(&renames, &label);
+                            let is_renamed = shown_label != label;
+                            let display_mnemonic = (!is_renamed && (show_underline || show_accent))
+                                .then_some(mnemonic)
+                                .flatten();
                             let row_accent = accent_hint_color.map(|c| if !can_open { c.opacity(0.38) } else { c });
                             let mut sub_left = h_flex()
                                 .flex_1()
@@ -7550,7 +7897,7 @@ impl Render for MenuPanelView {
                                 .when(rtl, |this| this.flex_row_reverse());
                             match leading_layout {
                                 LeadingLayout::None => {
-                                    sub_left = sub_left.child(render_menu_label(&label, display_mnemonic, row_accent, rtl));
+                                    sub_left = sub_left.child(render_menu_label(shown_label, display_mnemonic, row_accent, rtl));
                                 }
                                 LeadingLayout::Single => {
                                     let icon_el = render_icon_slot(
@@ -7570,7 +7917,7 @@ impl Render for MenuPanelView {
                                     sub_left = sub_left
                                         .gap(px(12.))
                                         .child(icon_el)
-                                        .child(render_menu_label(&label, display_mnemonic, row_accent, rtl));
+                                        .child(render_menu_label(shown_label, display_mnemonic, row_accent, rtl));
                                 }
                                 LeadingLayout::CheckAndIcon => {
                                     let icon_el = render_icon_slot(
@@ -7605,11 +7952,11 @@ impl Render for MenuPanelView {
                                                 ))
                                                 .child(icon_el),
                                         )
-                                        .child(render_menu_label(&label, display_mnemonic, row_accent, rtl));
+                                        .child(render_menu_label(shown_label, display_mnemonic, row_accent, rtl));
                                 }
                             }
 
-                            let keycap_mnemonic = show_keycap.then_some(mnemonic).flatten();
+                            let keycap_mnemonic = (!is_renamed && show_keycap).then_some(mnemonic).flatten();
                             let mut sub_right = h_flex()
                                 .flex_shrink_0()
                                 .items_center()
@@ -8372,6 +8719,7 @@ mod tests {
                 false,
                 crate::config::MenuTheme::Windows11,
                 false,
+                &BTreeMap::new(),
             ),
             328.0
         );
@@ -8423,6 +8771,7 @@ mod tests {
             false,
             crate::config::MenuTheme::Windows11,
             false,
+            &BTreeMap::new(),
         );
         assert!(w >= 260.0 && w <= MAX_MENU_WIDTH, "unexpected width {w}");
 
@@ -8484,6 +8833,7 @@ mod tests {
             false,
             crate::config::MenuTheme::Windows11,
             false,
+            &BTreeMap::new(),
         );
         assert!(
             (MIN_SUBMENU_WIDTH..=140.0).contains(&sort_w),
@@ -8507,9 +8857,10 @@ mod tests {
             false,
             crate::config::MenuTheme::Windows11,
             false,
+            &BTreeMap::new(),
         );
         assert!(long_w >= 225.0 && long_w <= MAX_MENU_WIDTH, "unexpected width {long_w}");
-        // Edit mode expands submenu width to fit drag grip, icon slot, and full label.
+        // Edit mode expands submenu width to fit drag grip, icon slot, rename + hide/delete, and full label.
         let edit_w = estimate_width(
             &[],
             &desktop_sort_items,
@@ -8517,8 +8868,22 @@ mod tests {
             false,
             crate::config::MenuTheme::Windows11,
             true,
+            &BTreeMap::new(),
         );
         assert!(edit_w >= 176.0, "expected edit submenu width >= 176, got {edit_w}");
+
+        let mut renames = BTreeMap::new();
+        renames.insert("name".into(), "A very long custom item name".into());
+        let renamed_w = estimate_width(
+            &[],
+            &desktop_sort_items,
+            false,
+            false,
+            crate::config::MenuTheme::Windows11,
+            false,
+            &renames,
+        );
+        assert!(renamed_w > sort_w, "expected renamed width {renamed_w} > {sort_w}");
 
         let single_submenu = vec![MenuEntry::Item {
             id: 7,
