@@ -324,6 +324,10 @@ const EDIT_CREATE_ROW_HEIGHT: f32 = 32.0;
 const EDIT_EMPTY_SUBMENU_HEIGHT: f32 = 44.0;
 const EDIT_RELEASE_Z_MS: u64 = 320;
 const DRAG_THRESHOLD_PX: f32 = 4.0;
+const HOLD_DRAG_DELAY_MS: u64 = crate::ui_tweaks::POPUP_HOLD_DRAG_DELAY_MS;
+const HOLD_DRAG_CANCEL_PX: f32 = 8.0;
+const DRAG_SUBMENU_OPEN_DELAY_MS: u64 = crate::ui_tweaks::POPUP_DRAG_SUBMENU_OPEN_DELAY_MS;
+const CLICK_SUPPRESS_MS: u64 = 160;
 const EDIT_PILL_H: f32 = 26.0;
 const EDIT_PILL_PAD: f32 = 8.0;
 
@@ -841,7 +845,11 @@ pub fn set_edit_button_mode(
             coord.renaming_item = None;
             coord.drag_state = None;
             coord.last_released = None;
+            coord.last_drag_end = None;
             coord._drag_task = None;
+            coord._hold_drag_task = None;
+            coord._drag_open_task = None;
+            coord.drag_open_target = None;
             GRIP_HOVERED.store(false, Ordering::Release);
             set_grab_cursor_mode(GRAB_CURSOR_DEFAULT);
             coord.sync_edit_pill(cx);
@@ -2094,6 +2102,156 @@ struct DragReorderState {
     drop_into_submenu: Option<(usize, String)>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct NormalRowSlot {
+    /// Index into `panel.items`.
+    item_idx: usize,
+    /// Index among non-separator entries (matches `menu_keys` order).
+    logical_idx: usize,
+    key: String,
+    /// Top offset (logical px) relative to the scrollable `list` container's top edge.
+    y: f32,
+    h: f32,
+    is_submenu: bool,
+}
+
+fn normal_row_slots(
+    top_actions: &[TopAction],
+    items: &[MenuEntry],
+    metrics: MenuMetrics,
+    bar_at_bottom: bool,
+    menu_theme: crate::config::MenuTheme,
+    compact: bool,
+) -> (Vec<NormalRowSlot>, f32) {
+    let mut slots = Vec::with_capacity(items.len());
+    let mut logical_idx = 0usize;
+
+    if menu_theme == crate::config::MenuTheme::BentoGrid {
+        let tray_pad_y = if compact { 4.0 } else { 6.0 };
+        let card_gap = if compact { 4.0 } else { 6.0 };
+        let card_pad_y = if compact { 2.0 } else { 3.0 };
+        let quick_bar_h = if compact { 51.0 } else { 60.0 };
+        let mut y = tray_pad_y;
+        if !bar_at_bottom && !top_actions.is_empty() {
+            y += quick_bar_h + card_gap;
+        }
+        let mut in_card = false;
+        for (i, entry) in items.iter().enumerate() {
+            match entry {
+                MenuEntry::Separator => {
+                    if in_card {
+                        y += card_pad_y + 1.0 + card_gap;
+                        in_card = false;
+                    }
+                }
+                MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
+                    if !in_card {
+                        y += 1.0 + card_pad_y;
+                        in_card = true;
+                    } else {
+                        y += metrics.row_gap;
+                    }
+                    slots.push(NormalRowSlot {
+                        item_idx: i,
+                        logical_idx,
+                        key: crate::config::normalize_item_key(label),
+                        y,
+                        h: metrics.row_height,
+                        is_submenu: matches!(entry, MenuEntry::Submenu { .. }),
+                    });
+                    logical_idx += 1;
+                    y += metrics.row_height;
+                }
+            }
+        }
+        if in_card {
+            y += card_pad_y + 1.0;
+        }
+        if bar_at_bottom && !top_actions.is_empty() {
+            y += card_gap + quick_bar_h;
+        }
+        return (slots, y + tray_pad_y);
+    }
+
+    let mut y = metrics.menu_pad_y;
+    if !bar_at_bottom && !top_actions.is_empty() {
+        y += metrics.top_bar_height + metrics.row_gap;
+        if !items.is_empty() {
+            y += metrics.sep_height + metrics.row_gap;
+        }
+    }
+    for (i, entry) in items.iter().enumerate() {
+        if i > 0 {
+            y += metrics.row_gap;
+        }
+        match entry {
+            MenuEntry::Separator => {
+                y += metrics.sep_height;
+            }
+            MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
+                slots.push(NormalRowSlot {
+                    item_idx: i,
+                    logical_idx,
+                    key: crate::config::normalize_item_key(label),
+                    y,
+                    h: metrics.row_height,
+                    is_submenu: matches!(entry, MenuEntry::Submenu { .. }),
+                });
+                logical_idx += 1;
+                y += metrics.row_height;
+            }
+        }
+    }
+    if bar_at_bottom && !top_actions.is_empty() {
+        if !items.is_empty() {
+            y += metrics.row_gap + metrics.sep_height;
+        }
+        y += metrics.row_gap + metrics.top_bar_height;
+    }
+    (slots, y + metrics.menu_pad_y)
+}
+
+fn insert_slot_from_y(slots: &[NormalRowSlot], local_y: f32) -> usize {
+    for slot in slots {
+        if local_y < slot.y + slot.h * 0.5 {
+            return slot.logical_idx;
+        }
+    }
+    slots.len()
+}
+
+fn insert_line_y(slots: &[NormalRowSlot], insert_idx: usize) -> Option<f32> {
+    if slots.is_empty() {
+        return None;
+    }
+    if insert_idx == 0 {
+        return Some((slots[0].y - 1.0).max(1.0));
+    }
+    if insert_idx >= slots.len() {
+        let last = &slots[slots.len() - 1];
+        return Some(last.y + last.h + 1.0);
+    }
+    let prev = &slots[insert_idx - 1];
+    let next = &slots[insert_idx];
+    Some((prev.y + prev.h + next.y) * 0.5 - 1.0)
+}
+
+/// Moves the element at `from` so it sits immediately before `insert_before` (in pre-removal indices).
+/// Returns `false` if the move is a no-op or out of range.
+fn apply_insert_move<T>(items: &mut Vec<T>, from: usize, insert_before: usize) -> bool {
+    if from >= items.len() {
+        return false;
+    }
+    let target = insert_before.min(items.len());
+    if target == from || target == from + 1 {
+        return false;
+    }
+    let item = items.remove(from);
+    let dst = if from < target { target - 1 } else { target };
+    items.insert(dst, item);
+    true
+}
+
 fn build_edit_rows(
     items: &[MenuEntry],
     images: &[Option<Arc<RenderImage>>],
@@ -2735,7 +2893,11 @@ pub struct PopupCoordinator {
     renaming_item: Option<(usize, u64, String)>,
     drag_state: Option<DragReorderState>,
     last_released: Option<(usize, u64, Instant)>,
+    last_drag_end: Option<Instant>,
     _drag_task: Option<Task<()>>,
+    _hold_drag_task: Option<Task<()>>,
+    _drag_open_task: Option<Task<()>>,
+    drag_open_target: Option<(usize, usize)>,
     _hover_task: Option<Task<()>>,
     _blur_task: Option<Task<()>>,
 }
@@ -2786,7 +2948,11 @@ impl PopupCoordinator {
             renaming_item: None,
             drag_state: None,
             last_released: None,
+            last_drag_end: None,
             _drag_task: None,
+            _hold_drag_task: None,
+            _drag_open_task: None,
+            drag_open_target: None,
             _hover_task: None,
             _blur_task: None,
         }
@@ -3008,7 +3174,11 @@ impl PopupCoordinator {
         self.renaming_item = None;
         self.drag_state = None;
         self.last_released = None;
+        self.last_drag_end = None;
         self._drag_task = None;
+        self._hold_drag_task = None;
+        self._drag_open_task = None;
+        self.drag_open_target = None;
         GRIP_HOVERED.store(false, Ordering::Release);
         set_grab_cursor_mode(GRAB_CURSOR_DEFAULT);
         self.sync_edit_pill(cx);
@@ -3487,7 +3657,11 @@ impl PopupCoordinator {
         self.renaming_item = None;
         self.drag_state = None;
         self.last_released = None;
+        self.last_drag_end = None;
         self._drag_task = None;
+        self._hold_drag_task = None;
+        self._drag_open_task = None;
+        self.drag_open_target = None;
         self._hover_task = None;
         self.sync_edit_pill(cx);
         self.hide_panels_from(1, cx);
@@ -3694,7 +3868,7 @@ impl PopupCoordinator {
     }
 
     fn on_hover_top_bar(&mut self, cx: &mut Context<Self>) {
-        if self.edit_mode {
+        if self.edit_mode || self.drag_state.is_some() {
             return;
         }
         let (seq, has_child) = match &mut self.mode {
@@ -3729,7 +3903,7 @@ impl PopupCoordinator {
     }
 
     fn on_hover_row(&mut self, level: usize, idx: usize, cx: &mut Context<Self>) {
-        if self.edit_mode {
+        if self.edit_mode || self.drag_state.is_some() {
             return;
         }
         let (seq, is_submenu, same_open_child, has_open_child) = match &mut self.mode {
@@ -4088,6 +4262,9 @@ impl PopupCoordinator {
         if self.drag_state.as_ref().is_some_and(|d| d.source_level >= from_level) {
             self.drag_state = None;
             self._drag_task = None;
+            self._hold_drag_task = None;
+            self._drag_open_task = None;
+            self.drag_open_target = None;
         }
         if self.renaming_item.as_ref().is_some_and(|(lvl, _, _)| *lvl >= from_level) {
             self.renaming_item = None;
@@ -4107,7 +4284,11 @@ impl PopupCoordinator {
         self.renaming_item = None;
         self.drag_state = None;
         self.last_released = None;
+        self.last_drag_end = None;
         self._drag_task = None;
+        self._hold_drag_task = None;
+        self._drag_open_task = None;
+        self.drag_open_target = None;
         GRIP_HOVERED.store(false, Ordering::Release);
         set_grab_cursor_mode(GRAB_CURSOR_DEFAULT);
         self.mode = SessionMode::Hidden;
@@ -4636,7 +4817,11 @@ impl PopupCoordinator {
         self.renaming_item = None;
         self.drag_state = None;
         self.last_released = None;
+        self.last_drag_end = None;
         self._drag_task = None;
+        self._hold_drag_task = None;
+        self._drag_open_task = None;
+        self.drag_open_target = None;
         if !self.edit_mode {
             GRIP_HOVERED.store(false, Ordering::Release);
             set_grab_cursor_mode(GRAB_CURSOR_DEFAULT);
@@ -4781,7 +4966,11 @@ impl PopupCoordinator {
         }
         self.drag_state = None;
         self.last_released = None;
+        self.last_drag_end = None;
         self._drag_task = None;
+        self._hold_drag_task = None;
+        self._drag_open_task = None;
+        self.drag_open_target = None;
         self.creating_submenu = false;
         self.renaming_item = None;
         self.profile.clear_layout();
@@ -4820,10 +5009,185 @@ impl PopupCoordinator {
         }
     }
 
+    fn begin_hold_drag(&mut self, level: usize, item_idx: usize, cx: &mut Context<Self>) {
+        self.last_drag_end = None;
+        self._hold_drag_task = None;
+        if self.edit_mode
+            || self.edit_button_mode == crate::config::EditButtonMode::Disabled
+            || self.drag_state.is_some()
+        {
+            return;
+        }
+        let seq = match &self.mode {
+            SessionMode::Ready { seq, levels, .. } => {
+                let Some(panel) = levels.get(level) else {
+                    return;
+                };
+                let selectable = match panel.items.get(item_idx) {
+                    Some(MenuEntry::Item { disabled: false, .. }) => true,
+                    Some(MenuEntry::Submenu {
+                        disabled: false,
+                        children,
+                        ..
+                    }) => !children.is_empty(),
+                    _ => false,
+                };
+                if !selectable {
+                    return;
+                }
+                let item_count = panel
+                    .items
+                    .iter()
+                    .filter(|e| !matches!(e, MenuEntry::Separator))
+                    .count();
+                if item_count < 2 && levels.len() < 2 {
+                    return;
+                }
+                *seq
+            }
+            _ => return,
+        };
+        // Avoid popping a submenu open while the user is pressing and holding to grab it.
+        self._hover_task = None;
+        let mut start_pt = POINT::default();
+        let _ = unsafe { GetCursorPos(&raw mut start_pt) };
+        let start = (start_pt.x, start_pt.y);
+
+        self._hold_drag_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(HOLD_DRAG_DELAY_MS))
+                .await;
+            let left_down =
+                (unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000) != 0;
+            if !left_down {
+                return;
+            }
+            let mut pt = POINT::default();
+            let _ = unsafe { GetCursorPos(&raw mut pt) };
+            let dx = (pt.x - start.0) as f32;
+            let dy = (pt.y - start.1) as f32;
+            if (dx * dx + dy * dy).sqrt() > HOLD_DRAG_CANCEL_PX {
+                return;
+            }
+            let _ = this.update(cx, |coord, cx| {
+                if !coord.edit_mode
+                    && coord.drag_state.is_none()
+                    && matches!(coord.mode, SessionMode::Ready { seq: s, .. } if s == seq)
+                {
+                    coord.start_quick_drag(level, item_idx, start, cx);
+                }
+            });
+        }));
+    }
+
+    fn cancel_hold_drag(&mut self) {
+        self._hold_drag_task = None;
+    }
+
+    fn should_suppress_click(&self) -> bool {
+        self.drag_state.is_some()
+            || self
+                .last_drag_end
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(CLICK_SUPPRESS_MS))
+    }
+
+    fn start_quick_drag(
+        &mut self,
+        level: usize,
+        item_idx: usize,
+        start_screen: (i32, i32),
+        cx: &mut Context<Self>,
+    ) {
+        self._hold_drag_task = None;
+        self._hover_task = None;
+        let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
+        let (slot, close_child) = match &mut self.mode {
+            SessionMode::Ready { flip, levels, .. } => {
+                let Some(panel) = levels.get_mut(level) else {
+                    return;
+                };
+                panel.highlighted = None;
+                let bar_at_bottom = level == 0 && flip.flip_y;
+                let (slots, _) = normal_row_slots(
+                    &panel.top_actions,
+                    &panel.items,
+                    metrics,
+                    bar_at_bottom,
+                    self.menu_theme,
+                    self.compact,
+                );
+                let Some(slot) = slots.into_iter().find(|s| s.item_idx == item_idx) else {
+                    return;
+                };
+                let close_child = slot.is_submenu
+                    && levels
+                        .get(level + 1)
+                        .is_some_and(|child| child.parent_row == Some(item_idx));
+                (slot, close_child)
+            }
+            _ => return,
+        };
+        if close_child {
+            self.close_levels_from(level + 1, cx);
+        }
+        let mut pt = POINT::default();
+        let _ = unsafe { GetCursorPos(&raw mut pt) };
+        self.last_released = None;
+        self.drag_state = Some(DragReorderState {
+            source_level: level,
+            uid: slot.item_idx as u64,
+            key: slot.key,
+            is_submenu: slot.is_submenu,
+            current_idx: slot.logical_idx,
+            start_screen,
+            current_screen: (pt.x, pt.y),
+            origin_slot_y: slot.y,
+            moved: false,
+            target_level: level,
+            insert_idx: slot.logical_idx,
+            drop_into_submenu: None,
+        });
+        set_grab_cursor_mode(GRAB_CURSOR_CLOSED);
+        cx.notify();
+        self.spawn_drag_poll_task(cx);
+    }
+
+    fn spawn_drag_poll_task(&mut self, cx: &mut Context<Self>) {
+        // Poll physical screen cursor only while dragging so cross-HWND drags work flawlessly.
+        self._drag_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let left_down =
+                    (unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000) != 0;
+                let mut pt = POINT::default();
+                let _ = unsafe { GetCursorPos(&raw mut pt) };
+                let keep_going = this
+                    .update(cx, |coord, cx| {
+                        if coord.drag_state.is_none() {
+                            return false;
+                        }
+                        if !left_down {
+                            coord.end_drag_reorder(cx);
+                            return false;
+                        }
+                        coord.update_drag_screen_pos(pt.x, pt.y, cx);
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
     fn start_drag_reorder(&mut self, level: usize, uid: u64, cx: &mut Context<Self>) {
         if !self.edit_mode {
             return;
         }
+        self._hold_drag_task = None;
         self.renaming_item = None;
         let (idx, stride, key, is_submenu) = match &self.mode {
             SessionMode::Ready { levels, .. } => {
@@ -4858,70 +5222,54 @@ impl PopupCoordinator {
         });
         set_grab_cursor_mode(GRAB_CURSOR_CLOSED);
         cx.notify();
-
-        // Poll physical screen cursor only while dragging so cross-HWND drags work flawlessly.
-        self._drag_task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
-                let left_down =
-                    (unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000) != 0;
-                let mut pt = POINT::default();
-                let _ = unsafe { GetCursorPos(&raw mut pt) };
-                let keep_going = this
-                    .update(cx, |coord, cx| {
-                        if coord.drag_state.is_none() {
-                            return false;
-                        }
-                        if !left_down {
-                            coord.end_drag_reorder(cx);
-                            return false;
-                        }
-                        coord.update_drag_screen_pos(pt.x, pt.y, cx);
-                        true
-                    })
-                    .unwrap_or(false);
-                if !keep_going {
-                    break;
-                }
-            }
-        }));
+        self.spawn_drag_poll_task(cx);
     }
 
     fn update_drag_screen_pos(&mut self, sx: i32, sy: i32, cx: &mut Context<Self>) {
         let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
         let stride = metrics.row_height + metrics.row_gap;
+        let edit_mode = self.edit_mode;
+        let menu_theme = self.menu_theme;
+        let compact = self.compact;
+        let target_level = {
+            let Some(drag) = self.drag_state.as_mut() else {
+                return;
+            };
+            if drag.current_screen == (sx, sy) {
+                return;
+            }
+            drag.current_screen = (sx, sy);
+            let dx = (sx - drag.start_screen.0) as f32;
+            let dy = (sy - drag.start_screen.1) as f32;
+            if !drag.moved && (dx * dx + dy * dy).sqrt() >= DRAG_THRESHOLD_PX {
+                drag.moved = true;
+            }
+            if !drag.moved {
+                return;
+            }
+            let SessionMode::Ready { levels, .. } = &self.mode else {
+                return;
+            };
+            // Determine which open panel is under the screen cursor (topmost first).
+            levels
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(lvl, panel)| {
+                    let (x, y, w, h) = panel.rect;
+                    (sx >= x && sx <= x + w && sy >= y && sy <= y + h).then_some(lvl)
+                })
+                .unwrap_or(drag.source_level)
+        };
+        let scroll_y = self.panel_scroll_y(target_level);
         let Some(drag) = self.drag_state.as_mut() else {
             return;
         };
-        if drag.current_screen == (sx, sy) {
-            return;
-        }
-        drag.current_screen = (sx, sy);
-        let dx = (sx - drag.start_screen.0) as f32;
-        let dy = (sy - drag.start_screen.1) as f32;
-        if !drag.moved && (dx * dx + dy * dy).sqrt() >= DRAG_THRESHOLD_PX {
-            drag.moved = true;
-        }
-        if !drag.moved {
-            return;
-        }
 
-        let SessionMode::Ready { flip, levels, .. } = &mut self.mode else {
+        let SessionMode::Ready { seq, flip, levels, .. } = &mut self.mode else {
             return;
         };
-
-        // Determine which open panel is under the screen cursor (topmost first).
-        let target_level = levels
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(lvl, panel)| {
-                let (x, y, w, h) = panel.rect;
-                (sx >= x && sx <= x + w && sy >= y && sy <= y + h).then_some(lvl)
-            })
-            .unwrap_or(drag.source_level);
+        let seq = *seq;
         drag.target_level = target_level;
 
         let drag_sub_path = drag.is_submenu.then(|| {
@@ -4932,6 +5280,69 @@ impl PopupCoordinator {
         let panel_rect = levels[target_level].rect;
         let panel_scale = levels[target_level].scale;
         let bar_at_bottom = target_level == 0 && flip.flip_y;
+
+        if !edit_mode {
+            let local_y = (sy - panel_rect.1) as f32 / panel_scale - scroll_y;
+            let (slots, _) = normal_row_slots(
+                &levels[target_level].top_actions,
+                &levels[target_level].items,
+                metrics,
+                bar_at_bottom,
+                menu_theme,
+                compact,
+            );
+            let mut drop_into: Option<(usize, String)> = None;
+            let mut spring_open_row: Option<(usize, usize)> = None;
+            let parent_path = submenu_path_key(levels, target_level).unwrap_or_default();
+            for slot in &slots {
+                if !slot.is_submenu {
+                    continue;
+                }
+                let is_self =
+                    target_level == drag.source_level && slot.item_idx as u64 == drag.uid;
+                if is_self {
+                    continue;
+                }
+                if local_y >= slot.y + slot.h * 0.20 && local_y <= slot.y + slot.h * 0.80 {
+                    let cand_path = crate::config::join_menu_path(&parent_path, &slot.key);
+                    if crate::config::can_move_item(drag_sub_path.as_deref(), &cand_path) {
+                        drop_into = Some((target_level, cand_path));
+                        let already_open = levels
+                            .get(target_level + 1)
+                            .is_some_and(|c| c.parent_row == Some(slot.item_idx));
+                        if !already_open && target_level + 1 < MAX_LEVELS {
+                            spring_open_row = Some((target_level, slot.item_idx));
+                        }
+                    }
+                    break;
+                }
+            }
+            drag.drop_into_submenu = drop_into;
+            drag.insert_idx = insert_slot_from_y(&slots, local_y);
+            if spring_open_row != self.drag_open_target {
+                self._drag_open_task = None;
+                self.drag_open_target = spring_open_row;
+                if let Some((lvl, row_idx)) = spring_open_row {
+                    self._drag_open_task = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(DRAG_SUBMENU_OPEN_DELAY_MS))
+                            .await;
+                        let _ = this.update(cx, |coord, cx| {
+                            if !coord.edit_mode
+                                && coord.drag_state.is_some()
+                                && coord.drag_open_target == Some((lvl, row_idx))
+                                && matches!(coord.mode, SessionMode::Ready { seq: s, .. } if s == seq)
+                            {
+                                coord.open_submenu_at(lvl, row_idx, false, cx);
+                            }
+                        });
+                    }));
+                }
+            }
+            cx.notify();
+            return;
+        }
+
         let list_top_logical = metrics.menu_pad_y
             + if !bar_at_bottom && !levels[target_level].top_actions.is_empty() {
                 top_bar_total_height(&levels[target_level].top_actions, metrics) + metrics.row_gap
@@ -5021,9 +5432,15 @@ impl PopupCoordinator {
 
     fn end_drag_reorder(&mut self, cx: &mut Context<Self>) {
         self._drag_task = None;
+        self._hold_drag_task = None;
+        self._drag_open_task = None;
+        self.drag_open_target = None;
         let Some(drag) = self.drag_state.take() else {
             return;
         };
+        if !self.edit_mode {
+            self.last_drag_end = Some(Instant::now());
+        }
         set_grab_cursor_mode(if self.edit_mode && GRIP_HOVERED.load(Ordering::Acquire) {
             GRAB_CURSOR_OPEN
         } else {
@@ -5031,7 +5448,7 @@ impl PopupCoordinator {
         });
 
         // Click (no drag) on a submenu row toggles that submenu open/closed in Edit Mode.
-        if !drag.moved && drag.is_submenu {
+        if self.edit_mode && !drag.moved && drag.is_submenu {
             self.toggle_submenu_in_edit(drag.source_level, drag.uid, cx);
             return;
         }
@@ -5081,6 +5498,7 @@ impl PopupCoordinator {
 
         // Case 2: Dropped onto a DIFFERENT open panel.
         if drag.target_level != drag.source_level {
+            let edit_mode = self.edit_mode;
             let (dest_path, mut dest_keys, drag_sub_path) = match &self.mode {
                 SessionMode::Ready { levels, .. } => {
                     let Some(target) = levels.get(drag.target_level) else {
@@ -5091,12 +5509,22 @@ impl PopupCoordinator {
                     let sub_p = drag
                         .is_submenu
                         .then(|| crate::config::join_menu_path(&src_parent, &drag.key));
-                    let keys: Vec<String> = target
-                        .edit_items
-                        .iter()
-                        .map(|r| r.key.clone())
-                        .filter(|k| k != &drag.key)
-                        .collect();
+                    let keys: Vec<String> = if edit_mode {
+                        target
+                            .edit_items
+                            .iter()
+                            .map(|r| r.key.clone())
+                            .filter(|k| k != &drag.key)
+                            .collect()
+                    } else {
+                        target
+                            .items
+                            .iter()
+                            .filter_map(entry_label)
+                            .map(crate::config::normalize_item_key)
+                            .filter(|k| k != &drag.key)
+                            .collect()
+                    };
                     (p, keys, sub_p)
                 }
                 _ => return,
@@ -5139,20 +5567,34 @@ impl PopupCoordinator {
         }
 
         // Case 3: Reordered within the same panel.
-        self.last_released = Some((drag.source_level, drag.uid, Instant::now()));
-        let (sub_key, menu_keys) = match &self.mode {
+        let edit_mode = self.edit_mode;
+        if edit_mode {
+            self.last_released = Some((drag.source_level, drag.uid, Instant::now()));
+        }
+        let (sub_key, mut menu_keys) = match &self.mode {
             SessionMode::Ready { levels, .. } => {
                 let Some(panel) = levels.get(drag.source_level) else {
                     cx.notify();
                     return;
                 };
-                (
-                    submenu_path_key(levels, drag.source_level),
-                    panel.edit_items.iter().map(|r| r.key.clone()).collect::<Vec<_>>(),
-                )
+                let keys = if edit_mode {
+                    panel.edit_items.iter().map(|r| r.key.clone()).collect()
+                } else {
+                    panel
+                        .items
+                        .iter()
+                        .filter_map(entry_label)
+                        .map(crate::config::normalize_item_key)
+                        .collect()
+                };
+                (submenu_path_key(levels, drag.source_level), keys)
             }
             _ => return,
         };
+        if !edit_mode && !apply_insert_move(&mut menu_keys, drag.current_idx, drag.insert_idx) {
+            cx.notify();
+            return;
+        }
         match sub_key {
             None => {
                 self.profile.save_root_order(&menu_context, &menu_keys);
@@ -6692,11 +7134,7 @@ impl Render for MenuPanelView {
                                 Vec::new()
                             },
                             custom_submenu_keys,
-                            drag_state: if is_edit {
-                                coord.drag_state.clone()
-                            } else {
-                                None
-                            },
+                            drag_state: coord.drag_state.clone(),
                             last_released_uid: if is_edit { last_released_uid } else { None },
                             panel_path,
                             has_custom_layout: coord.profile.has_layout_customizations(),
@@ -6721,7 +7159,6 @@ impl Render for MenuPanelView {
         let is_any_dragging = matches!(
             &snapshot,
             PanelSnapshot::Ready {
-                edit_mode: true,
                 drag_state: Some(_),
                 ..
             }
@@ -6729,7 +7166,6 @@ impl Render for MenuPanelView {
         let is_cross_drop_target = matches!(
             &snapshot,
             PanelSnapshot::Ready {
-                edit_mode: true,
                 drag_state: Some(d),
                 ..
             } if d.moved && d.target_level == level && d.source_level != level && d.drop_into_submenu.is_none()
@@ -6810,16 +7246,31 @@ impl Render for MenuPanelView {
                         .count();
                 let mut stagger_ix = 0usize;
 
+                let (normal_slots, normal_total_h) = if !edit_mode && drag_state.is_some() {
+                    normal_row_slots(
+                        &top_actions,
+                        &items,
+                        metrics,
+                        top_bar_at_bottom,
+                        menu_theme,
+                        compact,
+                    )
+                } else {
+                    (Vec::new(), 0.0)
+                };
+
                 let bento_tray_pad_y = if compact { 4.0 } else { 6.0 };
                 let bento_card_gap = if compact { 4.0 } else { 6.0 };
                 let bento_card_pad_y = if compact { 2.0 } else { 3.0 };
                 let mut list = if is_bento {
                     v_flex()
+                        .relative()
                         .w_full()
                         .py(px(bento_tray_pad_y))
                         .gap(px(bento_card_gap))
                 } else {
                     v_flex()
+                        .relative()
                         .w_full()
                         .py(px(metrics.menu_pad_y))
                         .gap(px(metrics.row_gap))
@@ -7079,6 +7530,47 @@ impl Render for MenuPanelView {
                 } else {
                     px(metrics.row_margin_x)
                 };
+                let active_drag = drag_state.as_ref().filter(|d| d.moved);
+                let pressed_uid = drag_state
+                    .as_ref()
+                    .filter(|d| d.source_level == level)
+                    .map(|d| d.uid);
+                let active_uid = active_drag
+                    .filter(|d| d.source_level == level)
+                    .map(|d| d.uid);
+                let panel_scale = if drag_state.is_some() {
+                    self.coordinator
+                        .read(cx)
+                        .levels_scale(level)
+                        .unwrap_or(1.0)
+                } else {
+                    1.0
+                };
+                let elevated_bg = if is_bento {
+                    bento.card
+                } else if is_m3_expressive {
+                    m3.surface_high
+                } else if is_minimalist {
+                    calm.surface
+                } else if is_terminal {
+                    term.surface
+                } else if is_dark {
+                    hero.overlay
+                } else {
+                    popover_bg
+                };
+                let lift_shadow = vec![
+                    BoxShadow::new(px(0.), px(10.), hsla(0., 0., 0., if is_dark { 0.48 } else { 0.16 }))
+                        .blur_radius(px(18.)),
+                    BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., if is_dark { 0.28 } else { 0.08 }))
+                        .blur_radius(px(5.)),
+                ];
+                let lift_rim = check_fg.opacity(if is_dark { 0.48 } else { 0.36 });
+                let drop_into_path = active_drag
+                    .and_then(|d| d.drop_into_submenu.as_ref())
+                    .filter(|(lvl, _)| *lvl == level)
+                    .map(|(_, path)| path.as_str());
+
                 if edit_mode {
                     let s = crate::i18n::active_language().strings();
                     let stride = metrics.row_height + metrics.row_gap;
@@ -7090,46 +7582,9 @@ impl Render for MenuPanelView {
                     let lift_spring = Spring::new(Duration::from_millis(160))
                         .with_damping(0.90)
                         .with_epsilon(0.01);
-                    let active_drag = drag_state.as_ref().filter(|d| d.moved);
-                    let pressed_uid = drag_state
-                        .as_ref()
-                        .filter(|d| d.source_level == level)
-                        .map(|d| d.uid);
-                    let active_uid = active_drag
-                        .filter(|d| d.source_level == level)
-                        .map(|d| d.uid);
                     let leaving_panel = active_drag
                         .is_some_and(|d| d.source_level == level && d.target_level != level);
                     let top_uid = active_uid.or(last_released_uid);
-                    let panel_scale = self
-                        .coordinator
-                        .read(cx)
-                        .levels_scale(level)
-                        .unwrap_or(1.0);
-                    let elevated_bg = if is_bento {
-                        bento.card
-                    } else if is_m3_expressive {
-                        m3.surface_high
-                    } else if is_minimalist {
-                        calm.surface
-                    } else if is_terminal {
-                        term.surface
-                    } else if is_dark {
-                        hero.overlay
-                    } else {
-                        popover_bg
-                    };
-                    let lift_shadow = vec![
-                        BoxShadow::new(px(0.), px(10.), hsla(0., 0., 0., if is_dark { 0.48 } else { 0.16 }))
-                            .blur_radius(px(18.)),
-                        BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., if is_dark { 0.28 } else { 0.08 }))
-                            .blur_radius(px(5.)),
-                    ];
-                    let lift_rim = check_fg.opacity(if is_dark { 0.48 } else { 0.36 });
-                    let drop_into_path = active_drag
-                        .and_then(|d| d.drop_into_submenu.as_ref())
-                        .filter(|(lvl, _)| *lvl == level)
-                        .map(|(_, path)| path.as_str());
 
                     let mut container = div().relative().w_full().h(px(total_h));
                     if edit_items.is_empty() {
@@ -7674,6 +8129,16 @@ impl Render for MenuPanelView {
                     }
                     list = list.child(container);
                 } else {
+                let mut quick_ghost: Option<(
+                    String,
+                    String,
+                    Option<lynxmenu_protocol::MenuIcon>,
+                    Option<Arc<RenderImage>>,
+                    bool,
+                    bool,
+                    Option<String>,
+                    bool,
+                )> = None;
                 let mut bento_group: Vec<AnyElement> = Vec::new();
                 let flush_bento_card =
                     |list: gpui_kit::Div, group: &mut Vec<AnyElement>| -> gpui_kit::Div {
@@ -7716,6 +8181,25 @@ impl Render for MenuPanelView {
                             mnemonic,
                         } => {
                             let is_highlighted = highlighted == Some(idx);
+                            let is_quick_pressed =
+                                pressed_uid == Some(idx as u64) && active_uid.is_none();
+                            let is_quick_dragging = active_uid == Some(idx as u64);
+                            if is_quick_dragging
+                                && active_drag.is_some_and(|d| d.target_level == level)
+                            {
+                                let shown =
+                                    crate::config::display_label_from(&renames, &label).to_string();
+                                quick_ghost = Some((
+                                    label.clone(),
+                                    shown,
+                                    icon.clone(),
+                                    cached_image.cloned(),
+                                    checked,
+                                    radio,
+                                    shortcut.clone(),
+                                    false,
+                                ));
+                            }
                             let is_danger = is_modern && is_danger_menu_label(&label);
                             let icon_color = if disabled {
                                 disabled_fg
@@ -7749,16 +8233,37 @@ impl Render for MenuPanelView {
                                 .text_size(px(metrics.font_size))
                                 .when(is_m3_expressive, |this| this.font_semibold())
                                 .when(use_medium_font, |this| this.font_medium())
-                                .text_color(row_text_color);
+                                .text_color(row_text_color)
+                                .when(is_quick_dragging, |this| this.opacity(0.28))
+                                .when(is_quick_pressed, |this| {
+                                    this.cursor(CursorStyle::ClosedHand)
+                                        .border_1()
+                                        .border_color(lift_rim)
+                                        .bg(elevated_bg.opacity(0.95))
+                                        .shadow(lift_shadow.clone())
+                                });
 
                             let row = if !disabled {
-                                row.on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                row.on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.coordinator.update(cx, |coord, cx| {
+                                            coord.begin_hold_drag(level, idx, cx);
+                                        });
+                                    }),
+                                )
+                                .on_mouse_move(cx.listener(move |this, _, _, cx| {
                                     this.coordinator.update(cx, |coord, cx| {
                                         coord.on_hover_row(level, idx, cx);
                                     });
                                 }))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.coordinator.update(cx, |coord, cx| {
+                                        if coord.should_suppress_click() {
+                                            return;
+                                        }
+                                        coord.cancel_hold_drag();
                                         coord.activate_item(id, cx);
                                     });
                                 }))
@@ -7886,7 +8391,7 @@ impl Render for MenuPanelView {
                             } else {
                                 row
                             };
-                            let row = if !disabled {
+                            let row = if !disabled && !is_quick_pressed && !is_quick_dragging {
                                 crate::ui_tweaks::animated_hover_surface(
                                     row,
                                     hover_surface_id(
@@ -7933,8 +8438,37 @@ impl Render for MenuPanelView {
                         } => {
                             let is_highlighted =
                                 highlighted == Some(idx) || open_child_row == Some(idx);
+                            let is_quick_pressed =
+                                pressed_uid == Some(idx as u64) && active_uid.is_none();
+                            let is_quick_dragging = active_uid == Some(idx as u64);
+                            let sub_key = crate::config::normalize_item_key(&label);
+                            let is_drop_into = drop_into_path.is_some_and(|p| {
+                                p == crate::config::join_menu_path(&panel_path, &sub_key)
+                            });
+                            if is_quick_dragging
+                                && active_drag.is_some_and(|d| d.target_level == level)
+                            {
+                                let shown =
+                                    crate::config::display_label_from(&renames, &label).to_string();
+                                quick_ghost = Some((
+                                    label.clone(),
+                                    shown,
+                                    icon.clone(),
+                                    cached_image.cloned(),
+                                    false,
+                                    false,
+                                    None,
+                                    true,
+                                ));
+                            }
                             let can_open = !disabled && !children.is_empty();
-                            let icon_color = if !can_open { disabled_fg } else { icon_fg };
+                            let icon_color = if !can_open {
+                                disabled_fg
+                            } else if is_drop_into {
+                                check_fg
+                            } else {
+                                icon_fg
+                            };
 
                             let row = h_flex()
                                 .id(("menu-sub", idx))
@@ -7949,16 +8483,42 @@ impl Render for MenuPanelView {
                                 .text_size(px(metrics.font_size))
                                 .when(is_m3_expressive, |this| this.font_semibold())
                                 .when(use_medium_font, |this| this.font_medium())
-                                .text_color(if !can_open { disabled_fg } else { fg });
+                                .text_color(if !can_open { disabled_fg } else { fg })
+                                .when(is_quick_dragging, |this| this.opacity(0.28))
+                                .when(is_quick_pressed, |this| {
+                                    this.cursor(CursorStyle::ClosedHand)
+                                        .border_1()
+                                        .border_color(lift_rim)
+                                        .bg(elevated_bg.opacity(0.95))
+                                        .shadow(lift_shadow.clone())
+                                })
+                                .when(is_drop_into, |this| {
+                                    this.border_1()
+                                        .border_color(check_fg.opacity(0.85))
+                                        .bg(check_fg.opacity(if is_dark { 0.20 } else { 0.14 }))
+                                });
 
                             let row = if can_open {
-                                row.on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                row.on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.coordinator.update(cx, |coord, cx| {
+                                            coord.begin_hold_drag(level, idx, cx);
+                                        });
+                                    }),
+                                )
+                                .on_mouse_move(cx.listener(move |this, _, _, cx| {
                                     this.coordinator.update(cx, |coord, cx| {
                                         coord.on_hover_row(level, idx, cx);
                                     });
                                 }))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.coordinator.update(cx, |coord, cx| {
+                                        if coord.should_suppress_click() {
+                                            return;
+                                        }
+                                        coord.cancel_hold_drag();
                                         coord.open_submenu_at(level, idx, false, cx);
                                     });
                                 }))
@@ -8044,6 +8604,20 @@ impl Render for MenuPanelView {
                                 .items_center()
                                 .gap(px(6.))
                                 .when(rtl, |this| this.flex_row_reverse());
+                            if is_drop_into {
+                                let s = crate::i18n::active_language().strings();
+                                sub_right = sub_right.child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded(px(9999.))
+                                        .bg(check_fg.opacity(if is_dark { 0.24 } else { 0.16 }))
+                                        .text_size(px(10.))
+                                        .font_semibold()
+                                        .text_color(if is_dark { fg } else { check_fg })
+                                        .child(s.menu_edit_drop_into),
+                                );
+                            }
                             if let Some(m) = keycap_mnemonic {
                                 sub_right = sub_right.child(render_hotkey_keycap(
                                     m, !can_open, fg, is_dark, menu_theme, &hero, &palettes,
@@ -8076,7 +8650,11 @@ impl Render for MenuPanelView {
                                 ))
                             };
                             let row = row.child(sub_left).child(sub_right);
-                            let row = if can_open {
+                            let row = if can_open
+                                && !is_quick_pressed
+                                && !is_quick_dragging
+                                && !is_drop_into
+                            {
                                 crate::ui_tweaks::animated_hover_surface(
                                     row,
                                     hover_surface_id("menu-sub-hover", appear_seq, idx as u64),
@@ -8114,6 +8692,170 @@ impl Render for MenuPanelView {
                 }
                 if is_bento {
                     list = flush_bento_card(list, &mut bento_group);
+                }
+                if let Some(drag) = active_drag {
+                    let show_line = drag.target_level == level
+                        && drop_into_path.is_none()
+                        && (drag.source_level != level
+                            || (drag.insert_idx != drag.current_idx
+                                && drag.insert_idx != drag.current_idx + 1));
+                    if show_line
+                        && let Some(ins_y) = insert_line_y(&normal_slots, drag.insert_idx)
+                    {
+                        let line_mx = metrics.row_margin_x + if is_bento { 9.0 } else { 4.0 };
+                        list = list.child(
+                            div()
+                                .absolute()
+                                .left(px(line_mx))
+                                .right(px(line_mx))
+                                .top(px(ins_y))
+                                .h(px(2.0))
+                                .rounded_full()
+                                .bg(check_fg),
+                        );
+                    }
+                    if drag.source_level == level
+                        && drag.target_level == level
+                        && drop_into_path.is_none()
+                        && let Some((
+                            g_label,
+                            g_shown,
+                            g_icon,
+                            g_img,
+                            g_checked,
+                            g_radio,
+                            g_shortcut,
+                            g_is_sub,
+                        )) = quick_ghost
+                    {
+                        let dy = (drag.current_screen.1 - drag.start_screen.1) as f32 / panel_scale;
+                        let max_y = (normal_total_h - metrics.row_height - 2.0).max(2.0);
+                        let float_y = (drag.origin_slot_y + dy).clamp(2.0, max_y);
+                        let ghost_mx = metrics.row_margin_x + if is_bento { 5.0 } else { 0.0 };
+                        let g_is_danger = is_modern && is_danger_menu_label(&g_label);
+                        let g_text_fg = if g_is_danger { danger_fg } else { fg };
+                        let g_icon_fg = if g_is_danger {
+                            danger_fg
+                        } else if !separate_check_gutter && g_checked {
+                            check_fg
+                        } else {
+                            icon_fg
+                        };
+                        let mut g_left = h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .when(rtl, |this| this.flex_row_reverse());
+                        match leading_layout {
+                            LeadingLayout::None => {
+                                g_left = g_left.child(render_menu_label(&g_shown, None, None, rtl));
+                            }
+                            LeadingLayout::Single => {
+                                g_left = g_left
+                                    .gap(px(12.))
+                                    .child(render_icon_slot(
+                                        g_icon.as_ref(),
+                                        g_img.as_ref(),
+                                        &g_label,
+                                        g_checked,
+                                        g_radio,
+                                        false,
+                                        false,
+                                        g_icon_fg,
+                                        solar_secondary_color,
+                                        icon_pack,
+                                        solar_icon_style,
+                                        cx,
+                                    ))
+                                    .child(render_menu_label(&g_shown, None, None, rtl));
+                            }
+                            LeadingLayout::CheckAndIcon => {
+                                g_left = g_left
+                                    .child(
+                                        h_flex()
+                                            .gap(px(10.))
+                                            .items_center()
+                                            .flex_shrink_0()
+                                            .when(rtl, |this| this.flex_row_reverse().ml(px(12.)))
+                                            .when(!rtl, |this| this.mr(px(12.)))
+                                            .child(render_check_indicator(
+                                                g_checked,
+                                                g_radio,
+                                                check_fg,
+                                                icon_pack,
+                                                solar_icon_style,
+                                                cx,
+                                            ))
+                                            .child(render_icon_slot(
+                                                g_icon.as_ref(),
+                                                g_img.as_ref(),
+                                                &g_label,
+                                                g_checked,
+                                                g_radio,
+                                                true,
+                                                false,
+                                                g_icon_fg,
+                                                solar_secondary_color,
+                                                icon_pack,
+                                                solar_icon_style,
+                                                cx,
+                                            )),
+                                    )
+                                    .child(render_menu_label(&g_shown, None, None, rtl));
+                            }
+                        }
+                        let mut ghost = h_flex()
+                            .absolute()
+                            .left(px(ghost_mx))
+                            .right(px(ghost_mx))
+                            .top(px(float_y))
+                            .h(px(metrics.row_height))
+                            .px(row_px)
+                            .gap(px(12.))
+                            .items_center()
+                            .justify_between()
+                            .when(rtl, |this| this.flex_row_reverse())
+                            .rounded(px(metrics.item_radius))
+                            .border_1()
+                            .border_color(lift_rim)
+                            .bg(elevated_bg.opacity(0.96))
+                            .shadow(lift_shadow.clone())
+                            .text_size(px(metrics.font_size))
+                            .when(is_m3_expressive, |this| this.font_semibold())
+                            .when(use_medium_font, |this| this.font_medium())
+                            .text_color(g_text_fg)
+                            .child(g_left);
+                        if g_is_sub {
+                            ghost = ghost.child(crate::icons::render_menu_icon(
+                                if rtl {
+                                    crate::icons::MenuIconKind::ChevronLeft
+                                } else {
+                                    crate::icons::MenuIconKind::ChevronRight
+                                },
+                                icon_pack,
+                                solar_icon_style,
+                                if is_modern { px(13.) } else { px(12.) },
+                                secondary_fg,
+                                None,
+                                cx,
+                            ));
+                        } else if let Some(sc) = g_shortcut {
+                            ghost = ghost.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(if is_bento || is_terminal {
+                                        px(11.)
+                                    } else if is_modern {
+                                        px(11.5)
+                                    } else {
+                                        px(12.)
+                                    })
+                                    .text_color(secondary_fg)
+                                    .child(sc),
+                            );
+                        }
+                        list = list.child(ghost);
+                    }
                 }
                 }
                 if let Some(bar) = quick_bar.take() {
@@ -8365,24 +9107,28 @@ impl Render for MenuPanelView {
             .when(is_cross_drop_target && !is_transparent_canvas, |this| {
                 this.border_1().border_color(check_fg.opacity(0.75))
             })
-            .when(is_edit_mode, |this| {
-                this.on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                        this.coordinator.update(cx, |coord, cx| {
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.coordinator.update(cx, |coord, cx| {
+                        coord.cancel_hold_drag();
+                        if coord.drag_state.is_some() {
                             coord.end_drag_reorder(cx);
-                        });
-                    }),
-                )
-                .on_mouse_up_out(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                        this.coordinator.update(cx, |coord, cx| {
+                        }
+                    });
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.coordinator.update(cx, |coord, cx| {
+                        coord.cancel_hold_drag();
+                        if coord.drag_state.is_some() {
                             coord.end_drag_reorder(cx);
-                        });
-                    }),
-                )
-            });
+                        }
+                    });
+                }),
+            );
 
         if target_version != 0 {
             self.rendered_version.store(target_version, Ordering::Release);
@@ -8585,6 +9331,62 @@ mod tests {
         let y_bottom = row_logical_y(&top_actions, &items, 0, metrics, true);
         assert_eq!(y_bottom, metrics.menu_pad_y);
         assert!(y_top > y_bottom);
+    }
+
+    #[test]
+    fn apply_insert_move_handles_forward_backward_and_noop() {
+        let mut items = vec!["a", "b", "c", "d"];
+        assert!(!apply_insert_move(&mut items, 1, 1));
+        assert!(!apply_insert_move(&mut items, 1, 2));
+        assert!(!apply_insert_move(&mut items, 9, 0));
+        assert_eq!(items, vec!["a", "b", "c", "d"]);
+
+        assert!(apply_insert_move(&mut items, 0, 3));
+        assert_eq!(items, vec!["b", "c", "a", "d"]);
+
+        assert!(apply_insert_move(&mut items, 3, 1));
+        assert_eq!(items, vec!["b", "d", "c", "a"]);
+
+        assert!(apply_insert_move(&mut items, 0, 4));
+        assert_eq!(items, vec!["d", "c", "a", "b"]);
+    }
+
+    #[test]
+    fn normal_row_slots_skips_separators_and_tracks_exact_y() {
+        let metrics = MenuMetrics::for_style(false, crate::config::MenuTheme::Windows11);
+        let mk_item = |id: u32, label: &str| MenuEntry::Item {
+            id,
+            label: label.into(),
+            shortcut: None,
+            disabled: false,
+            checked: false,
+            radio: false,
+            icon: None,
+            mnemonic: None,
+        };
+        let items = vec![mk_item(1, "Open"), MenuEntry::Separator, mk_item(2, "Delete")];
+        let (slots, total_h) = normal_row_slots(
+            &[],
+            &items,
+            metrics,
+            false,
+            crate::config::MenuTheme::Windows11,
+            false,
+        );
+        assert_eq!(slots.len(), 2);
+        assert_eq!((slots[0].item_idx, slots[0].logical_idx), (0, 0));
+        assert_eq!((slots[1].item_idx, slots[1].logical_idx), (2, 1));
+        assert_eq!(slots[0].y, metrics.menu_pad_y);
+        assert_eq!(
+            slots[1].y,
+            metrics.menu_pad_y + metrics.row_height + metrics.row_gap + metrics.sep_height + metrics.row_gap
+        );
+        assert!(total_h > slots[1].y + slots[1].h);
+
+        assert_eq!(insert_slot_from_y(&slots, slots[0].y + 1.0), 0);
+        assert_eq!(insert_slot_from_y(&slots, slots[0].y + slots[0].h * 0.8), 1);
+        assert_eq!(insert_slot_from_y(&slots, slots[1].y + slots[1].h * 0.8), 2);
+        assert!(insert_line_y(&slots, 1).is_some_and(|y| y > slots[0].y + slots[0].h && y < slots[1].y));
     }
 
     #[test]

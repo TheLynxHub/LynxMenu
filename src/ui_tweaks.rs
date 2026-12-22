@@ -143,6 +143,12 @@ pub const POPUP_SUBMENU_OPEN_DELAY_MS: u64 = 75;
 /// Hover delay (ms) before closing an open submenu when moving off its parent row.
 pub const POPUP_SUBMENU_CLOSE_DELAY_MS: u64 = 160;
 
+/// Press-and-hold delay (ms) before starting drag-and-drop reorder without entering Edit Mode.
+pub const POPUP_HOLD_DRAG_DELAY_MS: u64 = 450;
+
+/// Hover delay (ms) before spring-opening a submenu while dragging an item over it.
+pub const POPUP_DRAG_SUBMENU_OPEN_DELAY_MS: u64 = 400;
+
 /// Context menu separator line opacity in dark mode.
 pub const POPUP_DIVIDER_OPACITY_DARK: f32 = 0.09;
 
