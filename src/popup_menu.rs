@@ -15,8 +15,9 @@ use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Background, Bounds, BoxShadow,
     Context, CursorStyle, Entity, FocusHandle, FontWeight, HighlightStyle, Hsla, Image,
     ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseUpEvent, ObjectFit,
-    ParentElement as _, Render, RenderImage, Rgba, ScrollHandle, SharedString,
+    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, ParentElement as _, PlatformInput, Render, RenderImage, Rgba, ScrollHandle,
+    SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, Subscription,
     Task, UnderlineStyle, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds,
     WindowHandle, WindowKind, WindowOptions, div, ease_out_quint, hsla, img, point,
@@ -517,6 +518,26 @@ pub fn dismiss_popup(handle: &PopupWindow, cx: &mut App) {
     });
 }
 
+/// Moves GPUI's cached cursor position off-screen so a reused hidden popup window
+/// does not report the previously clicked row as hovered when reopened at the same size.
+fn clear_window_hover(window: &mut Window, cx: &mut App) {
+    let _ = window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(px(-10_000.), px(-10_000.)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }),
+        cx,
+    );
+}
+
+/// Keys hover/spring element state per open so stale highlights cannot survive reuse,
+/// while GPUI automatically drops previous opens' element state on the next frame.
+#[inline]
+fn hover_surface_id(tag: &'static str, appear_seq: u64, slot: u64) -> (&'static str, u64) {
+    (tag, appear_seq.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ slot)
+}
+
 /// Populates (or hydrates in-place) the pre-warmed root popup with real Explorer menu items
 /// and takes foreground keyboard focus.
 pub fn show_menu_popup(
@@ -534,6 +555,7 @@ pub fn show_menu_popup(
     });
     if let Some(root) = root_handle {
         let _ = root.update(cx, |view, window, cx| {
+            clear_window_hover(window, cx);
             window.focus(&view.focus, cx);
         });
     }
@@ -4097,7 +4119,13 @@ impl PopupCoordinator {
             .as_ref()
             .map(|(_, hwnd_raw)| *hwnd_raw)
             .filter(|&hwnd_raw| hwnd_raw != 0);
-        let panels: Vec<(isize, Arc<AtomicU64>, Arc<AtomicU64>, u64)> = self
+        let panels: Vec<(
+            isize,
+            WindowHandle<MenuPanelView>,
+            Arc<AtomicU64>,
+            Arc<AtomicU64>,
+            u64,
+        )> = self
             .panels
             .iter()
             .flatten()
@@ -4107,6 +4135,7 @@ impl PopupCoordinator {
                 slot.pending_uncloak.store(0, Ordering::Release);
                 (
                     slot.hwnd_raw,
+                    slot.handle,
                     Arc::clone(&slot.win_gen),
                     Arc::clone(&slot.pending_uncloak),
                     generation,
@@ -4126,26 +4155,28 @@ impl PopupCoordinator {
         }
         let guard = ReplyOnDrop(reply.map(|tx| (tx, id)));
 
-        cx.foreground_executor()
-            .spawn(async move {
-                if let Some(hwnd_raw) = edit_pill_hwnd {
+        cx.spawn(async move |_, cx| {
+            if let Some(hwnd_raw) = edit_pill_hwnd {
+                unsafe {
+                    let _ = ShowWindow(HWND(hwnd_raw as *mut _), SW_HIDE);
+                }
+            }
+            for (hwnd_raw, handle, win_gen, pending_uncloak, generation) in panels {
+                if win_gen.load(Ordering::Acquire) == generation {
+                    pending_uncloak.store(0, Ordering::Release);
+                    let hwnd = HWND(hwnd_raw as *mut _);
                     unsafe {
-                        let _ = ShowWindow(HWND(hwnd_raw as *mut _), SW_HIDE);
+                        let _ = ShowWindow(hwnd, SW_HIDE);
                     }
+                    set_cloaked(hwnd, false);
+                    let _ = handle.update(cx, |_, window, cx| {
+                        clear_window_hover(window, cx);
+                    });
                 }
-                for (hwnd_raw, win_gen, pending_uncloak, generation) in panels {
-                    if win_gen.load(Ordering::Acquire) == generation {
-                        pending_uncloak.store(0, Ordering::Release);
-                        let hwnd = HWND(hwnd_raw as *mut _);
-                        unsafe {
-                            let _ = ShowWindow(hwnd, SW_HIDE);
-                        }
-                        set_cloaked(hwnd, false);
-                    }
-                }
-                drop(guard);
-            })
-            .detach();
+            }
+            drop(guard);
+        })
+        .detach();
     }
 
     fn hide_panels_from(&self, from_level: usize, cx: &Context<Self>) {
@@ -4304,21 +4335,24 @@ impl PopupCoordinator {
         }
         let generation = slot.win_gen.fetch_add(1, Ordering::AcqRel) + 1;
         slot.pending_uncloak.store(0, Ordering::Release);
+        let handle = slot.handle;
         let win_gen = Arc::clone(&slot.win_gen);
         let pending_uncloak = Arc::clone(&slot.pending_uncloak);
-        cx.foreground_executor()
-            .spawn(async move {
-                if win_gen.load(Ordering::Acquire) != generation {
-                    return;
-                }
-                pending_uncloak.store(0, Ordering::Release);
-                let hwnd = HWND(hwnd_raw as *mut _);
-                unsafe {
-                    let _ = ShowWindow(hwnd, SW_HIDE);
-                }
-                set_cloaked(hwnd, false);
-            })
-            .detach();
+        cx.spawn(async move |_, cx| {
+            if win_gen.load(Ordering::Acquire) != generation {
+                return;
+            }
+            pending_uncloak.store(0, Ordering::Release);
+            let hwnd = HWND(hwnd_raw as *mut _);
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+            set_cloaked(hwnd, false);
+            let _ = handle.update(cx, |_, window, cx| {
+                clear_window_hover(window, cx);
+            });
+        })
+        .detach();
     }
 
     fn move_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -6943,7 +6977,11 @@ impl Render for MenuPanelView {
                                 }));
                             crate::ui_tweaks::animated_hover_surface(
                                 btn,
-                                ("top-action-hover", (idx as u64) << 32 | u64::from(action_id)),
+                                hover_surface_id(
+                                    "top-action-hover",
+                                    appear_seq,
+                                    (idx as u64) << 32 | u64::from(action_id),
+                                ),
                                 btn_hover_bg,
                                 btn_hover_rim,
                                 tile_morph,
@@ -7851,7 +7889,11 @@ impl Render for MenuPanelView {
                             let row = if !disabled {
                                 crate::ui_tweaks::animated_hover_surface(
                                     row,
-                                    ("menu-item-hover", (idx as u64) << 32 | u64::from(id)),
+                                    hover_surface_id(
+                                        "menu-item-hover",
+                                        appear_seq,
+                                        (idx as u64) << 32 | u64::from(id),
+                                    ),
                                     row_hover_bg,
                                     row_hover_rim,
                                     row_morph,
@@ -8037,7 +8079,7 @@ impl Render for MenuPanelView {
                             let row = if can_open {
                                 crate::ui_tweaks::animated_hover_surface(
                                     row,
-                                    ("menu-sub-hover", idx),
+                                    hover_surface_id("menu-sub-hover", appear_seq, idx as u64),
                                     hover_bg,
                                     hover_rim,
                                     row_morph,
@@ -9285,5 +9327,19 @@ mod tests {
             e,
             MenuEntry::Item { label, .. } if label == "DownloadList.txt"
         )));
+    }
+
+    #[test]
+    fn hover_surface_id_resets_across_opens_and_stays_unique_within_open() {
+        let slot_a = (3u64 << 32) | 100;
+        let slot_b = (4u64 << 32) | 100;
+        assert_ne!(
+            hover_surface_id("menu-item-hover", 1, slot_a),
+            hover_surface_id("menu-item-hover", 2, slot_a)
+        );
+        assert_ne!(
+            hover_surface_id("menu-item-hover", 7, slot_a),
+            hover_surface_id("menu-item-hover", 7, slot_b)
+        );
     }
 }
