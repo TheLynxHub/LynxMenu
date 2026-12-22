@@ -22,7 +22,8 @@ use crate::heroui::{
     HeroAlert, HeroButton, HeroCard, HeroChip, HeroChipColor, HeroChipVariant, HeroColorPicker,
     HeroColorSwatchPicker, HeroDescriptionList, HeroKbd, HeroListBox, HeroListBoxItem,
     HeroListBoxSection, HeroMotion, HeroProgressBar, HeroProgressColor, HeroScrollShadow,
-    HeroSelect, HeroSlider, HeroSwatchSize, HeroSwitch, HeroTabItem, HeroTabs, HeroTokens,
+    HeroSelect, HeroSeparator, HeroSlider, HeroSwatchSize, HeroSwitch, HeroTabItem, HeroTabs,
+    HeroTokens,
 };
 use crate::{
     LynxMenuApp, NavAppearance, NavGeneral, NavShortcuts, NavSystem, QuitApp, i18n::Strings,
@@ -1831,7 +1832,10 @@ fn render_updates_card(
         let meta_line = meta_parts.join(" · ");
 
         let categorized = updater::categorize_release_notes(&info.body);
-        let notes_content = if categorized.sections.is_empty() && categorized.intro.is_empty() {
+        let notes_content = if categorized.sections.is_empty()
+            && categorized.intro.is_empty()
+            && categorized.source.is_empty()
+        {
             div()
                 .text_size(px(13.))
                 .text_color(hero.muted)
@@ -2467,6 +2471,43 @@ fn render_release_notes_categories(
             ));
         }
         container = container.child(sec);
+    }
+
+    if !categorized.source.is_empty() {
+        let mut source_sec = v_flex()
+            .w_full()
+            .gap_1p5()
+            .when(rtl, |c| c.items_end())
+            .child(HeroSeparator::horizontal().opacity(0.6).my_1())
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .when(rtl, |r| r.flex_row_reverse())
+                    .text_color(hero.muted)
+                    .child(Icon::new(IconName::GitBranch).with_size(Size::XSmall))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .child(s.update_cat_source),
+                    ),
+            );
+        for entry in categorized.source {
+            seed += 1;
+            let row = match entry {
+                updater::ReleaseEntry::Bullet { depth: 0, content } => render_rich_text(
+                    ("rn-source", seed).into(),
+                    content,
+                    hero,
+                    hero.muted,
+                    rtl,
+                ),
+                other => render_release_entry(other, seed, s, hero, &mono_family, rtl),
+            };
+            source_sec = source_sec.child(row);
+        }
+        container = container.child(source_sec);
     }
 
     container

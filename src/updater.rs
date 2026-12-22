@@ -608,6 +608,14 @@ pub struct CategorizedReleaseNotes {
     pub intro: Vec<ReleaseEntry>,
     /// Non-empty category sections ordered as New Features, Improvements, Bug Fixes, Minor Changes.
     pub sections: Vec<(ReleaseCategory, Vec<ReleaseEntry>)>,
+    /// Links and metadata from a `### Source` heading, rendered separately from change categories.
+    pub source: Vec<ReleaseEntry>,
+}
+
+fn is_source_heading(raw: &str) -> bool {
+    let s = raw.to_ascii_lowercase();
+    let trimmed = s.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+    trimmed == "source" || trimmed.starts_with("source ") || trimmed.starts_with("source:")
 }
 
 fn classify_heading(raw: &str) -> Option<ReleaseCategory> {
@@ -749,11 +757,13 @@ fn flush_quote(buf: &mut Vec<String>, target: &mut Vec<ReleaseEntry>) {
 }
 
 /// Parses GitHub Releases markdown (intro description, GitHub callout alerts, 4 category headings,
-/// nested bullet lists, fenced code blocks, and rich inline formatting).
+/// nested bullet lists, fenced code blocks, rich inline formatting, and a separate `Source` section).
 pub fn categorize_release_notes(body: &str) -> CategorizedReleaseNotes {
     let mut intro = Vec::new();
     let mut buckets: [Vec<ReleaseEntry>; 4] = Default::default();
+    let mut source = Vec::new();
     let mut seen_heading = false;
+    let mut in_source = false;
     let mut current_heading: Option<ReleaseCategory> = None;
     let mut last_bullet_cat: Option<ReleaseCategory> = None;
 
@@ -764,11 +774,15 @@ pub fn categorize_release_notes(body: &str) -> CategorizedReleaseNotes {
 
     let push_entry = |entry: ReleaseEntry,
                       seen_heading: bool,
+                      in_source: bool,
                       current_heading: Option<ReleaseCategory>,
                       last_bullet_cat: Option<ReleaseCategory>,
                       intro: &mut Vec<ReleaseEntry>,
-                      buckets: &mut [Vec<ReleaseEntry>; 4]| {
-        if !seen_heading {
+                      buckets: &mut [Vec<ReleaseEntry>; 4],
+                      source: &mut Vec<ReleaseEntry>| {
+        if in_source {
+            source.push(entry);
+        } else if !seen_heading {
             intro.push(entry);
         } else {
             let cat = current_heading
@@ -791,15 +805,28 @@ pub fn categorize_release_notes(body: &str) -> CategorizedReleaseNotes {
                     push_entry(
                         ReleaseEntry::CodeBlock(code),
                         seen_heading,
+                        in_source,
                         current_heading,
                         last_bullet_cat,
                         &mut intro,
                         &mut buckets,
+                        &mut source,
                     );
                 }
             } else {
-                flush_para(&mut para_buf, if !seen_heading { &mut intro } else { &mut buckets[category_index(current_heading.or(last_bullet_cat).unwrap_or(ReleaseCategory::MinorChanges))] });
-                flush_quote(&mut quote_buf, if !seen_heading { &mut intro } else { &mut buckets[category_index(current_heading.or(last_bullet_cat).unwrap_or(ReleaseCategory::MinorChanges))] });
+                let dest = if in_source {
+                    &mut source
+                } else if !seen_heading {
+                    &mut intro
+                } else {
+                    &mut buckets[category_index(
+                        current_heading
+                            .or(last_bullet_cat)
+                            .unwrap_or(ReleaseCategory::MinorChanges),
+                    )]
+                };
+                flush_para(&mut para_buf, dest);
+                flush_quote(&mut quote_buf, dest);
                 in_code_fence = true;
             }
             continue;
@@ -811,7 +838,9 @@ pub fn categorize_release_notes(body: &str) -> CategorizedReleaseNotes {
 
         // Blockquotes & GitHub alerts: > [!NOTE], > text
         if let Some(after_gt) = trimmed.strip_prefix('>') {
-            let dest = if !seen_heading {
+            let dest = if in_source {
+                &mut source
+            } else if !seen_heading {
                 &mut intro
             } else {
                 &mut buckets[category_index(
@@ -825,7 +854,9 @@ pub fn categorize_release_notes(body: &str) -> CategorizedReleaseNotes {
             quote_buf.push(q.to_string());
             continue;
         } else if !quote_buf.is_empty() {
-            let dest = if !seen_heading {
+            let dest = if in_source {
+                &mut source
+            } else if !seen_heading {
                 &mut intro
             } else {
                 &mut buckets[category_index(
@@ -838,7 +869,9 @@ pub fn categorize_release_notes(body: &str) -> CategorizedReleaseNotes {
         }
 
         if trimmed.is_empty() || trimmed.starts_with("<!--") {
-            let dest = if !seen_heading {
+            let dest = if in_source {
+                &mut source
+            } else if !seen_heading {
                 &mut intro
             } else {
                 &mut buckets[category_index(
@@ -855,7 +888,9 @@ pub fn categorize_release_notes(body: &str) -> CategorizedReleaseNotes {
             && (trimmed.chars().all(|c| c == '-' || c == ' ')
                 || trimmed.chars().all(|c| c == '*' || c == ' '))
         {
-            let dest = if !seen_heading {
+            let dest = if in_source {
+                &mut source
+            } else if !seen_heading {
                 &mut intro
             } else {
                 &mut buckets[category_index(
@@ -871,7 +906,9 @@ pub fn categorize_release_notes(body: &str) -> CategorizedReleaseNotes {
         // Heading (# ... ######)
         let after_hashes = trimmed.trim_start_matches('#');
         if after_hashes.len() < trimmed.len() && after_hashes.starts_with(' ') {
-            let dest = if !seen_heading {
+            let dest = if in_source {
+                &mut source
+            } else if !seen_heading {
                 &mut intro
             } else {
                 &mut buckets[category_index(
@@ -881,8 +918,10 @@ pub fn categorize_release_notes(body: &str) -> CategorizedReleaseNotes {
                 )]
             };
             flush_para(&mut para_buf, dest);
+            let heading_text = after_hashes.trim();
             seen_heading = true;
-            current_heading = classify_heading(after_hashes.trim());
+            current_heading = classify_heading(heading_text);
+            in_source = current_heading.is_none() && is_source_heading(heading_text);
             last_bullet_cat = None;
             continue;
         }
@@ -890,7 +929,9 @@ pub fn categorize_release_notes(body: &str) -> CategorizedReleaseNotes {
         // Bullet (including nested sub-bullets)
         if let Some((depth, item_text)) = parse_bullet_line(raw_line) {
             if !item_text.is_empty() {
-                let dest = if !seen_heading {
+                let dest = if in_source {
+                    &mut source
+                } else if !seen_heading {
                     &mut intro
                 } else {
                     &mut buckets[category_index(
@@ -901,15 +942,19 @@ pub fn categorize_release_notes(body: &str) -> CategorizedReleaseNotes {
                 };
                 flush_para(&mut para_buf, dest);
                 let content = parse_rich_text(item_text);
-                let cat = if depth > 0 {
-                    last_bullet_cat
-                        .or(current_heading)
-                        .unwrap_or(ReleaseCategory::MinorChanges)
+                if in_source {
+                    source.push(ReleaseEntry::Bullet { depth, content });
                 } else {
-                    current_heading.unwrap_or_else(|| classify_bullet(&content.text))
-                };
-                last_bullet_cat = Some(cat);
-                buckets[category_index(cat)].push(ReleaseEntry::Bullet { depth, content });
+                    let cat = if depth > 0 {
+                        last_bullet_cat
+                            .or(current_heading)
+                            .unwrap_or(ReleaseCategory::MinorChanges)
+                    } else {
+                        current_heading.unwrap_or_else(|| classify_bullet(&content.text))
+                    };
+                    last_bullet_cat = Some(cat);
+                    buckets[category_index(cat)].push(ReleaseEntry::Bullet { depth, content });
+                }
             }
             continue;
         }
@@ -918,7 +963,9 @@ pub fn categorize_release_notes(body: &str) -> CategorizedReleaseNotes {
         para_buf.push(trimmed.to_string());
     }
 
-    let final_dest = if !seen_heading {
+    let final_dest = if in_source {
+        &mut source
+    } else if !seen_heading {
         &mut intro
     } else {
         &mut buckets[category_index(
@@ -937,7 +984,11 @@ pub fn categorize_release_notes(body: &str) -> CategorizedReleaseNotes {
         }
     }
 
-    CategorizedReleaseNotes { intro, sections }
+    CategorizedReleaseNotes {
+        intro,
+        sections,
+        source,
+    }
 }
 
 /// Checks GitHub Releases for a newer version of LynxMenu.
@@ -1784,5 +1835,26 @@ This release switches from `LowDB` to **SQLite**.
         assert!(rt.spans.iter().any(|s| s.kind == RichSpanKind::Italic));
         assert!(rt.spans.iter().any(|s| s.kind == RichSpanKind::Strikethrough));
         assert!(rt.spans.iter().any(|s| matches!(&s.kind, RichSpanKind::Link(u) if u == "https://example.com")));
+    }
+
+    #[test]
+    fn separates_source_section_from_minor_changes() {
+        let md = "\
+### 📌 Minor Changes
+- Added version numbers to download filenames.
+- Added product details to Windows file properties.
+- Capped the optional debug log at 5 MB.
+
+### 🌱 Source
+- Full Changes: [`v0.1.0 -> v0.2.0`](https://github.com/TheLynxHub/LynxMenu/compare/abc...def)
+- Source Point: [`def1234`](https://github.com/TheLynxHub/LynxMenu/tree/def)
+";
+        let cat = categorize_release_notes(md);
+        assert_eq!(cat.sections.len(), 1);
+        assert_eq!(cat.sections[0].0, ReleaseCategory::MinorChanges);
+        assert_eq!(cat.sections[0].1.len(), 3);
+        assert_eq!(cat.source.len(), 2);
+        assert!(matches!(&cat.source[0], ReleaseEntry::Bullet { depth: 0, content } if content.text.starts_with("Full Changes:")));
+        assert!(matches!(&cat.source[1], ReleaseEntry::Bullet { depth: 0, content } if content.text.starts_with("Source Point:")));
     }
 }
