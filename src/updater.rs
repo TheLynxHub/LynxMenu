@@ -1518,7 +1518,11 @@ pub fn initial_state() -> UpdateState {
                 "\n",
                 "### 📌 Minor Changes\n",
                 "- Updated `scripts/package-installer.ps1` to generate `LynxMenu-0.2.0-Setup.exe.sha256`.\n",
-                "- Refreshed translations across all 13 supported languages.\n"
+                "- Refreshed translations across all 13 supported languages.\n",
+                "\n",
+                "### 🌱 Source\n",
+                "- Full Changes: [`v0.1.0 -> v0.2.0`](https://github.com/TheLynxHub/LynxMenu/compare/96154fb0624d12c4336417db2dfe0eec43d04ad9...78bbb6295b548a4ab80b5df02002785a8749e30a)\n",
+                "- Source Point: [`78bbb62`](https://github.com/TheLynxHub/LynxMenu/tree/78bbb6295b548a4ab80b5df02002785a8749e30a)\n"
             )
             .to_string(),
             setup_url: Some(format!(
