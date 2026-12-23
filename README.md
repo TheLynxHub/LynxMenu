@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://github.com/TheLynxHub/LynxMenu/releases"><img src="readme/badge-windows-11.svg" alt="Windows 11 x64" height="22"></a>
   &nbsp;
-  <a href="https://github.com/TheLynxHub/LynxMenu/releases/latest"><img src="readme/badge-releases.svg" alt="Releases V0.1.0" height="22"></a>
+  <a href="https://github.com/TheLynxHub/LynxMenu/releases/latest"><img src="readme/badge-releases.svg" alt="Latest Release" height="22"></a>
   &nbsp;
   <a href="https://github.com/TheLynxHub/LynxMenu/releases"><img src="readme/badge-updated.svg" alt="Updated" height="22"></a>
   &nbsp;
@@ -46,9 +46,9 @@
 
 </div>
 
-Windows 11 splits right-click actions across a slow XAML flyout and a legacy "Show more options" menu, with no way to reorder items, change themes, or isolate misbehaving shell extensions. LynxMenu replaces it with a GPU-accelerated Rust + GPUI popup that keeps your full shell actions, adds live drag-and-drop editing and 8 visual themes, and falls back cleanly to Windows whenever you want.
+Windows 11 splits right-click actions across a slow XAML flyout and a legacy "Show more options" menu, with no way to reorder items, change themes, or isolate misbehaving shell extensions. LynxMenu replaces it with a GPU-accelerated Rust + GPUI popup that keeps your full shell actions, adds live drag-and-drop editing, optional power-user menu tools, and 8 visual themes, and falls back cleanly to Windows whenever you want.
 
-**Jump to:** [Performance Benchmarks](#performance-benchmarks) · [Context Menu & Shell Integration](#context-menu-and-shell-integration) · [Themes, Icons & Motion](#themes-icons-and-motion) · [Live Edit Mode](#live-edit-mode) · [Workspace & Localization](#workspace-and-localization) · [Installation](#installation) · [Development](#development-and-architecture)
+**Jump to:** [Performance Benchmarks](#performance-benchmarks) · [Context Menu & Shell Integration](#context-menu-and-shell-integration) · [Themes, Icons & Motion](#themes-icons-and-motion) · [Live Edit Mode](#live-edit-mode) · [Extra Features](#extra-features) · [Workspace & Localization](#workspace-and-localization) · [Installation](#installation) · [Development](#development-and-architecture)
 
 ---
 
@@ -68,17 +68,20 @@ LynxMenu pairs a tiny, crash-proof hook DLL inside `explorer.exe` with a persist
 
 ### System-Wide Coverage & Safe Fallback
 
-- **Every Explorer surface:** Intercepts right-clicks on files, folders, folder backgrounds, the Desktop, drives, standard Open/Save file dialogs (`DefView`), and window system menus.
-- **Taskbar & `Win+X` menus:** Optional themed replacements for Windows 11 taskbar right-click and `Win+X` quick-link menus.
+- **Every Explorer surface:** Intercepts right-clicks on files, folders, folder backgrounds, the Desktop, drives, Recycle Bin and special folders, standard Open/Save file dialogs (`DefView`), and window system menus.
+- **Explorer tabs, address bar & text boxes:** Replaces right-click menus on File Explorer tabs, the address bar, and inline rename, address, and search boxes without stealing focus (each on by default and toggleable in Settings).
+- **Taskbar & `Win+X` menus:** Optional themed replacements for Windows 11 taskbar right-click and `Win+X` quick-link menus across bottom, top, left, right, and multi-monitor taskbars.
 - **Notification Center menus:** Optional replacement for right-click menus on notifications, app headers, and empty space (off by default in Settings; opens beside the panel edge due to Windows 11 window-layer limits).
-- **Instant bypass & exclusions:** Hold `Ctrl` while right-clicking at any time to open the original Windows menu immediately, or configure per-folder and per-process exclusion rules so specific locations or apps always use the native menu.
-- **Zero-crash design:** Every FFI entrypoint in `lynxmenu_hook.dll` is wrapped in `catch_unwind` and automatically hands control back to Windows on any error, timeout, or disabled state.
+- **Instant bypass, exclusions & clean exit:** Hold `Ctrl` while right-clicking at any time to open the modern Windows 11 menu immediately, configure per-folder and per-process exclusion rules, or exit LynxMenu to restore the default Windows 11 menu automatically.
+- **Zero-crash & local-only design:** Every FFI entrypoint in `lynxmenu_hook.dll` is wrapped in `catch_unwind` and automatically hands control back to Windows on any error, timeout, or disabled state, while the Named Pipe IPC is restricted to the current Windows user.
 
 ### Isolated Shell Host & Adaptive Performance
 
 - **Out-of-process shell host:** Classic COM shell extensions, `ExplorerCommand` handlers, and registry verbs are queried in a dedicated helper process (with a pre-warmed spare worker) so a broken third-party extension can never hang File Explorer.
+- **Disk-backed instant cache & fast-click queuing:** Persists menu snapshots to disk so third-party items appear immediately on the first right-click after launching LynxMenu, and queues clicks made while background extensions finish loading.
 - **Direct `New` and `Send To` menus:** Scans installed file templates and `Send To` / removable-drive targets directly with background caching, avoiding slow shell enumeration delays.
-- **Adaptive learning:** Automatically warms recently used file kinds, switches slow submenus to lazy on-hover loading, and remembers stuck handlers to keep popups responsive.
+- **Shell extension timing & blocking:** Profiles per-extension load times under **Settings → Integration**, letting you spot and disable slow right-click add-ons in one click. Blocked extension CLSIDs are skipped before COM loads to cut delays and memory use.
+- **Adaptive learning & cross-language matching:** Automatically warms recently used file kinds, switches slow submenus to lazy on-hover loading, prunes empty submenus and leftover dividers, and identifies built-in Windows actions via MUI resource IDs so icons and saved layouts keep working across display language switches.
 - **Keyboard-first navigation:** Supports full arrow navigation, nested submenus, type-ahead selection, and configurable mnemonic hotkey hints (`Off`, `Underline`, `Accent`, or `Keycaps`).
 
 ---
@@ -120,21 +123,41 @@ Organize your context menu directly inside any open right-click popup, without a
 
 <img src="readme/lynxmenu_live_edit.png" alt="LynxMenu File Context Menu and Live Edit Mode" width="100%">
 
+- **Press-and-hold quick reorder:** Hold any menu item to drag, reorder, or drop it into submenus without entering Edit mode.
 - **Flexible trigger:** Expose the Edit button as a compact corner pill while holding `Ctrl` (default), as an always-visible footer row, via `Ctrl+E` hotkey only, or disable it completely.
-- **Drag-and-drop layout:** Reorder items inside the root menu or any submenu, and move actions between submenus and the top level.
-- **Custom submenus & hiding:** Create your own nested submenus to group infrequent tools, hide any menu item or top quick-action button, and reset layout customizations at any time.
+- **Drag-and-drop & context-scoped layouts:** Reorder items inside the root menu or any submenu, move actions between submenus and the top level, and keep root ordering scoped per context (files, folders, drives, Desktop, and more).
+- **Inline renaming, custom submenus & hiding:** Rename any item or custom submenu inline (with a per-item reset button to restore its default label), create nested submenus to group infrequent tools, hide any menu item or top quick-action button, and reset layout customizations at any time.
 - **Profile storage:** Customizations are saved atomically into named profiles inside `config.json`.
+
+---
+
+## Extra Features
+
+Enable optional power-user tools that are not in the default Windows 11 menu under **Settings → Extra features**. Every tool is off by default so your menu stays clean unless you opt in.
+
+<img src="readme/lynxmenu_extra_features.png" alt="LynxMenu Extra Features: Copy path and Go to Submenus" width="100%">
+
+- **Enhanced Copy path:** Keep one-click copying (with configurable Quoted, Unquoted, or Forward slashes default) and add a submenu for quoted/unquoted paths, forward slashes, File URI, parent folder, file or folder name, name without extension, extension, shortcut targets, plus optional developer formats (WSL path, escaped backslashes, and `cd` command).
+- **View menu toggles:** Toggle Hidden items, File name extensions, Protected system files, and Item check boxes directly from the folder (and optionally Desktop) `View` submenu.
+- **Quick selection helpers:** Add `Select all` on folder and Desktop backgrounds, plus `Select all`, `Invert selection`, `Select none`, and `Select matching` (in a `Select` submenu or listed directly) when right-clicking items.
+- **File Attributes & timestamps:** Toggle `Hidden`, `System`, `Read-only`, and `Archive` across one or multiple selected items, optionally display and click-to-copy `Created`, `Modified`, and `Accessed` dates and file sizes, and add `Set modified to now`.
+- **Quick file & folder utilities:** Batch `Change extension` prompt with collision protection, extra `New` templates (dated folder plus blank `.txt`, `.json`, `.xml`, and `.html` files), `Folder Options` and `Customize this folder` on folder backgrounds, and optional elevated `Take ownership` and `Register` / `Unregister DLL` (`.dll`, `.ocx`).
+- **Go to quick-jump submenu:** Jump directly to common folders (`User`, `Downloads`, `Desktop`, `Documents`, `AppData`, `LocalAppData`, `Temp`, `Startup`, `Programs`, `Applications`), Windows Settings pages, and system tools (`Recycle Bin`, `Control Panel`, `Services`, `Registry Editor`, `Device Manager`) from folder backgrounds, Desktop, or the taskbar, with an option to open folders in the active Explorer tab (`Shift`+click to toggle).
+- **Taskbar power actions:** Right-click empty taskbar space to arrange open windows (`Cascade`, `Stacked`, `Side by side`, `Minimize all`, `Undo minimize all`, `Show desktop`, grouped or inline), run `Restart Explorer` (`Shift`+right-click or always visible), and optionally open a `Power` submenu (`Lock screen`, `Sleep`, `End unresponsive apps`).
 
 ---
 
 ## Workspace and Localization
 
-| Area                      | Capabilities                                                                                                                                                                                                            |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Languages & RTL**       | 13 built-in languages: English, Persian (فارسی), Arabic (العربية), Chinese Simplified, Chinese Traditional, Spanish, French, German, Japanese, Korean, Portuguese, Russian, and Turkish, with auto-detection and full RTL layout. |
-| **Per-User Hook Control** | Registers cleanly under `HKCU` without Administrator elevation. Toggle Enable/Disable, Install/Uninstall the shell hook, or restart Explorer directly from Settings or the system tray.                                 |
-| **Portability & Config**  | Stores settings in `%APPDATA%\LynxMenu\config.json` for installed copies, or runs portably (saving `config.json` next to `lynx-menu.exe`) when launched outside the installed folder or when a local `config.json` is present. |
-| **Tray & Diagnostics**    | Optional launch at Windows startup, start minimized to tray, close to tray, and toggleable hook debug logs written to `%TEMP%\lynxmenu_hook.log`.                                                                       |
+<img src="readme/lynxmenu_diagnostics.png" alt="LynxMenu Shell Extensions Timing Profiler and Cache Controls" width="100%">
+
+| Area                           | Capabilities                                                                                                                                                                                                            |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Languages & RTL**            | 13 built-in languages: English, Persian (فارسی), Arabic (العربية), Chinese Simplified, Chinese Traditional, Spanish, French, German, Japanese, Korean, Portuguese, Russian, and Turkish, with auto-detection and full RTL layout. |
+| **Hook Registration**          | Supports per-user (`HKCU`, no Administrator elevation required) and all-users (`HKLM`, via installer) hook registration. Toggle Enable/Disable, Install/Uninstall, or restart Explorer from Settings or the system tray. |
+| **Portability & Window State** | Stores settings in `%APPDATA%\LynxMenu\config.json` for installed copies, or runs portably next to `lynx-menu.exe` when launched outside the install folder or with a local `config.json`. Enforces a single instance and remembers Settings window size. |
+| **Diagnostics & Cache**        | Inspect hook status, profile and disable slow shell extensions in the timing table, clear individual or all caches (snapshots, learned timings, icons, warm file types, system lists) in **Settings → Integration**, and toggle a capped 5 MB debug log (`%TEMP%\lynxmenu_hook.log`). |
+| **Tray & Startup**             | Optional launch at Windows startup, start minimized to tray, and close to tray. |
 
 ---
 
