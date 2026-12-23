@@ -197,6 +197,8 @@ static WAS_OVER_EXPLORER_BAR: AtomicBool = AtomicBool::new(false);
 static NC_REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
 static NC_SETTLE_REFRESH: AtomicBool = AtomicBool::new(false);
 static EXPLORER_BAR_REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
+static TB_REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
+static TB_REFRESH_NEEDED: AtomicBool = AtomicBool::new(false);
 static LAST_NC_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static LAST_CABINET_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
@@ -357,10 +359,11 @@ pub fn set_explorer_bar_active(active: bool) {
 
 /// Wakes the UIA thread to re-scan taskbar button positions (e.g. after Explorer restarts).
 pub fn refresh() {
-    if HOOK_ACTIVE.load(Ordering::Acquire)
-        && let Some(tx) = UIA_WAKE_TX.get()
-    {
-        let _ = tx.try_send(());
+    if HOOK_ACTIVE.load(Ordering::Acquire) {
+        TB_REFRESH_PENDING.store(true, Ordering::Release);
+        if let Some(tx) = UIA_WAKE_TX.get() {
+            let _ = tx.try_send(());
+        }
     }
 }
 
@@ -544,24 +547,29 @@ unsafe extern "system" fn foreground_event_proc(
     if event != EVENT_SYSTEM_FOREGROUND || id_object != OBJID_WINDOW.0 {
         return;
     }
+    let tb_active = HOOK_ACTIVE.load(Ordering::Acquire);
     let nc_active = NC_HOOK_ACTIVE.load(Ordering::Acquire);
     let eb_active = EXPLORER_BAR_ACTIVE.load(Ordering::Acquire);
-    if !nc_active && !eb_active {
+    if !tb_active && !nc_active && !eb_active {
         return;
+    }
+    let mut wake_uia = false;
+    if tb_active && TB_REFRESH_NEEDED.load(Ordering::Acquire) {
+        TB_REFRESH_PENDING.store(true, Ordering::Release);
+        wake_uia = true;
     }
     if nc_active && is_notification_center_hwnd(hwnd) {
         LAST_NC_HWND.store(hwnd.0 as isize, Ordering::Release);
         NC_SETTLE_REFRESH.store(true, Ordering::Release);
         NC_REFRESH_PENDING.store(true, Ordering::Release);
-        if let Some(tx) = UIA_WAKE_TX.get() {
-            let _ = tx.try_send(());
-        }
+        wake_uia = true;
     } else if eb_active && window_class_name(hwnd) == "CabinetWClass" {
         LAST_CABINET_HWND.store(hwnd.0 as isize, Ordering::Release);
         EXPLORER_BAR_REFRESH_PENDING.store(true, Ordering::Release);
-        if let Some(tx) = UIA_WAKE_TX.get() {
-            let _ = tx.try_send(());
-        }
+        wake_uia = true;
+    }
+    if wake_uia && let Some(tx) = UIA_WAKE_TX.get() {
+        let _ = tx.try_send(());
     }
 }
 
@@ -724,6 +732,9 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                             .is_ok()
                         && let Some(tx) = UIA_WAKE_TX.get()
                     {
+                        if over_tb {
+                            TB_REFRESH_PENDING.store(true, Ordering::Release);
+                        }
                         if over_nc {
                             NC_REFRESH_PENDING.store(true, Ordering::Release);
                         }
@@ -814,92 +825,109 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
 
 fn classify_taskbar_click(pt: POINT) -> Option<PendingClick> {
     let now = unsafe { GetTickCount64() };
-    let matched = {
+    let (matched, empty_snapshot, stale) = {
         let guard = snapshot_lock().try_lock().ok()?;
-        let tb = guard.taskbars.iter().find(|tb| rect_contains(tb.rect, pt))?;
-        let fresh = now.saturating_sub(guard.updated_ms) <= SNAPSHOT_MAX_AGE_MS;
-        if let Some(start) = tb.start_rect
-            && rect_contains(start, pt)
-        {
-            let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, start.left, start.top);
-            Some(PendingClick {
-                kind: TaskbarMenuKind::WinX,
-                x,
-                y,
-                tpm_align,
-                notification: None,
-                explorer_bar: None,
-            })
-        } else if let Some(sd) = tb.show_desktop_rect
-            && rect_contains(sd, pt)
-        {
-            let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
-            Some(PendingClick {
-                kind: TaskbarMenuKind::ShowDesktop,
-                x,
-                y,
-                tpm_align,
-                notification: None,
-                explorer_bar: None,
-            })
-        } else if fresh
-            && let Some(clock) = tb.clock_rect
-            && rect_contains(clock, pt)
-        {
-            let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
-            Some(PendingClick {
-                kind: TaskbarMenuKind::Clock,
-                x,
-                y,
-                tpm_align,
-                notification: None,
-                explorer_bar: None,
-            })
-        } else if fresh
-            && let Some(net) = tb.network_rect
-            && rect_contains(net, pt)
-        {
-            let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
-            Some(PendingClick {
-                kind: TaskbarMenuKind::Network,
-                x,
-                y,
-                tpm_align,
-                notification: None,
-                explorer_bar: None,
-            })
-        } else if fresh
-            && let Some(sound) = tb.sound_rect
-            && rect_contains(sound, pt)
-        {
-            let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
-            Some(PendingClick {
-                kind: TaskbarMenuKind::Sound,
-                x,
-                y,
-                tpm_align,
-                notification: None,
-                explorer_bar: None,
-            })
-        } else if fresh && !tb.occupied.iter().any(|r| rect_contains(*r, pt)) {
-            let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
-            Some(PendingClick {
-                kind: TaskbarMenuKind::Taskbar,
-                x,
-                y,
-                tpm_align,
-                notification: None,
-                explorer_bar: None,
-            })
+        if guard.taskbars.is_empty() {
+            (None, true, true)
         } else {
-            None
+            let Some(tb) = guard.taskbars.iter().find(|tb| rect_contains(tb.rect, pt)) else {
+                return None;
+            };
+            let stale = now.saturating_sub(guard.updated_ms) > SNAPSHOT_MAX_AGE_MS;
+            let has_uia = has_taskbar_uia(tb);
+            let hit = if let Some(start) = tb.start_rect
+                && rect_contains(start, pt)
+            {
+                let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, start.left, start.top);
+                Some(PendingClick {
+                    kind: TaskbarMenuKind::WinX,
+                    x,
+                    y,
+                    tpm_align,
+                    notification: None,
+                    explorer_bar: None,
+                })
+            } else if let Some(sd) = tb.show_desktop_rect
+                && rect_contains(sd, pt)
+            {
+                let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
+                Some(PendingClick {
+                    kind: TaskbarMenuKind::ShowDesktop,
+                    x,
+                    y,
+                    tpm_align,
+                    notification: None,
+                    explorer_bar: None,
+                })
+            } else if has_uia
+                && let Some(clock) = tb.clock_rect
+                && rect_contains(clock, pt)
+            {
+                let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
+                Some(PendingClick {
+                    kind: TaskbarMenuKind::Clock,
+                    x,
+                    y,
+                    tpm_align,
+                    notification: None,
+                    explorer_bar: None,
+                })
+            } else if has_uia
+                && let Some(net) = tb.network_rect
+                && rect_contains(net, pt)
+            {
+                let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
+                Some(PendingClick {
+                    kind: TaskbarMenuKind::Network,
+                    x,
+                    y,
+                    tpm_align,
+                    notification: None,
+                    explorer_bar: None,
+                })
+            } else if has_uia
+                && let Some(sound) = tb.sound_rect
+                && rect_contains(sound, pt)
+            {
+                let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
+                Some(PendingClick {
+                    kind: TaskbarMenuKind::Sound,
+                    x,
+                    y,
+                    tpm_align,
+                    notification: None,
+                    explorer_bar: None,
+                })
+            } else if has_uia && !tb.occupied.iter().any(|r| rect_contains(*r, pt)) {
+                let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
+                Some(PendingClick {
+                    kind: TaskbarMenuKind::Taskbar,
+                    x,
+                    y,
+                    tpm_align,
+                    notification: None,
+                    explorer_bar: None,
+                })
+            } else {
+                None
+            };
+            (hit, false, stale)
         }
     };
     if matched.is_some() && point_is_over_taskbar_window(pt) {
+        if stale {
+            TB_REFRESH_PENDING.store(true, Ordering::Release);
+            if let Some(tx) = UIA_WAKE_TX.get() {
+                let _ = tx.try_send(());
+            }
+        }
         return matched;
     }
-    if let Some(tx) = UIA_WAKE_TX.get() {
-        let _ = tx.try_send(());
+    if !empty_snapshot || point_is_over_taskbar_window(pt) {
+        TB_REFRESH_PENDING.store(true, Ordering::Release);
+        if let Some(tx) = UIA_WAKE_TX.get() {
+            let _ = tx.try_send(());
+        }
     }
     None
 }
@@ -1120,11 +1148,13 @@ fn winx_anchor_from_snapshot() -> (i32, i32, u32) {
         if let Some(start) = tb.start_rect {
             return anchor_for_edge(tb.edge, tb.rect, start.left, start.top);
         }
+        TB_REFRESH_PENDING.store(true, Ordering::Release);
         if let Some(tx) = UIA_WAKE_TX.get() {
             let _ = tx.try_send(());
         }
         return fallback_winx_anchor(tb.edge, tb.rect);
     }
+    TB_REFRESH_PENDING.store(true, Ordering::Release);
     if let Some(tx) = UIA_WAKE_TX.get() {
         let _ = tx.try_send(());
     }
@@ -1198,32 +1228,30 @@ fn uia_loop(rx: std::sync::mpsc::Receiver<()>) {
         if !tb_active && !nc_active && !eb_active {
             continue;
         }
-        let nc_only = NC_REFRESH_PENDING.swap(false, Ordering::AcqRel);
-        let eb_only = EXPLORER_BAR_REFRESH_PENDING.swap(false, Ordering::AcqRel);
-        if nc_only || eb_only {
-            if nc_only && nc_active {
-                if NC_SETTLE_REFRESH.swap(false, Ordering::AcqRel) {
-                    std::thread::sleep(std::time::Duration::from_millis(260));
-                }
-                let settled = refresh_nc_snapshot(automation.as_ref());
-                if !settled {
-                    for _ in 0..3 {
-                        std::thread::sleep(std::time::Duration::from_millis(120));
-                        if !NC_HOOK_ACTIVE.load(Ordering::Acquire)
-                            || refresh_nc_snapshot(automation.as_ref())
-                        {
-                            break;
-                        }
+        let nc_pending = NC_REFRESH_PENDING.swap(false, Ordering::AcqRel);
+        let eb_pending = EXPLORER_BAR_REFRESH_PENDING.swap(false, Ordering::AcqRel);
+        let tb_pending =
+            TB_REFRESH_PENDING.swap(false, Ordering::AcqRel) || (!nc_pending && !eb_pending);
+        if nc_pending && nc_active {
+            if NC_SETTLE_REFRESH.swap(false, Ordering::AcqRel) {
+                std::thread::sleep(std::time::Duration::from_millis(260));
+            }
+            let settled = refresh_nc_snapshot(automation.as_ref());
+            if !settled {
+                for _ in 0..3 {
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    if !NC_HOOK_ACTIVE.load(Ordering::Acquire)
+                        || refresh_nc_snapshot(automation.as_ref())
+                    {
+                        break;
                     }
                 }
             }
-            if eb_only && eb_active {
-                let _ = refresh_explorer_bar_snapshot(automation.as_ref());
-            }
-            if tb_active && WAS_OVER_TASKBAR.load(Ordering::Acquire) {
-                let _ = refresh_snapshot(automation.as_ref());
-            }
-        } else if tb_active && !refresh_snapshot(automation.as_ref()) {
+        }
+        if eb_pending && eb_active {
+            let _ = refresh_explorer_bar_snapshot(automation.as_ref());
+        }
+        if tb_pending && tb_active && !refresh_snapshot(automation.as_ref()) {
             for _ in 0..3 {
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 if !HOOK_ACTIVE.load(Ordering::Acquire) || refresh_snapshot(automation.as_ref()) {
@@ -1562,31 +1590,80 @@ fn refresh_explorer_bar_snapshot(automation: Option<&IUIAutomation>) -> bool {
     ready
 }
 
+fn has_taskbar_uia(tb: &TaskbarInfo) -> bool {
+    tb.start_rect.is_some() || tb.clock_rect.is_some() || !tb.occupied.is_empty()
+}
+
+fn find_taskbar_hwnds() -> Vec<HWND> {
+    // Use FindWindowExW rather than EnumWindows: when Start, Power flyout, Search, or Quick
+    // Settings opens, Windows promotes Shell_TrayWnd into band 6 where EnumWindows skips it.
+    let mut hwnds = Vec::new();
+    for cls in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+        let cls_w = wide_null(cls);
+        let mut cur = HWND::default();
+        while let Ok(next) = unsafe {
+            FindWindowExW(
+                None,
+                (!cur.is_invalid()).then_some(cur),
+                PCWSTR(cls_w.as_ptr()),
+                PCWSTR::null(),
+            )
+        } {
+            if next.is_invalid() {
+                break;
+            }
+            cur = next;
+            if unsafe { IsWindowVisible(next) }.as_bool() {
+                hwnds.push(next);
+            }
+        }
+    }
+    hwnds
+}
+
+/// Merges a fresh taskbar UIA scan with the previous snapshot so elevated-band UIA blackouts
+/// (Start menu / Power flyout / Search) never wipe cached taskbar rects.
+/// Returns `(merged, all_fresh, usable)`.
+fn merge_taskbar_snapshots(
+    previous: &[TaskbarInfo],
+    scanned: Vec<TaskbarInfo>,
+) -> (Vec<TaskbarInfo>, bool, bool) {
+    if scanned.is_empty() {
+        return (previous.to_vec(), false, false);
+    }
+    let mut all_fresh = true;
+    let mut merged = Vec::with_capacity(scanned.len());
+    for info in scanned {
+        if has_taskbar_uia(&info) {
+            merged.push(info);
+        } else {
+            all_fresh = false;
+            if let Some(prev) = previous
+                .iter()
+                .find(|p| p.rect == info.rect && has_taskbar_uia(p))
+            {
+                merged.push(prev.clone());
+            } else {
+                merged.push(info);
+            }
+        }
+    }
+    let usable = merged.first().is_some_and(|tb| tb.start_rect.is_some())
+        && merged[1..].iter().all(has_taskbar_uia);
+    (merged, all_fresh && usable, usable)
+}
+
 fn refresh_snapshot(automation: Option<&IUIAutomation>) -> bool {
     let Some(uia) = automation else {
         return false;
     };
-    let mut hwnds: Vec<(HWND, bool)> = Vec::new();
-    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        if unsafe { IsWindowVisible(hwnd) }.as_bool() {
-            let cls = window_class_name(hwnd);
-            if cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" {
-                let list = unsafe { &mut *(lparam.0 as *mut Vec<(HWND, bool)>) };
-                list.push((hwnd, cls == "Shell_TrayWnd"));
-            }
-        }
-        BOOL(1)
-    }
-    let _ = unsafe { EnumWindows(Some(enum_cb), LPARAM((&raw mut hwnds) as isize)) };
-    // Put primary Shell_TrayWnd first so Win+X keyboard chord anchors to it.
-    hwnds.sort_by_key(|&(_, is_primary)| !is_primary);
-
+    let hwnds = find_taskbar_hwnds();
     let Ok(cond) = (unsafe { uia.CreateTrueCondition() }) else {
         return false;
     };
 
-    let mut taskbars = Vec::with_capacity(hwnds.len());
-    for (hwnd, _) in hwnds {
+    let mut scanned = Vec::with_capacity(hwnds.len());
+    for hwnd in hwnds {
         let mut tb_rect = RECT::default();
         if unsafe { GetWindowRect(hwnd, &raw mut tb_rect) }.is_err() {
             continue;
@@ -1652,21 +1729,23 @@ fn refresh_snapshot(automation: Option<&IUIAutomation>) -> bool {
                 info.occupied.push(rect);
             }
         }
-        taskbars.push(info);
+        scanned.push(info);
     }
 
-    let all_ready = taskbars
-        .first()
-        .is_some_and(|tb| tb.start_rect.is_some())
-        && taskbars[1..].iter().all(|tb| {
-            tb.start_rect.is_some() || tb.clock_rect.is_some() || !tb.occupied.is_empty()
-        });
     let now = unsafe { GetTickCount64() };
+    let mut usable = false;
+    let mut all_fresh = false;
     if let Ok(mut guard) = snapshot_lock().lock() {
-        guard.updated_ms = now;
-        guard.taskbars = taskbars;
+        let (merged, fresh, ok) = merge_taskbar_snapshots(&guard.taskbars, scanned);
+        guard.taskbars = merged;
+        if ok {
+            guard.updated_ms = now;
+        }
+        all_fresh = fresh;
+        usable = ok;
     }
-    all_ready
+    TB_REFRESH_NEEDED.store(!all_fresh, Ordering::Release);
+    usable
 }
 
 fn plain_item(id: u32, raw_label: &str) -> MenuEntry {
@@ -3138,5 +3217,40 @@ mod tests {
         assert!(has_cmd(&req.items, CMD_TB_WIN_SHOW_DESKTOP));
         assert!(has_cmd(&req.items, CMD_TB_RESTART_EXPLORER));
         assert!(has_sub(&req.items, "Power"));
+    }
+
+    #[test]
+    fn merge_taskbar_snapshots_preserves_cached_entries_during_elevated_band() {
+        let tb_rect = RECT { left: 0, top: 1392, right: 3440, bottom: 1440 };
+        let start = RECT { left: 1308, top: 1392, right: 1353, bottom: 1440 };
+        let cached = vec![TaskbarInfo {
+            rect: tb_rect,
+            edge: TaskbarEdge::Bottom,
+            start_rect: Some(start),
+            occupied: vec![start],
+            ..Default::default()
+        }];
+
+        // Band-6 UIA blackout: taskbar rect still visible, 0 UIA descendants -> keep cached data.
+        let blackout = vec![TaskbarInfo { rect: tb_rect, edge: TaskbarEdge::Bottom, ..Default::default() }];
+        let (merged, all_fresh, usable) = merge_taskbar_snapshots(&cached, blackout);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].start_rect, Some(start));
+        assert!(!all_fresh);
+        assert!(usable);
+
+        // Empty scan (e.g. Explorer restarting) -> keep cached taskbars, mark unusable.
+        let (kept, all_fresh2, usable2) = merge_taskbar_snapshots(&cached, Vec::new());
+        assert_eq!(kept.len(), 1);
+        assert!(!all_fresh2);
+        assert!(!usable2);
+
+        // Cold start during band-6 blackout -> keep rect stub for hover wake, mark unusable.
+        let stub = vec![TaskbarInfo { rect: tb_rect, edge: TaskbarEdge::Bottom, ..Default::default() }];
+        let (cold, all_fresh3, usable3) = merge_taskbar_snapshots(&[], stub);
+        assert_eq!(cold.len(), 1);
+        assert_eq!(cold[0].rect, tb_rect);
+        assert!(!all_fresh3);
+        assert!(!usable3);
     }
 }

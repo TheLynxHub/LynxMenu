@@ -992,6 +992,11 @@ fn activate_hwnd(hwnd: HWND) {
             let _ = SendInput(&[nop], size_of::<INPUT>() as i32);
             let _ = SetForegroundWindow(hwnd);
         }
+        if GetForegroundWindow() != hwnd {
+            // Elevated-band UWP shell surfaces (e.g. Start menu / Power flyout) can refuse
+            // foreground handoff; fall back to global Esc / outside-click dismissal.
+            crate::taskbar_menu::set_global_dismiss(true);
+        }
     }
 }
 
