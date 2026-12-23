@@ -609,6 +609,8 @@ mod tests {
     use super::*;
     use windows::Win32::UI::Shell::IShellLinkW;
 
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn parses_formats_and_deduplicates_clsids() {
         let g = parse_guid("{23170f69-40c1-278a-1000-000100020000}").expect("valid braced guid");
@@ -633,6 +635,7 @@ mod tests {
 
     #[test]
     fn matches_only_target_context_menu_interfaces_and_clsids() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let target = parse_guid("{23170F69-40C1-278A-1000-000100020000}").unwrap();
         let other = parse_guid("{11111111-2222-3333-4444-555555555555}").unwrap();
         set_blocked(&[format_guid(&target)]);
@@ -669,6 +672,7 @@ mod tests {
 
     #[test]
     fn blocks_installed_shell_extension_before_query_context_menu() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
         use windows::Win32::UI::Shell::{CMF_EXPLORE, CMF_NORMAL, SHBindToParent};
         use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu};
@@ -728,28 +732,41 @@ mod tests {
             labels
         };
 
-        // 1. Baseline: unblocked.
-        set_blocked(&[]);
+        // Block LynxMenu's own registered hook DLL from loading into the test binary and
+        // overwriting CoCreateInstance IAT slots during the baseline QueryContextMenu call.
+        let hook_clsid = lynxmenu_protocol::LYNXMENU_HANDLER_CLSID.to_string();
+
+        // 1. Baseline: unblocked (aside from LynxMenu's own hook DLL).
+        set_blocked(&[hook_clsid.clone()]);
         reset_blocked_count();
         let baseline = query_labels(&tmp);
         let has_7zip_baseline = baseline.iter().any(|l| l.to_ascii_lowercase().contains("7-zip"));
 
         // 2. Blocked: only assert blocking if 7-Zip is actually installed on this machine.
         if has_7zip_baseline {
-            set_blocked(&[SEVEN_ZIP_CLSID.to_string()]);
+            set_blocked(&[hook_clsid, SEVEN_ZIP_CLSID.to_string()]);
             reset_blocked_count();
+            set_profiling(true);
+            clear_timings();
             let after = query_labels(&tmp);
             let hits = blocked_count();
+            let timings = take_timings();
+            set_profiling(false);
             let has_7zip_after = after.iter().any(|l| l.to_ascii_lowercase().contains("7-zip"));
+            let blocked_7zip = timings
+                .iter()
+                .any(|t| t.clsid.eq_ignore_ascii_case(SEVEN_ZIP_CLSID) && t.blocked);
             set_blocked(&[]);
             assert!(
-                hits > 0,
-                "expected CoCreateInstance block hit for 7-Zip (baseline={baseline:?}, after={after:?})"
+                hits > 0 && blocked_7zip,
+                "expected CoCreateInstance block hit for 7-Zip (hits={hits}, timings={timings:?}, baseline={baseline:?}, after={after:?})"
             );
             assert!(
                 !has_7zip_after,
                 "expected 7-Zip item to be absent when blocked (after={after:?})"
             );
+        } else {
+            set_blocked(&[]);
         }
 
         let _ = std::fs::remove_file(&tmp);
@@ -758,6 +775,7 @@ mod tests {
 
     #[test]
     fn profiling_records_merges_and_ignores_zero_guid() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let g = parse_guid("{23170F69-40C1-278A-1000-000100020000}").unwrap();
         clear_timings();
         record_timing(&GUID::zeroed(), 500, false, false);

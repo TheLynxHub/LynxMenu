@@ -187,8 +187,9 @@ pub extern "system" fn DllMain(
             let _ = unsafe { DisableThreadLibraryCalls(hinst.into()) };
             let proc_path = current_process_path();
             let lower = proc_path.to_ascii_lowercase();
-            // Never hook LynxMenu's own process (its shell-ext worker calls QueryContextMenu).
-            if lower.ends_with("\\lynx-menu.exe") {
+            // Never hook LynxMenu's own process or unit test binaries (they call QueryContextMenu).
+            let exe_name = lower.rsplit('\\').next().unwrap_or("");
+            if exe_name == "lynx-menu.exe" || exe_name.starts_with("lynx_menu-") {
                 return;
             }
             let is_exp = lower.ends_with("\\explorer.exe");
