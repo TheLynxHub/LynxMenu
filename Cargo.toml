@@ -12,7 +12,7 @@ gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
 
 [package]
 name = "lynx-menu"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Fast, native Windows 11 context menu replacement built with Rust, GPUI, and a crash-safe Explorer hook."
 repository = "https://github.com/TheLynxHub/LynxMenu"
