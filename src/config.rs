@@ -96,9 +96,9 @@ impl MenuTheme {
         match self {
             Self::LiquidGlass => Some((20.0, 14.0, 28.0)),
             Self::SpatialUi => Some((22.0, 16.0, 34.0)),
-            Self::Material3Expressive => Some((18.0, 12.0, 28.0)),
-            Self::BentoGrid => Some((16.0, 10.0, 24.0)),
-            Self::Minimalist => Some((12.0, 8.0, 18.0)),
+            Self::Material3Expressive => Some((22.0, 16.0, 28.0)),
+            Self::BentoGrid => Some((22.0, 16.0, 28.0)),
+            Self::Minimalist => Some((18.0, 14.0, 22.0)),
             Self::TerminalMono => Some((12.0, 8.0, 16.0)),
             Self::Windows11 | Self::Lynx => None,
         }

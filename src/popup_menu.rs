@@ -329,7 +329,7 @@ const HOLD_DRAG_CANCEL_PX: f32 = 8.0;
 const DRAG_SUBMENU_OPEN_DELAY_MS: u64 = crate::ui_tweaks::POPUP_DRAG_SUBMENU_OPEN_DELAY_MS;
 const CLICK_SUPPRESS_MS: u64 = 160;
 const EDIT_PILL_H: f32 = 26.0;
-const EDIT_PILL_PAD: f32 = 8.0;
+const EDIT_PILL_PAD: f32 = 12.0;
 
 fn edit_pill_width(label: &str) -> f32 {
     (78.0 + label.chars().count() as f32 * 6.5).clamp(102.0, 168.0)
@@ -1002,6 +1002,20 @@ fn hsla_to_colorref(color: Hsla) -> u32 {
     r | (g << 8) | (b << 16)
 }
 
+fn nc_frame_size(hwnd: HWND) -> (i32, i32) {
+    let mut wr = RECT::default();
+    let mut cr = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &raw mut wr).is_ok() && GetClientRect(hwnd, &raw mut cr).is_ok() }
+    {
+        (
+            ((wr.right - wr.left) - (cr.right - cr.left)).max(0),
+            ((wr.bottom - wr.top) - (cr.bottom - cr.top)).max(0),
+        )
+    } else {
+        (0, 0)
+    }
+}
+
 /// Applies DWM dark/light mode, backdrop material, corner rounding, and border color for the active theme.
 fn apply_dwm_theme(hwnd: HWND, is_dark: bool, menu_theme: crate::config::MenuTheme) {
     let use_dark = BOOL::from(is_dark);
@@ -1224,17 +1238,18 @@ impl M3ExpressivePalette {
     }
 
     fn shadow(&self) -> Vec<BoxShadow> {
+        // GPUI's D3D11 shader treats `blur_radius` as Gaussian sigma, so keep it <= ~1/2.5 of padding.
         if self.is_dark {
             vec![
-                BoxShadow::new(px(0.), px(9.), hsla(0., 0., 0., 0.44)).blur_radius(px(14.)),
-                BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., 0.32)).blur_radius(px(4.)),
+                BoxShadow::new(px(0.), px(5.), hsla(0., 0., 0., 0.42)).blur_radius(px(8.)),
+                BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., 0.30)).blur_radius(px(3.)),
             ]
         } else {
             vec![
-                BoxShadow::new(px(0.), px(9.), hsla(self.hue, 0.35, 0.18, 0.18))
-                    .blur_radius(px(14.)),
+                BoxShadow::new(px(0.), px(5.), hsla(self.hue, 0.35, 0.18, 0.18))
+                    .blur_radius(px(8.)),
                 BoxShadow::new(px(0.), px(2.), hsla(self.hue, 0.30, 0.18, 0.10))
-                    .blur_radius(px(4.)),
+                    .blur_radius(px(3.)),
             ]
         }
     }
@@ -1340,13 +1355,13 @@ impl BentoGridPalette {
     fn tray_shadow(&self) -> Vec<BoxShadow> {
         if self.is_dark {
             vec![
-                BoxShadow::new(px(0.), px(8.), hsla(0., 0., 0., 0.46)).blur_radius(px(14.)),
-                BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., 0.30)).blur_radius(px(4.)),
+                BoxShadow::new(px(0.), px(5.), hsla(0., 0., 0., 0.44)).blur_radius(px(8.)),
+                BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., 0.28)).blur_radius(px(3.)),
             ]
         } else {
             vec![
-                BoxShadow::new(px(0.), px(8.), hsla(0.60, 0.18, 0.16, 0.14)).blur_radius(px(14.)),
-                BoxShadow::new(px(0.), px(2.), hsla(0.60, 0.16, 0.16, 0.08)).blur_radius(px(4.)),
+                BoxShadow::new(px(0.), px(5.), hsla(0.60, 0.18, 0.16, 0.14)).blur_radius(px(8.)),
+                BoxShadow::new(px(0.), px(2.), hsla(0.60, 0.16, 0.16, 0.08)).blur_radius(px(3.)),
             ]
         }
     }
@@ -1443,12 +1458,12 @@ impl MinimalistPalette {
     fn shadow(&self) -> Vec<BoxShadow> {
         if self.is_dark {
             vec![
-                BoxShadow::new(px(0.), px(6.), hsla(0., 0., 0., 0.34)).blur_radius(px(10.)),
-                BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.24)).blur_radius(px(2.)),
+                BoxShadow::new(px(0.), px(4.), hsla(0., 0., 0., 0.32)).blur_radius(px(6.)),
+                BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.22)).blur_radius(px(2.)),
             ]
         } else {
             vec![
-                BoxShadow::new(px(0.), px(6.), hsla(0., 0., 0., 0.08)).blur_radius(px(10.)),
+                BoxShadow::new(px(0.), px(4.), hsla(0., 0., 0., 0.08)).blur_radius(px(6.)),
                 BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.05)).blur_radius(px(2.)),
             ]
         }
@@ -3059,17 +3074,20 @@ impl PopupCoordinator {
             .spawn(async move {
                 let hwnd = HWND(hwnd_raw as *mut _);
                 match target {
-                    Some((x, y, w, h)) => unsafe {
-                        let _ = SetWindowPos(
-                            hwnd,
-                            Some(HWND_TOPMOST),
-                            x,
-                            y,
-                            w,
-                            h,
-                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                        );
-                    },
+                    Some((x, y, w, h)) => {
+                        let (nc_w, nc_h) = nc_frame_size(hwnd);
+                        unsafe {
+                            let _ = SetWindowPos(
+                                hwnd,
+                                Some(HWND_TOPMOST),
+                                x,
+                                y,
+                                w + nc_w,
+                                h + nc_h,
+                                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                            );
+                        }
+                    }
                     None => unsafe {
                         let _ = ShowWindow(hwnd, SW_HIDE);
                     },
@@ -4417,19 +4435,7 @@ impl PopupCoordinator {
                     return;
                 }
                 let hwnd = HWND(hwnd_raw as *mut _);
-                let mut wr = RECT::default();
-                let mut cr = RECT::default();
-                let (nc_w, nc_h) = if unsafe {
-                    GetWindowRect(hwnd, &raw mut wr).is_ok()
-                        && GetClientRect(hwnd, &raw mut cr).is_ok()
-                } {
-                    (
-                        ((wr.right - wr.left) - (cr.right - cr.left)).max(0),
-                        ((wr.bottom - wr.top) - (cr.bottom - cr.top)).max(0),
-                    )
-                } else {
-                    (0, 0)
-                };
+                let (nc_w, nc_h) = nc_frame_size(hwnd);
                 let flags = if activate {
                     SWP_SHOWWINDOW
                 } else {
@@ -6547,6 +6553,23 @@ fn render_menu_label(
         .into_any_element()
 }
 
+fn edit_pill_shadow(is_dark: bool) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow::new(
+            px(0.),
+            px(2.),
+            hsla(0., 0., 0., if is_dark { 0.40 } else { 0.16 }),
+        )
+        .blur_radius(px(4.)),
+        BoxShadow::new(
+            px(0.),
+            px(1.),
+            hsla(0., 0., 0., if is_dark { 0.24 } else { 0.08 }),
+        )
+        .blur_radius(px(1.5)),
+    ]
+}
+
 pub struct EditPillView {
     hwnd_raw: isize,
     coordinator: Entity<PopupCoordinator>,
@@ -6606,20 +6629,7 @@ impl Render for EditPillView {
             _ if is_dark => hero.overlay,
             _ => theme.popover,
         };
-        let shadow = vec![
-            BoxShadow::new(
-                px(0.),
-                px(4.),
-                hsla(0., 0., 0., if is_dark { 0.42 } else { 0.16 }),
-            )
-            .blur_radius(px(10.)),
-            BoxShadow::new(
-                px(0.),
-                px(1.),
-                hsla(0., 0., 0., if is_dark { 0.24 } else { 0.08 }),
-            )
-            .blur_radius(px(3.)),
-        ];
+        let shadow = edit_pill_shadow(is_dark);
         let hover_bg = palette.hover_bg;
         let check_fg = palette.check_fg;
         let fg = palette.fg;
@@ -10045,10 +10055,10 @@ mod tests {
             right: 1920,
             bottom: 1040,
         };
-        // Below cursor (flip_y = false): centered on upper-right corner (320, 100) (+8px shadow padding).
+        // Below cursor (flip_y = false): centered on upper-right corner (320, 100) (+12px shadow padding).
         let (x, y, w, h) =
             place_edit_pill_rect((100, 100, 220, 300), 1.0, work, false, false, 108.0);
-        assert_eq!((w, h), (124, 42));
+        assert_eq!((w, h), (132, 50));
         assert_eq!(x + w / 2, 320); // pill center X == menu right edge
         assert_eq!(y + h / 2, 100); // pill center Y == menu top edge
 
@@ -10143,5 +10153,89 @@ mod tests {
             hover_surface_id("menu-item-hover", 7, slot_a),
             hover_surface_id("menu-item-hover", 7, slot_b)
         );
+    }
+
+    #[test]
+    fn popup_and_edit_pill_shadows_fade_before_window_edges() {
+        // Mirrors GPUI D3D11 `blurred_rounded_rect` where `s = blur_radius * sqrt(2)`.
+        fn erfc(x: f32) -> f32 {
+            let z = x.abs();
+            let t = 1.0 / (1.0 + 0.327_591_1 * z);
+            let poly = (((((1.061_405_4 * t - 1.453_152) * t) + 1.421_413_7) * t
+                - 0.284_496_74)
+                * t
+                + 0.254_829_6)
+                * t;
+            let e = poly * (-z * z).exp();
+            if x >= 0.0 { e } else { 2.0 - e }
+        }
+        fn edge_alpha(shadows: &[BoxShadow], pad_x: f32, pad_top: f32, pad_bottom: f32) -> [f32; 4] {
+            let mut totals = [0.0_f32; 4];
+            for s in shadows {
+                let blur = f32::from(s.blur_radius);
+                let ox = f32::from(s.offset.x);
+                let oy = f32::from(s.offset.y);
+                let dists = [pad_x + ox, pad_x - ox, pad_top + oy, pad_bottom - oy];
+                for (i, d) in dists.into_iter().enumerate() {
+                    let falloff = if blur == 0.0 {
+                        if d <= 0.0 { 1.0 } else { 0.0 }
+                    } else {
+                        0.5 * erfc(d / (blur * std::f32::consts::SQRT_2))
+                    };
+                    totals[i] += s.color.a * falloff;
+                }
+            }
+            totals
+        }
+        fn assert_unclipped(name: &str, shadows: &[BoxShadow], pad: (f32, f32, f32)) {
+            let max_edge = edge_alpha(shadows, pad.0, pad.1, pad.2)
+                .into_iter()
+                .fold(0.0_f32, f32::max);
+            assert!(
+                max_edge * 255.0 < 1.0,
+                "{name} shadow clips at edge: {:.2}/255",
+                max_edge * 255.0
+            );
+        }
+
+        for is_dark in [true, false] {
+            let m3 = M3ExpressivePalette::resolve(is_dark, false, None, 100);
+            assert_unclipped(
+                "m3",
+                &m3.shadow(),
+                crate::config::MenuTheme::Material3Expressive
+                    .shadow_padding()
+                    .unwrap(),
+            );
+            let bento = BentoGridPalette::resolve(is_dark, false, None, 100);
+            assert_unclipped(
+                "bento",
+                &bento.tray_shadow(),
+                crate::config::MenuTheme::BentoGrid
+                    .shadow_padding()
+                    .unwrap(),
+            );
+            let calm = MinimalistPalette::resolve(is_dark, false, None, 100);
+            assert_unclipped(
+                "minimalist",
+                &calm.shadow(),
+                crate::config::MenuTheme::Minimalist
+                    .shadow_padding()
+                    .unwrap(),
+            );
+            let term = TerminalMonoPalette::resolve(is_dark, false, None, 100);
+            assert_unclipped(
+                "terminal",
+                &term.shadow(),
+                crate::config::MenuTheme::TerminalMono
+                    .shadow_padding()
+                    .unwrap(),
+            );
+            assert_unclipped(
+                "edit_pill",
+                &edit_pill_shadow(is_dark),
+                (EDIT_PILL_PAD, EDIT_PILL_PAD, EDIT_PILL_PAD),
+            );
+        }
     }
 }

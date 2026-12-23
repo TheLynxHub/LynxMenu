@@ -641,7 +641,8 @@ pub fn render_glass_bgra(
             let mut under_a = 0.0_f32;
             if cov < 1.0 {
                 let (ds, _, _) = sd_squircle(rel_x, rel_y - shadow_y, hx, hy, cr, cr, power);
-                let soft = 1.0 / (1.0 + (ds / (shadow_radius * 0.38)).exp());
+                // Keep logistic falloff tight enough that alpha reaches <1/255 before the HWND edge.
+                let soft = 1.0 / (1.0 + (ds / (shadow_radius * 0.18)).exp());
                 let contact = (-d.max(0.0) / 1.2).exp() * dark_edge.min(0.3) * 0.30;
                 // Feather smoothly to zero over the outer 5px so the shadow never clips at the HWND edge.
                 let edge_dist = px
