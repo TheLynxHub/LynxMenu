@@ -24,6 +24,8 @@ pub const REG_ADAPT_ACCENT_VALUE: &str = "AdaptAccent";
 pub const REG_MENU_DENSITY_VALUE: &str = "MenuDensity";
 /// Optional DWORD under `HKCU\Software\LynxMenu` for replacing Taskbar & Win+X menus (default `1`).
 pub const REG_TASKBAR_MENU_VALUE: &str = "TaskbarMenu";
+/// Optional DWORD (`1`) under `HKCU\Software\LynxMenu` to replace Explorer inline Edit / Search box menus (default `0`).
+pub const REG_EDIT_BOX_MENU_VALUE: &str = "EditBoxMenus";
 /// Optional DWORD (`1`) under `HKCU\Software\LynxMenu` to enable per-click hook trace logging.
 pub const REG_DEBUG_LOG_VALUE: &str = "DebugLog";
 /// Optional DWORD under `HKCU\Software\LynxMenu` for launching LynxMenu on Windows sign-in (default `1`).
@@ -137,6 +139,9 @@ pub struct MenuRequest {
     /// Masked Win32 `TPM_*` alignment bits (`TPM_ALIGN_MASK`) for taskbar/tray/Win+X menus.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub tpm_align: u32,
+    /// When true, show the popup without taking Win32 foreground focus (e.g. Explorer inline Edit boxes).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub preserve_focus: bool,
 }
 
 /// Visual icon attached to a menu entry.
@@ -193,20 +198,10 @@ pub struct MenuResponse {
     pub selected_id: u32,
 }
 
-/// Strips Win32 `&` mnemonic markers (`&&` -> `&`), extracts the optional mnemonic key
-/// (lowercased), and splits optional `\tShortcut` text.
-pub fn parse_menu_label(raw: &str) -> (String, Option<String>, Option<char>) {
-    let mut parts = raw.splitn(2, '\t');
-    let text = parts.next().unwrap_or_default();
-    let shortcut = parts
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-
-    let mut clean = String::with_capacity(text.len());
+fn strip_mnemonics(s: &str) -> (String, Option<char>) {
+    let mut clean = String::with_capacity(s.len());
     let mut mnemonic: Option<char> = None;
-    let mut chars = text.chars().peekable();
+    let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '&' {
             if matches!(chars.peek(), Some('&')) {
@@ -222,8 +217,22 @@ pub fn parse_menu_label(raw: &str) -> (String, Option<String>, Option<char>) {
         }
         clean.push(c);
     }
+    (clean.trim().to_owned(), mnemonic)
+}
 
-    (clean.trim().to_owned(), shortcut, mnemonic)
+/// Strips Win32 `&` mnemonic markers (`&&` -> `&`), extracts the optional mnemonic key
+/// (lowercased), and splits optional `\tShortcut` text.
+pub fn parse_menu_label(raw: &str) -> (String, Option<String>, Option<char>) {
+    let mut parts = raw.splitn(2, '\t');
+    let text = parts.next().unwrap_or_default();
+    let (clean, mnemonic) = strip_mnemonics(text);
+    // Win32 Edit's "Insert Unicode control character" submenu embeds `&` mnemonics after `\t`.
+    let shortcut = parts
+        .next()
+        .map(|s| strip_mnemonics(s).0)
+        .filter(|s| !s.is_empty());
+
+    (clean, shortcut, mnemonic)
 }
 
 /// Strips Win32 `&` mnemonic markers (`&&` -> `&`) and splits optional `\tShortcut` text.
@@ -368,6 +377,14 @@ mod tests {
             parse_menu_label("Open && &Edit"),
             ("Open & Edit".into(), None, Some('e'))
         );
+        assert_eq!(
+            parse_menu_label("LRM\t&Left-to-right mark"),
+            ("LRM".into(), Some("Left-to-right mark".into()), None)
+        );
+        assert_eq!(
+            parse_menu_label("ZWJ\tZero width &joiner"),
+            ("ZWJ".into(), Some("Zero width joiner".into()), None)
+        );
     }
 
     #[test]
@@ -427,6 +444,7 @@ mod tests {
             }],
             is_shell_menu: true,
             tpm_align: TPM_ALIGN_RIGHT | TPM_ALIGN_BOTTOM,
+            preserve_focus: true,
         };
         let json = serde_json::to_vec(&req).unwrap();
         let back: MenuRequest = serde_json::from_slice(&json).unwrap();

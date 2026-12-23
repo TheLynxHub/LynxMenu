@@ -474,6 +474,8 @@ pub struct Config {
     pub taskbar_menus: bool,
     #[serde(default)]
     pub notification_center_menus: bool,
+    #[serde(default)]
+    pub edit_box_menus: bool,
     pub auto_startup: bool,
     pub start_in_tray: bool,
     pub close_to_tray: bool,
@@ -513,6 +515,7 @@ impl Default for Config {
             edit_button_mode: EditButtonMode::HoldCtrl,
             taskbar_menus: true,
             notification_center_menus: false,
+            edit_box_menus: true,
             auto_startup: true,
             start_in_tray: true,
             close_to_tray: true,
@@ -674,6 +677,7 @@ impl Config {
         self.edit_button_mode = defaults.edit_button_mode;
         self.taskbar_menus = defaults.taskbar_menus;
         self.notification_center_menus = defaults.notification_center_menus;
+        self.edit_box_menus = defaults.edit_box_menus;
         self.start_in_tray = defaults.start_in_tray;
         self.close_to_tray = defaults.close_to_tray;
         self.debug_logging = defaults.debug_logging;
@@ -1354,6 +1358,7 @@ mod tests {
             animation_speed: AnimationSpeed::Smooth,
             taskbar_menus: false,
             notification_center_menus: true,
+            edit_box_menus: false,
             auto_startup: false,
             start_in_tray: false,
             close_to_tray: false,
@@ -1404,6 +1409,7 @@ mod tests {
         assert_eq!(loaded.menu_density, MenuDensity::Compact);
         assert!(!loaded.taskbar_menus);
         assert!(!loaded.notification_center_menus);
+        assert!(loaded.edit_box_menus);
         assert!(!loaded.auto_startup);
         assert!(!loaded.start_in_tray);
         assert!(!loaded.close_to_tray);

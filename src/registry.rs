@@ -4,7 +4,8 @@ use std::process::Command;
 use lynxmenu_protocol::{
     CONTEXT_MENU_SCOPES, LYNXMENU_HANDLER_CLSID, PIPE_NAME, REG_ADAPT_ACCENT_VALUE,
     REG_AUTO_STARTUP_VALUE, REG_CLOSE_TO_TRAY_VALUE, REG_CONFIG_KEY, REG_DEBUG_LOG_VALUE,
-    REG_ENABLED_VALUE, REG_HANDLER_CLSID_SUBKEY, REG_HANDLER_INPROC_SUBKEY,
+    REG_EDIT_BOX_MENU_VALUE, REG_ENABLED_VALUE, REG_HANDLER_CLSID_SUBKEY,
+    REG_HANDLER_INPROC_SUBKEY,
     REG_MENU_DENSITY_VALUE, REG_RUN_KEY, REG_RUN_VALUE_NAME, REG_START_IN_TRAY_VALUE,
     REG_TASKBAR_MENU_VALUE, REG_THEME_MODE_VALUE, REG_WIN11_MENU_KEYS,
 };
@@ -400,6 +401,12 @@ pub fn read_legacy_preferences() -> crate::config::LegacyRegistryPrefs {
 /// inside `explorer.exe` can read it without touching `config.json`.
 pub fn sync_debug_logging(enabled: bool) -> Result<(), String> {
     write_hkcu_dword(REG_CONFIG_KEY, REG_DEBUG_LOG_VALUE, u32::from(enabled))
+}
+
+/// Mirrors `edit_box_menus` to `HKCU\Software\LynxMenu\EditBoxMenus` so `lynxmenu_hook.dll`
+/// inside `explorer.exe` can read it without touching `config.json`.
+pub fn sync_edit_box_menus(enabled: bool) -> Result<(), String> {
+    write_hkcu_dword(REG_CONFIG_KEY, REG_EDIT_BOX_MENU_VALUE, u32::from(enabled))
 }
 
 pub fn debug_log_path() -> PathBuf {

@@ -46,10 +46,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_MOUSE, SendInput, VK_LBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, CreateCursor, GWLP_WNDPROC, GetClientRect, GetCursorPos, GetForegroundWindow,
-    GetWindowRect, HCURSOR, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IsWindowVisible, LoadCursorW,
-    SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SendMessageW, SetCursor, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_NCACTIVATE, WM_SETCURSOR, WNDPROC,
+    CallWindowProcW, CreateCursor, GWL_EXSTYLE, GWLP_WNDPROC, GetClientRect, GetCursorPos,
+    GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HCURSOR, HTCLIENT, HWND_TOPMOST,
+    IDC_ARROW, IsWindowVisible, LoadCursorW, MA_NOACTIVATE, SW_HIDE, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SendMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_SETCURSOR, WNDPROC, WS_EX_NOACTIVATE,
 };
 use windows::core::{BOOL, w};
 
@@ -2307,6 +2308,7 @@ const GRAB_CURSOR_OPEN: u8 = 1;
 const GRAB_CURSOR_CLOSED: u8 = 2;
 
 static GRAB_CURSOR_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static NO_ACTIVATE_POPUP: AtomicBool = AtomicBool::new(false);
 static GRIP_HOVERED: AtomicBool = AtomicBool::new(false);
 
 fn prev_wndprocs() -> &'static std::sync::Mutex<HashMap<isize, isize>> {
@@ -2437,6 +2439,9 @@ unsafe extern "system" fn grab_cursor_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_MOUSEACTIVATE && NO_ACTIVATE_POPUP.load(Ordering::Acquire) {
+        return LRESULT(MA_NOACTIVATE as isize);
+    }
     if msg == WM_SETCURSOR && (lparam.0 as u32 & 0xFFFF) == HTCLIENT {
         match GRAB_CURSOR_STATE.load(Ordering::Acquire) {
             GRAB_CURSOR_OPEN => {
@@ -3124,6 +3129,9 @@ impl PopupCoordinator {
             self.accent_palette = effective_accent_palette(self.adapt_accent_custom_color);
         }
 
+        let preserve_focus = req.preserve_focus;
+        NO_ACTIVATE_POPUP.store(preserve_focus, Ordering::Release);
+        crate::taskbar_menu::set_global_dismiss(preserve_focus);
         let (anchor_x, anchor_y) = (req.x, req.y);
 
         let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
@@ -3231,7 +3239,7 @@ impl PopupCoordinator {
         };
         cx.notify();
 
-        self.queue_show_panel(0, x, y, width_px, height_px, scale, true, cx);
+        self.queue_show_panel(0, x, y, width_px, height_px, scale, !preserve_focus, cx);
         self.panels[0].as_ref().map(|slot| slot.handle)
     }
 
@@ -4309,6 +4317,8 @@ impl PopupCoordinator {
         self.drag_open_target = None;
         GRIP_HOVERED.store(false, Ordering::Release);
         set_grab_cursor_mode(GRAB_CURSOR_DEFAULT);
+        NO_ACTIVATE_POPUP.store(false, Ordering::Release);
+        crate::taskbar_menu::set_global_dismiss(false);
         self.mode = SessionMode::Hidden;
         crate::taskbar_menu::set_popup_open(false);
         cx.notify();
@@ -4435,6 +4445,16 @@ impl PopupCoordinator {
                     return;
                 }
                 let hwnd = HWND(hwnd_raw as *mut _);
+                let no_activate = NO_ACTIVATE_POPUP.load(Ordering::Acquire);
+                let cur_ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+                let desired_ex = if no_activate {
+                    cur_ex | WS_EX_NOACTIVATE.0 as isize
+                } else {
+                    cur_ex & !(WS_EX_NOACTIVATE.0 as isize)
+                };
+                if desired_ex != cur_ex {
+                    unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired_ex) };
+                }
                 let (nc_w, nc_h) = nc_frame_size(hwnd);
                 let flags = if activate {
                     SWP_SHOWWINDOW

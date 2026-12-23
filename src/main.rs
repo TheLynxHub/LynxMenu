@@ -483,6 +483,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) enabled: bool,
     pub(crate) taskbar_menus: bool,
     pub(crate) notification_center_menus: bool,
+    pub(crate) edit_box_menus: bool,
     pub(crate) language_pref: i18n::LanguagePreference,
     pub(crate) language: i18n::Language,
     pub(crate) rtl_layout: bool,
@@ -578,6 +579,7 @@ impl LynxMenuApp {
         let enabled = registry::is_enabled();
         let taskbar_menus = config.taskbar_menus;
         let notification_center_menus = config.notification_center_menus;
+        let edit_box_menus = config.edit_box_menus;
         let language_pref = config.language;
         let language = language_pref.resolve();
         let rtl_layout = config.rtl_layout;
@@ -1076,6 +1078,7 @@ impl LynxMenuApp {
             enabled,
             taskbar_menus,
             notification_center_menus,
+            edit_box_menus,
             language_pref,
             language,
             rtl_layout,
@@ -1420,6 +1423,7 @@ impl LynxMenuApp {
             items,
             is_shell_menu: false,
             tpm_align: TPM_ALIGN_BOTTOM,
+            preserve_focus: false,
         };
 
         let (ui_reply_tx, ui_reply_rx) = mpsc::sync_channel::<u32>(1);
@@ -1521,6 +1525,7 @@ impl LynxMenuApp {
                         items: menu.items,
                         is_shell_menu: false,
                         tpm_align: 0,
+                        preserve_focus: false,
                     },
                     None,
                     ui_reply_tx,
@@ -1775,6 +1780,14 @@ impl LynxMenuApp {
         self.config.notification_center_menus = next;
         let _ = self.config.save();
         taskbar_menu::set_notification_center_active(self.installed && self.enabled && next);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_edit_box_menus(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.edit_box_menus = next;
+        self.config.edit_box_menus = next;
+        let _ = self.config.save();
+        let _ = registry::sync_edit_box_menus(next);
         cx.notify();
     }
 
@@ -2361,6 +2374,7 @@ impl LynxMenuApp {
             return;
         }
         let _ = registry::sync_debug_logging(self.config.debug_logging);
+        let _ = registry::sync_edit_box_menus(self.config.edit_box_menus);
         self.language_pref = self.config.language;
         self.language = self.language_pref.resolve();
         self.rtl_layout = self.config.rtl_layout;
@@ -2420,6 +2434,7 @@ impl LynxMenuApp {
         self.edit_button_mode = self.config.edit_button_mode;
         self.taskbar_menus = self.config.taskbar_menus;
         self.notification_center_menus = self.config.notification_center_menus;
+        self.edit_box_menus = self.config.edit_box_menus;
         self.start_in_tray = self.config.start_in_tray;
         self.close_to_tray = self.config.close_to_tray;
         self.close_to_tray_flag
@@ -2692,6 +2707,7 @@ fn main() {
         let _ = registry::sync_auto_startup(true);
     }
     let _ = registry::sync_debug_logging(cfg.debug_logging);
+    let _ = registry::sync_edit_box_menus(cfg.edit_box_menus);
     let start_in_tray = cfg.start_in_tray && !post_update_restart;
     let initial_theme = cfg.theme;
     let initial_lang = cfg.language.resolve();

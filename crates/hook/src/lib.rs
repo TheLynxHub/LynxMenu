@@ -6,7 +6,9 @@ use std::io::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use lynxmenu_protocol::{PIPE_NAME, REG_CONFIG_KEY, REG_DEBUG_LOG_VALUE, REG_ENABLED_VALUE};
+use lynxmenu_protocol::{
+    PIPE_NAME, REG_CONFIG_KEY, REG_DEBUG_LOG_VALUE, REG_EDIT_BOX_MENU_VALUE, REG_ENABLED_VALUE,
+};
 use windows::Win32::Foundation::{
     CLASS_E_CLASSNOTAVAILABLE, E_NOTIMPL, HINSTANCE, HMODULE, LPARAM, LRESULT, S_FALSE, S_OK,
     WPARAM,
@@ -29,8 +31,8 @@ pub const CLSID_LYNXMENU_HANDLER: GUID =
 
 static IN_EXPLORER: AtomicBool = AtomicBool::new(false);
 static HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
-/// Short-lived cache packing `(timestamp_ms << 2) | (debug_log << 1) | intercept_ready` so a single
-/// right-click doesn't repeat Registry + WaitNamedPipeW across 4-5 hook entrypoints.
+/// Short-lived cache packing `(timestamp_ms << 3) | (edit_box << 2) | (debug_log << 1) | intercept_ready`
+/// so a single right-click doesn't repeat Registry + WaitNamedPipeW across 4-5 hook entrypoints.
 static INTERCEPT_CACHE: AtomicU64 = AtomicU64::new(0);
 const INTERCEPT_CACHE_TTL_MS: u64 = 200;
 
@@ -81,6 +83,11 @@ pub(crate) fn trace(msg: &str) {
     }
 }
 
+/// Returns true when optional Explorer inline Edit / Search box menu interception is enabled.
+pub(crate) fn edit_box_menus_enabled() -> bool {
+    (INTERCEPT_CACHE.load(Ordering::Relaxed) & 0b100) != 0
+}
+
 pub(crate) fn invalidate_intercept_cache() {
     INTERCEPT_CACHE.store(0, Ordering::Relaxed);
 }
@@ -106,7 +113,7 @@ pub(crate) fn is_intercept_ready() -> bool {
 
     let now = unsafe { GetTickCount64() };
     let cached = INTERCEPT_CACHE.load(Ordering::Relaxed);
-    let cached_ts = cached >> 2;
+    let cached_ts = cached >> 3;
     if cached_ts != 0 && now.saturating_sub(cached_ts) <= INTERCEPT_CACHE_TTL_MS {
         return (cached & 1) != 0;
     }
@@ -114,7 +121,11 @@ pub(crate) fn is_intercept_ready() -> bool {
     let enabled = read_hkcu_dword(REG_CONFIG_KEY, REG_ENABLED_VALUE) != 0;
     let ready = enabled && is_daemon_pipe_available();
     let debug = read_hkcu_dword(REG_CONFIG_KEY, REG_DEBUG_LOG_VALUE) != 0;
-    let packed = (now.max(1) << 2) | (u64::from(debug) << 1) | u64::from(ready);
+    let edit_box = read_hkcu_dword(REG_CONFIG_KEY, REG_EDIT_BOX_MENU_VALUE) != 0;
+    let packed = (now.max(1) << 3)
+        | (u64::from(edit_box) << 2)
+        | (u64::from(debug) << 1)
+        | u64::from(ready);
     INTERCEPT_CACHE.store(packed, Ordering::Relaxed);
     ready
 }

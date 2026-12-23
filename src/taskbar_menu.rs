@@ -145,6 +145,7 @@ struct TaskbarSnapshot {
 static HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static NC_HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static POPUP_OPEN: AtomicBool = AtomicBool::new(false);
+static GLOBAL_DISMISS_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LAST_REFRESH_REQ_MS: AtomicU64 = AtomicU64::new(0);
 static WAS_OVER_TASKBAR: AtomicBool = AtomicBool::new(false);
 static WAS_OVER_NC: AtomicBool = AtomicBool::new(false);
@@ -244,6 +245,22 @@ pub fn refresh() {
 
 pub fn set_popup_open(open: bool) {
     POPUP_OPEN.store(open, Ordering::Release);
+}
+
+/// Enables global Esc / outside-click dismissal for non-activating popups (e.g. Explorer Edit boxes)
+/// that do not take Win32 foreground focus.
+pub fn set_global_dismiss(active: bool) {
+    GLOBAL_DISMISS_ACTIVE.store(active, Ordering::Release);
+}
+
+fn point_is_over_own_process(pt: POINT) -> bool {
+    let hit = unsafe { WindowFromPoint(pt) };
+    if hit.is_invalid() {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hit, Some(&raw mut pid)) };
+    pid == std::process::id()
 }
 
 pub fn start(
@@ -463,12 +480,19 @@ unsafe extern "system" fn keyboard_ll_proc(
     if code >= 0 && lparam.0 != 0 {
         let tb_active = HOOK_ACTIVE.load(Ordering::Acquire);
         let nc_active = NC_HOOK_ACTIVE.load(Ordering::Acquire);
-        if tb_active || nc_active {
+        let global_dismiss = GLOBAL_DISMISS_ACTIVE.load(Ordering::Acquire);
+        if tb_active || nc_active || global_dismiss {
             let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-            if nc_active && kb.vkCode == 0x1B && POPUP_OPEN.load(Ordering::Acquire) {
+            if (nc_active || global_dismiss) && kb.vkCode == 0x1B && POPUP_OPEN.load(Ordering::Acquire) {
                 let msg = wparam.0 as u32;
                 let key_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
                 if key_down {
+                    if global_dismiss {
+                        if let Some(tx) = EVENT_TX.get() {
+                            let _ = tx.try_send(TaskbarEvent::Dismiss);
+                        }
+                        return LRESULT(1);
+                    }
                     let last_nc = LAST_NC_HWND.load(Ordering::Acquire);
                     let fg =
                         unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
@@ -528,10 +552,20 @@ unsafe extern "system" fn keyboard_ll_proc(
 unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let tb_active = HOOK_ACTIVE.load(Ordering::Acquire);
     let nc_active = NC_HOOK_ACTIVE.load(Ordering::Acquire);
-    if code >= 0 && lparam.0 != 0 && (tb_active || nc_active) {
+    let global_dismiss = GLOBAL_DISMISS_ACTIVE.load(Ordering::Acquire);
+    if code >= 0 && lparam.0 != 0 && (tb_active || nc_active || global_dismiss) {
         let msg = wparam.0 as u32;
         let mouse = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
         let injected = (mouse.flags & LLMHF_INJECTED) != 0;
+
+        if global_dismiss
+            && POPUP_OPEN.load(Ordering::Acquire)
+            && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN)
+            && !point_is_over_own_process(mouse.pt)
+            && let Some(tx) = EVENT_TX.get()
+        {
+            let _ = tx.try_send(TaskbarEvent::Dismiss);
+        }
 
         if msg == WM_MOUSEMOVE {
             if let Ok(guard) = snapshot_lock().try_lock() {
@@ -1349,6 +1383,7 @@ pub fn build_winx_request(x: i32, y: i32, tpm_align: u32) -> MenuRequest {
         ],
         is_shell_menu: false,
         tpm_align,
+        preserve_focus: false,
     }
 }
 
@@ -1452,6 +1487,7 @@ fn simple_menu_request(x: i32, y: i32, tpm_align: u32, items: Vec<MenuEntry>) ->
         items,
         is_shell_menu: false,
         tpm_align,
+        preserve_focus: false,
     }
 }
 

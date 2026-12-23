@@ -461,7 +461,7 @@ unsafe extern "system" fn sysmenu_subclass_proc(
                 return false;
             }
             let class = window_class_name(hwnd);
-            let Some(resp) = query_hmenu_popup(hwnd, hmenu, x, y, true, false, true, &class, false, 0)
+            let Some(resp) = query_hmenu_popup(hwnd, hmenu, x, y, true, false, false, true, &class, false, 0)
             else {
                 return false;
             };
@@ -585,6 +585,12 @@ fn is_explorer_context_owner(class_name: &str) -> bool {
     )
 }
 
+/// Returns true for Explorer inline text-box context menu owners (rename box, address bar,
+/// search bar).
+fn is_edit_box_class(class_name: &str) -> bool {
+    matches!(class_name, "Edit" | "SearchEditBoxFakeWindow")
+}
+
 /// Returns true for System Tray, Notification Area, Taskbar, and `Win+X` menu owners
 /// running inside `explorer.exe` via `TrackPopupMenu` / `TrackPopupMenuEx`.
 fn is_tray_or_winx_class(class_name: &str) -> bool {
@@ -680,6 +686,7 @@ fn context_target_active() -> bool {
     !focus.is_invalid() && find_defview_ancestor(focus).is_some()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn should_intercept_owner(
     in_explorer: bool,
     is_sysmenu: bool,
@@ -688,12 +695,17 @@ fn should_intercept_owner(
     in_file_dialog_sysmenu: bool,
     owner_class: &str,
     in_tray_or_winx: bool,
+    in_edit_box: bool,
 ) -> bool {
     if !in_explorer {
         // Outside explorer.exe, intercept File Open/Save As SHELLDLL_DefView menus and their #32770 title-bar sysmenu.
         return (!is_sysmenu && in_defview) || (is_sysmenu && in_file_dialog_sysmenu);
     }
-    armed || is_sysmenu || is_explorer_context_owner(owner_class) || in_tray_or_winx
+    armed
+        || is_sysmenu
+        || is_explorer_context_owner(owner_class)
+        || in_tray_or_winx
+        || in_edit_box
 }
 
 /// Sends a non-blocking `PreShow` hint at `t = 0 ms` (before Explorer runs slow COM shell
@@ -769,6 +781,7 @@ fn query_hmenu_popup(
     y: i32,
     is_sysmenu: bool,
     is_shell_menu: bool,
+    preserve_focus: bool,
     notify: bool,
     owner_class: &str,
     armed: bool,
@@ -842,6 +855,7 @@ fn query_hmenu_popup(
             items,
             is_shell_menu,
             tpm_align: flags & TPM_ALIGN_MASK,
+            preserve_focus,
         },
     };
     let resp = request_gpui_menu(&msg);
@@ -882,6 +896,10 @@ pub unsafe extern "system" fn hooked_track_popup_menu_ex(
     let in_defview = !in_explorer && find_defview_ancestor(hwnd).is_some();
     let in_file_dialog_sysmenu = is_sysmenu && !in_explorer && is_file_dialog_window(hwnd);
     let in_tray_or_winx = in_explorer && is_tray_or_winx_owner(hwnd, &owner_class);
+    let in_edit_box = in_explorer
+        && !is_sysmenu
+        && crate::edit_box_menus_enabled()
+        && is_edit_box_class(&owner_class);
     if !should_intercept_owner(
         in_explorer,
         is_sysmenu,
@@ -890,18 +908,19 @@ pub unsafe extern "system" fn hooked_track_popup_menu_ex(
         in_file_dialog_sysmenu,
         &owner_class,
         in_tray_or_winx,
+        in_edit_box,
     ) {
         trace(&format!(
             "TrackPopupMenuEx skipped explorer={in_explorer} class={owner_class} armed={armed} sysmenu={is_sysmenu} in_defview={in_defview} flags=0x{flags:X}"
         ));
         return call_original();
     }
-    if !in_tray_or_winx {
+    if !in_tray_or_winx && !in_edit_box {
         ensure_defview_subclassed(Some(hwnd));
     }
 
     let notify = (flags & TPM_NONOTIFY.0) == 0;
-    let is_shell_menu = !is_sysmenu && !in_tray_or_winx;
+    let is_shell_menu = !is_sysmenu && !in_tray_or_winx && !in_edit_box;
     let result = std::panic::catch_unwind(|| {
         query_hmenu_popup(
             hwnd,
@@ -910,6 +929,7 @@ pub unsafe extern "system" fn hooked_track_popup_menu_ex(
             y,
             is_sysmenu,
             is_shell_menu,
+            in_edit_box,
             notify,
             &owner_class,
             armed,
@@ -1279,6 +1299,7 @@ mod tests {
             true,
             false,
             "SHELLDLL_DefView",
+            false,
             false
         ));
         assert!(should_intercept_owner(
@@ -1288,6 +1309,7 @@ mod tests {
             true,
             false,
             "DirectUIHWND",
+            false,
             false
         ));
         assert!(should_intercept_owner(
@@ -1297,6 +1319,7 @@ mod tests {
             false,
             true,
             "#32770",
+            false,
             false
         ));
         // Reject app's own SysListView32, Edit, non-file-dialog system menus, and #32770 body menus even when armed.
@@ -1307,6 +1330,7 @@ mod tests {
             true,
             false,
             "Notepad",
+            false,
             false
         ));
         assert!(!should_intercept_owner(
@@ -1316,6 +1340,7 @@ mod tests {
             false,
             false,
             "SysListView32",
+            false,
             false
         ));
         assert!(!should_intercept_owner(
@@ -1325,6 +1350,7 @@ mod tests {
             false,
             false,
             "#32770",
+            false,
             false
         ));
         assert!(!should_intercept_owner(
@@ -1334,7 +1360,18 @@ mod tests {
             false,
             false,
             "Edit",
+            false,
             false
+        ));
+        assert!(!should_intercept_owner(
+            false,
+            false,
+            false,
+            false,
+            false,
+            "Edit",
+            false,
+            true
         ));
 
         // Explorer keeps existing behavior including system menus, view classes, and tray/Win+X owners.
@@ -1345,6 +1382,7 @@ mod tests {
             false,
             false,
             "CabinetWClass",
+            false,
             false
         ));
         assert!(should_intercept_owner(
@@ -1354,6 +1392,7 @@ mod tests {
             false,
             false,
             "#32770",
+            false,
             false
         ));
         assert!(should_intercept_owner(
@@ -1363,6 +1402,7 @@ mod tests {
             false,
             false,
             "SysListView32",
+            false,
             false
         ));
         assert!(!should_intercept_owner(
@@ -1372,8 +1412,32 @@ mod tests {
             false,
             false,
             "Edit",
+            false,
             false
         ));
+        for cls in ["Edit", "SearchEditBoxFakeWindow"] {
+            assert!(is_edit_box_class(cls), "expected edit box match for {cls}");
+            assert!(!should_intercept_owner(
+                true,
+                false,
+                false,
+                false,
+                false,
+                cls,
+                false,
+                false
+            ));
+            assert!(should_intercept_owner(
+                true,
+                false,
+                false,
+                false,
+                false,
+                cls,
+                false,
+                true
+            ));
+        }
 
         for cls in [
             "Shell_TrayWnd",
@@ -1391,7 +1455,8 @@ mod tests {
                 false,
                 false,
                 cls,
-                true
+                true,
+                false
             ));
         }
     }

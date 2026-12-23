@@ -564,6 +564,19 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
                     rtl,
                 )
                 .into_any_element(),
+                setting_row(
+                    s.replace_edit_box_menu_title,
+                    s.replace_edit_box_menu_desc,
+                    HeroSwitch::new("edit-box-menus")
+                        .checked(app.edit_box_menus)
+                        .disabled(!active)
+                        .on_change(cx.listener(|this, next, _, cx| {
+                            this.toggle_edit_box_menus(*next, cx);
+                        })),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
             ],
             theme,
             rtl,
