@@ -1662,6 +1662,82 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         );
     }
 
+    let mut select_rows = vec![
+        setting_row(
+            s.extra_select_title,
+            s.extra_select_desc,
+            HeroSwitch::new("extra-quick-select")
+                .checked(app.extra_features.quick_select)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_extra_quick_select(*next, cx);
+                })),
+            theme,
+            rtl,
+        )
+        .into_any_element(),
+    ];
+    if app.extra_features.quick_select {
+        select_rows.push(
+            setting_row(
+                s.extra_select_style_title,
+                s.extra_select_style_desc,
+                HeroTabs::new("extra-quick-select-style")
+                    .compact(true)
+                    .child(
+                        HeroTabItem::new("select-style-submenu", s.select_style_submenu).selected(
+                            app.extra_features.quick_select_style
+                                == crate::config::SelectMenuStyle::Submenu,
+                        ),
+                    )
+                    .child(
+                        HeroTabItem::new("select-style-inline", s.select_style_inline).selected(
+                            app.extra_features.quick_select_style
+                                == crate::config::SelectMenuStyle::Inline,
+                        ),
+                    )
+                    .on_select(cx.listener(|this, idx, _, cx| {
+                        let style = match idx {
+                            0 => crate::config::SelectMenuStyle::Submenu,
+                            1 => crate::config::SelectMenuStyle::Inline,
+                            _ => return,
+                        };
+                        this.set_extra_quick_select_style(style, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        select_rows.push(
+            setting_row(
+                s.extra_select_same_type_title,
+                s.extra_select_same_type_desc,
+                HeroSwitch::new("extra-quick-select-same-type")
+                    .checked(app.extra_features.quick_select_same_type)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_quick_select_same_type(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        select_rows.push(
+            setting_row(
+                s.extra_select_desktop_title,
+                s.extra_select_desktop_desc,
+                HeroSwitch::new("extra-quick-select-desktop")
+                    .checked(app.extra_features.quick_select_desktop)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_quick_select_desktop(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+    }
+
     v_flex()
         .w_full()
         .gap_6()
@@ -1675,6 +1751,13 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         .child(settings_card(
             s.card_extra_view_menu,
             view_menu_rows,
+            theme,
+            rtl,
+            app.window_opacity,
+        ))
+        .child(settings_card(
+            s.card_extra_select,
+            select_rows,
             theme,
             rtl,
             app.window_opacity,

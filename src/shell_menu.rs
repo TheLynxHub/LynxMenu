@@ -27,22 +27,23 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::{CF_HDROP, IObjectWithSite};
+use windows::Win32::System::SystemServices::SFGAO_FOLDER;
 use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET};
 use windows::Win32::UI::Shell::{
     CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_NORMAL, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX,
     CSIDL_DESKTOP, DSD_FORWARD, DSS_SLIDESHOW, DesktopWallpaper, FOLDERVIEWMODE, FVM_CONTENT,
     FVM_DETAILS, FVM_ICON, FVM_LIST, FVM_SMALLICON, FVM_TILE, FWF_AUTOARRANGE, FWF_NOICONS,
     FWF_SNAPTOGRID, GCS_VERBA, GCS_VERBW, IContextMenu, IContextMenu2, IContextMenu3,
     IDesktopWallpaper, IFolderView2, IPersistFolder2, IShellBrowser, IShellFolder, IShellItem,
-    IShellItemArray, IShellLinkW, IShellWindows, SEE_MASK_UNICODE, SHBindToObject, SHBindToParent,
+    IShellItemArray, IShellLinkW, IShellView, IShellWindows, SEE_MASK_UNICODE, SHBindToObject, SHBindToParent,
     SHCreateItemFromIDList, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGetFileInfoW,
-    SHGetSetSettings, SHParseDisplayName, SHQUERYRBINFO, SHQueryRecycleBinW,
-    SHELLSTATEA, SID_STopLevelBrowser, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH,
-    SLGP_RAWPATH, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN, SSF_AUTOCHECKSELECT, SSF_MASK,
-    SSF_SHOWALLOBJECTS, SSF_SHOWEXTENSIONS, SSF_SHOWSUPERHIDDEN, SVGIO_SELECTION,
-    SVSI_DESELECTOTHERS, SVSI_EDIT,
-    SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT, SWC_DESKTOP, SWFO_NEEDDISPATCH,
+    SHGDN_FORPARSING, SHGDN_INFOLDER, SHGDNF, SHGetSetSettings, SHParseDisplayName, SHQUERYRBINFO,
+    SHQueryRecycleBinW, SHELLSTATEA, SID_STopLevelBrowser, SIGDN_DESKTOPABSOLUTEPARSING,
+    SIGDN_FILESYSPATH, SLGP_RAWPATH, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN,
+    SSF_AUTOCHECKSELECT, SSF_MASK, SSF_SHOWALLOBJECTS, SSF_SHOWEXTENSIONS, SSF_SHOWSUPERHIDDEN,
+    StrRetToBufW, SVGIO_ALLVIEW, SVGIO_SELECTION, SVSI_DESELECT, SVSI_DESELECTOTHERS, SVSI_EDIT,
+    SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT, SVUIA_ACTIVATE_FOCUS, SWC_DESKTOP, SWFO_NEEDDISPATCH,
     ShellExecuteW, ShellLink, ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -126,6 +127,12 @@ pub const CMD_COPY_PATH_CD: u32 = 81;
 pub const CMD_VIEW_SYSTEM_FILES: u32 = 82;
 pub const CMD_VIEW_CHECKBOXES: u32 = 83;
 
+// Quick selection helpers (opt-in via Extra features).
+pub const CMD_SELECT_ALL: u32 = 84;
+pub const CMD_SELECT_INVERT: u32 = 85;
+pub const CMD_SELECT_NONE: u32 = 86;
+pub const CMD_SELECT_SAME_TYPE: u32 = 87;
+
 pub const CMD_NEW_TYPE_BASE: u32 = 0x2000;
 pub const CMD_NEW_TYPE_END: u32 = 0x2FFF;
 
@@ -192,6 +199,53 @@ static EXTRA_VIEW_TOGGLES: AtomicU8 = AtomicU8::new(0);
 static EXTRA_COPY_PATH_SUBMENU: AtomicBool = AtomicBool::new(false);
 static EXTRA_COPY_PATH_DEFAULT: AtomicU8 = AtomicU8::new(0);
 static EXTRA_COPY_PATH_DEV_FORMATS: AtomicBool = AtomicBool::new(false);
+static EXTRA_QUICK_SELECT: AtomicU8 = AtomicU8::new(0);
+
+const QUICK_SELECT_ENABLED: u8 = 1 << 0;
+const QUICK_SELECT_INLINE: u8 = 1 << 1;
+const QUICK_SELECT_SAME_TYPE: u8 = 1 << 2;
+const QUICK_SELECT_DESKTOP: u8 = 1 << 3;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct QuickSelectOptions {
+    enabled: bool,
+    inline: bool,
+    same_type: bool,
+    desktop: bool,
+}
+
+impl QuickSelectOptions {
+    fn from_bits(bits: u8) -> Self {
+        Self {
+            enabled: (bits & QUICK_SELECT_ENABLED) != 0,
+            inline: (bits & QUICK_SELECT_INLINE) != 0,
+            same_type: (bits & QUICK_SELECT_SAME_TYPE) != 0,
+            desktop: (bits & QUICK_SELECT_DESKTOP) != 0,
+        }
+    }
+}
+
+pub fn set_extra_quick_select(
+    enabled: bool,
+    style: crate::config::SelectMenuStyle,
+    same_type: bool,
+    desktop: bool,
+) {
+    let mut bits = 0u8;
+    if enabled {
+        bits |= QUICK_SELECT_ENABLED;
+    }
+    if style == crate::config::SelectMenuStyle::Inline {
+        bits |= QUICK_SELECT_INLINE;
+    }
+    if same_type {
+        bits |= QUICK_SELECT_SAME_TYPE;
+    }
+    if desktop {
+        bits |= QUICK_SELECT_DESKTOP;
+    }
+    EXTRA_QUICK_SELECT.store(bits, Ordering::Release);
+}
 
 const VIEW_TOGGLE_ENABLED: u8 = 1 << 0;
 const VIEW_TOGGLE_SYSTEM_FILES: u8 = 1 << 1;
@@ -1039,6 +1093,11 @@ fn build_menu_with_hoisted_mode(
             item(CMD_REFRESH, "R&efresh", None, false, "refresh-cw"),
             MenuEntry::Separator,
         ];
+        append_quick_select_bg_entries(
+            &mut entries,
+            target.is_desktop,
+            QuickSelectOptions::from_bits(EXTRA_QUICK_SELECT.load(Ordering::Acquire)),
+        );
 
         if target.is_desktop
             && (target.view.has_slideshow || hoisted.and_then(|h| h.next_wallpaper_id).is_some())
@@ -1347,6 +1406,16 @@ fn build_menu_with_hoisted_mode(
             false,
             "link",
         ));
+    }
+
+    if !single_drive {
+        let sel_opts = QuickSelectOptions::from_bits(EXTRA_QUICK_SELECT.load(Ordering::Acquire));
+        append_quick_select_item_entries(
+            &mut entries,
+            single.then_some((target.selected[0].as_path(), single_dir)),
+            target.is_desktop,
+            sel_opts,
+        );
     }
 
     entries.push(item(
@@ -1771,6 +1840,7 @@ pub fn execute_action(
         CMD_VIEW_SYSTEM_FILES => toggle_shell_state_bit(SSF_SHOWSUPERHIDDEN, SS_SHOW_SUPER_HIDDEN, false),
         CMD_VIEW_CHECKBOXES => toggle_shell_state_bit(SSF_AUTOCHECKSELECT, SS_AUTO_CHECK_SELECT, true),
         CMD_VIEW_EXTRA_LARGE..=CMD_SORT_DESC => backend.apply_view_cmd(target.clone(), id),
+        CMD_SELECT_ALL..=CMD_SELECT_SAME_TYPE => backend.apply_view_cmd(target.clone(), id),
         _ => {}
     }
 }
@@ -2590,9 +2660,301 @@ fn apply_folder_view_cmd(sw: &IShellWindows, target: &ExplorerTarget, cmd: u32) 
                 }])
                 .is_ok()
             }
+            CMD_SELECT_ALL..=CMD_SELECT_SAME_TYPE => apply_folder_selection_cmd(&view, target, cmd),
             _ => false,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SameTypeFilter {
+    Folders,
+    Extension(String),
+    NoExtension,
+}
+
+fn same_type_filter(path: &Path, is_dir: bool) -> Option<SameTypeFilter> {
+    path.parent()?;
+    if is_dir {
+        return Some(SameTypeFilter::Folders);
+    }
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty())
+    {
+        Some(ext) => Some(SameTypeFilter::Extension(ext.to_ascii_lowercase())),
+        None => Some(SameTypeFilter::NoExtension),
+    }
+}
+
+fn matches_same_type(is_folder: bool, name: &str, filter: &SameTypeFilter) -> bool {
+    match filter {
+        SameTypeFilter::Folders => is_folder,
+        SameTypeFilter::Extension(ext) => {
+            !is_folder
+                && Path::new(name)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+        }
+        SameTypeFilter::NoExtension => !is_folder && Path::new(name).extension().is_none(),
+    }
+}
+
+fn append_quick_select_bg_entries(
+    entries: &mut Vec<MenuEntry>,
+    is_desktop: bool,
+    opts: QuickSelectOptions,
+) {
+    if !opts.enabled || (is_desktop && !opts.desktop) {
+        return;
+    }
+    // Right-clicking empty space clears selection first in Explorer/Desktop, so only Select all
+    // makes sense on the background; Invert selection and Select none live on item menus.
+    let s = crate::i18n::active_language().strings();
+    entries.push(item(
+        CMD_SELECT_ALL,
+        s.menu_select_all,
+        Some("Ctrl+A"),
+        false,
+        "rows-3",
+    ));
+    entries.push(MenuEntry::Separator);
+}
+
+fn append_quick_select_item_entries(
+    entries: &mut Vec<MenuEntry>,
+    single_target: Option<(&Path, bool)>,
+    is_desktop: bool,
+    opts: QuickSelectOptions,
+) {
+    if !opts.enabled || (is_desktop && !opts.desktop) {
+        return;
+    }
+    let s = crate::i18n::active_language().strings();
+    let mut items = Vec::with_capacity(4);
+    if opts.same_type
+        && let Some((path, is_dir)) = single_target
+        && let Some(filter) = same_type_filter(path, is_dir)
+    {
+        let (label, icon) = match &filter {
+            SameTypeFilter::Folders => (s.menu_select_all_folders.to_string(), "folder"),
+            SameTypeFilter::Extension(ext) => (
+                s.menu_select_ext_tpl.replace("{ext}", &format!(".{ext}")),
+                "file-text",
+            ),
+            SameTypeFilter::NoExtension => (s.menu_select_no_ext.to_string(), "file-text"),
+        };
+        items.push(item(CMD_SELECT_SAME_TYPE, &label, None, false, icon));
+    }
+    items.push(item(
+        CMD_SELECT_ALL,
+        s.menu_select_all,
+        Some("Ctrl+A"),
+        false,
+        "rows-3",
+    ));
+    items.push(item(
+        CMD_SELECT_INVERT,
+        s.menu_select_invert,
+        None,
+        false,
+        "refresh-cw",
+    ));
+    items.push(item(CMD_SELECT_NONE, s.menu_select_none, None, false, "minus"));
+
+    if opts.inline {
+        entries.extend(items);
+    } else {
+        entries.push(MenuEntry::Submenu {
+            label: s.menu_select_submenu.into(),
+            disabled: false,
+            icon: Some(MenuIcon::Named("list".into())),
+            mnemonic: None,
+            children: items,
+        });
+    }
+}
+
+fn restore_view_focus(view: &IFolderView2, target: &ExplorerTarget) {
+    let hwnd_raw = if target.top_hwnd != 0 {
+        target.top_hwnd
+    } else {
+        target.defview_hwnd
+    };
+    if hwnd_raw != 0 {
+        unsafe {
+            let _ = SetForegroundWindow(HWND(hwnd_raw as *mut _));
+        }
+    }
+    // Activate the inner ShellView so Desktop/Explorer list items keep keyboard focus.
+    if let Ok(sv) = view.cast::<IShellView>() {
+        unsafe {
+            let _ = sv.UIActivate(SVUIA_ACTIVATE_FOCUS.0 as u32);
+        }
+    }
+}
+
+fn apply_folder_selection_cmd(view: &IFolderView2, target: &ExplorerTarget, cmd: u32) -> bool {
+    let count = unsafe { view.ItemCount(SVGIO_ALLVIEW) }.unwrap_or(0);
+    if count <= 0 {
+        return true;
+    }
+    let ok = match cmd {
+        CMD_SELECT_ALL => {
+            let mut pidls: Vec<*mut ITEMIDLIST> = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                if let Ok(pidl) = unsafe { view.Item(i) } {
+                    pidls.push(pidl);
+                }
+            }
+            let ok = if pidls.is_empty() {
+                true
+            } else {
+                unsafe {
+                    view.SelectAndPositionItems(
+                        pidls.len() as u32,
+                        pidls.as_ptr() as *const *const ITEMIDLIST,
+                        None,
+                        SVSI_SELECT.0 as u32,
+                    )
+                }
+                .is_ok()
+            };
+            for pidl in pidls {
+                unsafe { CoTaskMemFree(Some(pidl.cast())) };
+            }
+            ok
+        }
+        CMD_SELECT_NONE => {
+            for i in 0..count {
+                if let Ok(pidl) = unsafe { view.Item(i) } {
+                    if unsafe { view.GetSelectionState(pidl) }.unwrap_or(0) != 0 {
+                        let _ = unsafe { view.SelectItem(i, SVSI_DESELECT.0 as u32) };
+                    }
+                    unsafe { CoTaskMemFree(Some(pidl.cast())) };
+                }
+            }
+            true
+        }
+        CMD_SELECT_INVERT => {
+            let mut to_select: Vec<*mut ITEMIDLIST> = Vec::new();
+            let mut selected_indices: Vec<i32> = Vec::new();
+            let mut all_pidls: Vec<*mut ITEMIDLIST> = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                if let Ok(pidl) = unsafe { view.Item(i) } {
+                    if unsafe { view.GetSelectionState(pidl) }.unwrap_or(0) == 0 {
+                        to_select.push(pidl);
+                    } else {
+                        selected_indices.push(i);
+                    }
+                    all_pidls.push(pidl);
+                }
+            }
+            // Never pass SVSI_DESELECTOTHERS to SelectAndPositionItems: Explorer applies it per
+            // item in the array, leaving only the last item selected.
+            for i in selected_indices {
+                let _ = unsafe { view.SelectItem(i, SVSI_DESELECT.0 as u32) };
+            }
+            let ok = if to_select.is_empty() {
+                true
+            } else {
+                unsafe {
+                    view.SelectAndPositionItems(
+                        to_select.len() as u32,
+                        to_select.as_ptr() as *const *const ITEMIDLIST,
+                        None,
+                        SVSI_SELECT.0 as u32,
+                    )
+                }
+                .is_ok()
+            };
+            for pidl in all_pidls {
+                unsafe { CoTaskMemFree(Some(pidl.cast())) };
+            }
+            ok
+        }
+        CMD_SELECT_SAME_TYPE => {
+            let Some(ref_path) = target.selected.first() else {
+                return false;
+            };
+            let Some(filter) = same_type_filter(ref_path, ref_path.is_dir()) else {
+                return false;
+            };
+            let Ok(folder) = (unsafe { view.GetFolder::<IShellFolder>() }) else {
+                return false;
+            };
+            let mut matches: Vec<*mut ITEMIDLIST> = Vec::new();
+            let mut deselect_indices: Vec<i32> = Vec::new();
+            let mut all_pidls: Vec<*mut ITEMIDLIST> = Vec::with_capacity(count as usize);
+            let mut buf = [0u16; 512];
+            for i in 0..count {
+                let Ok(pidl) = (unsafe { view.Item(i) }) else {
+                    continue;
+                };
+                all_pidls.push(pidl);
+                let mut attrs = SFGAO_FOLDER.0;
+                let is_folder = unsafe { folder.GetAttributesOf(&[pidl.cast_const()], &mut attrs) }
+                    .is_ok()
+                    && (attrs & SFGAO_FOLDER.0) != 0;
+                let matched = match &filter {
+                    SameTypeFilter::Folders => is_folder,
+                    _ if is_folder => false,
+                    _ => {
+                        let mut strret = STRRET::default();
+                        if unsafe {
+                            folder.GetDisplayNameOf(
+                                pidl.cast_const(),
+                                SHGDNF(SHGDN_FORPARSING.0 | SHGDN_INFOLDER.0),
+                                &mut strret,
+                            )
+                        }
+                        .is_ok()
+                            && unsafe { StrRetToBufW(&mut strret, Some(pidl.cast_const()), &mut buf) }
+                                .is_ok()
+                        {
+                            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                            let name = String::from_utf16_lossy(&buf[..len]);
+                            matches_same_type(is_folder, &name, &filter)
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if matched {
+                    matches.push(pidl);
+                } else if unsafe { view.GetSelectionState(pidl) }.unwrap_or(0) != 0 {
+                    deselect_indices.push(i);
+                }
+            }
+            for i in deselect_indices {
+                let _ = unsafe { view.SelectItem(i, SVSI_DESELECT.0 as u32) };
+            }
+            let ok = if matches.is_empty() {
+                true
+            } else {
+                unsafe {
+                    view.SelectAndPositionItems(
+                        matches.len() as u32,
+                        matches.as_ptr() as *const *const ITEMIDLIST,
+                        None,
+                        SVSI_SELECT.0 as u32,
+                    )
+                }
+                .is_ok()
+            };
+            for pidl in all_pidls {
+                unsafe { CoTaskMemFree(Some(pidl.cast())) };
+            }
+            ok
+        }
+        _ => false,
+    };
+    if ok {
+        restore_view_focus(view, target);
+    }
+    ok
 }
 
 unsafe fn toggle_folder_flag(view: &IFolderView2, flag: u32) -> bool {
@@ -4772,6 +5134,78 @@ mod tests {
         assert!(desktop_on.contains(&CMD_VIEW_FILE_EXTENSIONS));
         assert!(desktop_on.contains(&CMD_VIEW_SYSTEM_FILES));
         assert!(!desktop_on.contains(&CMD_VIEW_CHECKBOXES));
+    }
+
+    #[test]
+    fn quick_select_helpers_rules_and_matching() {
+        assert_eq!(same_type_filter(Path::new(r"C:\"), true), None);
+        assert_eq!(
+            same_type_filter(Path::new(r"C:\Docs\Photos"), true),
+            Some(SameTypeFilter::Folders)
+        );
+        assert_eq!(
+            same_type_filter(Path::new(r"C:\Docs\pic.PNG"), false),
+            Some(SameTypeFilter::Extension("png".into()))
+        );
+        assert_eq!(
+            same_type_filter(Path::new(r"C:\Docs\Makefile"), false),
+            Some(SameTypeFilter::NoExtension)
+        );
+
+        let folders = SameTypeFilter::Folders;
+        assert!(matches_same_type(true, "Subdir", &folders));
+        assert!(!matches_same_type(false, "file.txt", &folders));
+
+        let png = SameTypeFilter::Extension("png".into());
+        assert!(matches_same_type(false, "hero.PNG", &png));
+        assert!(!matches_same_type(true, "pics.png", &png));
+        assert!(!matches_same_type(false, "hero.jpg", &png));
+
+        let no_ext = SameTypeFilter::NoExtension;
+        assert!(matches_same_type(false, "LICENSE", &no_ext));
+        assert!(!matches_same_type(false, "a.txt", &no_ext));
+        assert!(!matches_same_type(true, "Folder", &no_ext));
+
+        let mut entries = Vec::new();
+        append_quick_select_bg_entries(&mut entries, false, QuickSelectOptions::default());
+        assert!(entries.is_empty());
+
+        let submenu_opts = QuickSelectOptions {
+            enabled: true,
+            inline: false,
+            same_type: true,
+            desktop: false,
+        };
+        append_quick_select_bg_entries(&mut entries, false, submenu_opts);
+        assert!(matches!(entries.first(), Some(MenuEntry::Item { id: CMD_SELECT_ALL, .. })));
+        assert!(!entries.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_SELECT_INVERT | CMD_SELECT_NONE, .. })));
+
+        let mut desktop_entries = Vec::new();
+        append_quick_select_bg_entries(&mut desktop_entries, true, submenu_opts);
+        assert!(desktop_entries.is_empty());
+
+        let inline_desktop = QuickSelectOptions {
+            inline: true,
+            desktop: true,
+            ..submenu_opts
+        };
+        append_quick_select_bg_entries(&mut desktop_entries, true, inline_desktop);
+        assert!(matches!(desktop_entries.first(), Some(MenuEntry::Item { id: CMD_SELECT_ALL, .. })));
+
+        let mut item_sub = Vec::new();
+        append_quick_select_item_entries(&mut item_sub, Some((Path::new(r"C:\a.png"), false)), false, submenu_opts);
+        assert!(matches!(item_sub.first(), Some(MenuEntry::Submenu { children, .. }) if children.len() == 4));
+
+        let mut item_multi = Vec::new();
+        append_quick_select_item_entries(&mut item_multi, None, false, inline_desktop);
+        assert_eq!(item_multi.len(), 3);
+        assert!(item_multi.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_SELECT_ALL, .. })));
+        assert!(item_multi.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_SELECT_INVERT, .. })));
+        assert!(item_multi.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_SELECT_NONE, .. })));
+
+        let mut item_desktop_off = Vec::new();
+        append_quick_select_item_entries(&mut item_desktop_off, Some((Path::new(r"C:\a.png"), false)), true, submenu_opts);
+        assert!(item_desktop_off.is_empty());
     }
 
     #[test]

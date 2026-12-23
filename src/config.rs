@@ -587,6 +587,14 @@ pub enum CopyPathFormat {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectMenuStyle {
+    #[default]
+    Submenu,
+    Inline,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExtraFeatures {
     pub view_toggles: bool,
@@ -596,6 +604,10 @@ pub struct ExtraFeatures {
     pub copy_path_submenu: bool,
     pub copy_path_default: CopyPathFormat,
     pub copy_path_dev_formats: bool,
+    pub quick_select: bool,
+    pub quick_select_style: SelectMenuStyle,
+    pub quick_select_same_type: bool,
+    pub quick_select_desktop: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1527,6 +1539,10 @@ mod tests {
                 copy_path_submenu: true,
                 copy_path_default: CopyPathFormat::ForwardSlashes,
                 copy_path_dev_formats: true,
+                quick_select: true,
+                quick_select_style: SelectMenuStyle::Inline,
+                quick_select_same_type: true,
+                quick_select_desktop: true,
             },
             auto_startup: false,
             start_in_tray: false,
@@ -1586,6 +1602,10 @@ mod tests {
         assert!(!loaded.extra_features.copy_path_submenu);
         assert_eq!(loaded.extra_features.copy_path_default, CopyPathFormat::Quoted);
         assert!(!loaded.extra_features.copy_path_dev_formats);
+        assert!(!loaded.extra_features.quick_select);
+        assert_eq!(loaded.extra_features.quick_select_style, SelectMenuStyle::Submenu);
+        assert!(!loaded.extra_features.quick_select_same_type);
+        assert!(!loaded.extra_features.quick_select_desktop);
         assert!(!loaded.auto_startup);
         assert!(!loaded.start_in_tray);
         assert!(!loaded.close_to_tray);

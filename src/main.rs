@@ -1904,6 +1904,59 @@ impl LynxMenuApp {
         cx.notify();
     }
 
+    fn sync_extra_quick_select(&self) {
+        shell_menu::set_extra_quick_select(
+            self.extra_features.quick_select,
+            self.extra_features.quick_select_style,
+            self.extra_features.quick_select_same_type,
+            self.extra_features.quick_select_desktop,
+        );
+    }
+
+    pub(crate) fn toggle_extra_quick_select(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.quick_select = next;
+        self.config.extra_features.quick_select = next;
+        let _ = self.config.save();
+        self.sync_extra_quick_select();
+        cx.notify();
+    }
+
+    pub(crate) fn set_extra_quick_select_style(
+        &mut self,
+        style: config::SelectMenuStyle,
+        cx: &mut Context<Self>,
+    ) {
+        self.extra_features.quick_select_style = style;
+        self.config.extra_features.quick_select_style = style;
+        let _ = self.config.save();
+        self.sync_extra_quick_select();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_quick_select_same_type(
+        &mut self,
+        next: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.extra_features.quick_select_same_type = next;
+        self.config.extra_features.quick_select_same_type = next;
+        let _ = self.config.save();
+        self.sync_extra_quick_select();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_quick_select_desktop(
+        &mut self,
+        next: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.extra_features.quick_select_desktop = next;
+        self.config.extra_features.quick_select_desktop = next;
+        let _ = self.config.save();
+        self.sync_extra_quick_select();
+        cx.notify();
+    }
+
     pub(crate) fn toggle_adapt_accent(&mut self, next: bool, cx: &mut Context<Self>) {
         self.adapt_accent = next;
         self.config.adapt_accent = next;
@@ -2551,6 +2604,7 @@ impl LynxMenuApp {
         self.edit_box_menus = self.config.edit_box_menus;
         self.extra_features = self.config.extra_features;
         self.sync_extra_view_toggles();
+        self.sync_extra_quick_select();
         shell_menu::set_extra_copy_path(
             self.extra_features.copy_path_submenu,
             self.extra_features.copy_path_default,
@@ -2844,6 +2898,12 @@ fn main() {
         cfg.extra_features.copy_path_submenu,
         cfg.extra_features.copy_path_default,
         cfg.extra_features.copy_path_dev_formats,
+    );
+    shell_menu::set_extra_quick_select(
+        cfg.extra_features.quick_select,
+        cfg.extra_features.quick_select_style,
+        cfg.extra_features.quick_select_same_type,
+        cfg.extra_features.quick_select_desktop,
     );
     let start_in_tray = cfg.start_in_tray && !post_update_restart;
     let initial_theme = cfg.theme;
