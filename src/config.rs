@@ -287,6 +287,15 @@ pub struct CustomSubmenu {
     pub parent: String,
 }
 
+/// Optional separator attached to a menu item or submenu (dropped when the item is hidden/pruned).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeparatorPlacement {
+    Before,
+    After,
+    Both,
+}
+
 /// How the Edit menu button is exposed on normal (non-editing) context menus.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -319,6 +328,9 @@ pub struct MenuProfile {
     /// Maps normalized original item/submenu label -> custom display label.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub item_renames: BTreeMap<String, String>,
+    /// Maps normalized item/submenu key -> attached separator placement (`before` / `after` / `both`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub item_separators: BTreeMap<String, SeparatorPlacement>,
     pub shortcuts: BTreeMap<String, String>,
     /// Third-party shell extension CLSIDs blocked before COM instantiation in `--shell-host`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -334,6 +346,7 @@ impl MenuProfile {
             || !self.item_moves.is_empty()
             || !self.custom_submenus.is_empty()
             || !self.item_renames.is_empty()
+            || !self.item_separators.is_empty()
     }
 
     pub fn clear_layout(&mut self) {
@@ -344,6 +357,7 @@ impl MenuProfile {
         self.item_moves.clear();
         self.custom_submenus.clear();
         self.item_renames.clear();
+        self.item_separators.clear();
     }
 
     pub fn root_order(&self, context: &str) -> &[String] {
@@ -419,6 +433,115 @@ impl MenuProfile {
             prev.as_deref() != Some(trimmed)
         }
     }
+    /// Returns the attached separator placement for `label`, if any.
+    pub fn separator_for(&self, label: &str) -> Option<SeparatorPlacement> {
+        separator_for_map(&self.item_separators, label)
+    }
+
+    /// Sets or clears an item-attached separator for `label`. Returns `true` if changed.
+    pub fn set_item_separator(
+        &mut self,
+        label: &str,
+        placement: Option<SeparatorPlacement>,
+    ) -> bool {
+        let key = normalize_item_key(label);
+        if key.is_empty() {
+            return false;
+        }
+        match placement {
+            Some(p) => self.item_separators.insert(key, p) != Some(p),
+            None => self.item_separators.remove(&key).is_some(),
+        }
+    }
+}
+
+fn separator_for_map(
+    separators: &BTreeMap<String, SeparatorPlacement>,
+    label: &str,
+) -> Option<SeparatorPlacement> {
+    if separators.is_empty() {
+        return None;
+    }
+    let key = normalize_item_key(label);
+    if let Some(&p) = separators.get(&key) {
+        return Some(p);
+    }
+    let raw = label.trim().to_lowercase();
+    if raw != key {
+        return separators.get(&raw).copied();
+    }
+    None
+}
+
+fn apply_item_separators(
+    entries: Vec<MenuEntry>,
+    separators: &BTreeMap<String, SeparatorPlacement>,
+) -> Vec<MenuEntry> {
+    if separators.is_empty() {
+        return entries;
+    }
+    let mut out = Vec::with_capacity(entries.len() * 2);
+    for entry in entries {
+        let placement = match &entry {
+            MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
+                separator_for_map(separators, label)
+            }
+            MenuEntry::Separator => None,
+        };
+        if matches!(
+            placement,
+            Some(SeparatorPlacement::Before | SeparatorPlacement::Both)
+        ) {
+            out.push(MenuEntry::Separator);
+        }
+        out.push(entry);
+        if matches!(
+            placement,
+            Some(SeparatorPlacement::After | SeparatorPlacement::Both)
+        ) {
+            out.push(MenuEntry::Separator);
+        }
+    }
+    tidy_entries(out)
+}
+
+fn has_empty_submenu(entries: &[MenuEntry]) -> bool {
+    entries.iter().any(|entry| match entry {
+        MenuEntry::Submenu { children, .. } => {
+            children.iter().all(|c| matches!(c, MenuEntry::Separator))
+                || has_empty_submenu(children)
+        }
+        _ => false,
+    })
+}
+
+fn prune_empty_submenus(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        match entry {
+            MenuEntry::Submenu {
+                label,
+                disabled,
+                children,
+                icon,
+                mnemonic,
+            } => {
+                let pruned = prune_empty_submenus(children);
+                if pruned.is_empty() {
+                    continue;
+                }
+                out.push(MenuEntry::Submenu {
+                    label,
+                    disabled,
+                    children: pruned,
+                    icon,
+                    mnemonic,
+                });
+            }
+            other => out.push(other),
+        }
+    }
+    tidy_entries(out)
 }
 
 /// Resolves an item's display label from a rename map without allocating when empty.
@@ -921,7 +1044,11 @@ pub fn apply_menu_layout_for_context(
     include_empty_custom: bool,
 ) -> Vec<MenuEntry> {
     if !profile.has_layout_customizations() {
-        return entries;
+        return if !include_empty_custom && has_empty_submenu(&entries) {
+            prune_empty_submenus(entries)
+        } else {
+            entries
+        };
     }
 
     // Track submenus matched by legacy unqualified move keys so an Item twin (e.g. Open with >
@@ -1118,8 +1245,6 @@ pub fn apply_menu_layout_for_context(
                         mnemonic,
                     } => {
                         let sub_path = join_menu_path(current_path, &label);
-                        let is_custom = profile.is_custom_submenu(current_path, &label);
-                        let had_children = !children.is_empty();
                         let final_children = finalize_level(
                             children,
                             &sub_path,
@@ -1129,10 +1254,7 @@ pub fn apply_menu_layout_for_context(
                             include_empty_custom,
                             depth + 1,
                         );
-                        if !include_empty_custom
-                            && final_children.is_empty()
-                            && (is_custom || had_children)
-                        {
+                        if !include_empty_custom && final_children.is_empty() {
                             continue;
                         }
                         processed.push(MenuEntry::Submenu {
@@ -1147,6 +1269,8 @@ pub fn apply_menu_layout_for_context(
                 }
             }
             entries = processed;
+        } else if !include_empty_custom {
+            entries = prune_empty_submenus(entries);
         }
 
         let order: &[String] = if current_path.is_empty() {
@@ -1157,7 +1281,8 @@ pub fn apply_menu_layout_for_context(
                 .get(current_path)
                 .map_or(&[], Vec::as_slice)
         };
-        apply_item_order(tidy_entries(entries), order)
+        let ordered = apply_item_order(tidy_entries(entries), order);
+        apply_item_separators(ordered, &profile.item_separators)
     }
 
     finalize_level(
@@ -2064,6 +2189,120 @@ mod tests {
         profile.clear_layout();
         assert_eq!(profile.display_label("Delete"), "Delete");
         assert!(!profile.has_layout_customizations());
+    }
+
+    #[test]
+    fn item_attached_separators_and_empty_submenu_pruning() {
+        fn item(id: u32, label: &str) -> MenuEntry {
+            MenuEntry::Item {
+                id,
+                label: label.into(),
+                shortcut: None,
+                disabled: false,
+                checked: false,
+                radio: false,
+                icon: None,
+                mnemonic: None,
+            }
+        }
+        fn labels(entries: &[MenuEntry]) -> Vec<&str> {
+            entries
+                .iter()
+                .map(|e| match e {
+                    MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
+                        label.as_str()
+                    }
+                    MenuEntry::Separator => "---",
+                })
+                .collect()
+        }
+
+        // Even with no profile customizations, empty/separator-only submenus (including nested)
+        // are pruned in normal mode along with dangling separators.
+        let raw_with_empty = vec![
+            item(1, "Open"),
+            MenuEntry::Separator,
+            MenuEntry::Submenu {
+                label: "Dead".into(),
+                disabled: false,
+                children: Vec::new(),
+                icon: None,
+                mnemonic: None,
+            },
+            MenuEntry::Submenu {
+                label: "Outer".into(),
+                disabled: false,
+                children: vec![MenuEntry::Submenu {
+                    label: "SepOnly".into(),
+                    disabled: false,
+                    children: vec![MenuEntry::Separator],
+                    icon: None,
+                    mnemonic: None,
+                }],
+                icon: None,
+                mnemonic: None,
+            },
+            MenuEntry::Separator,
+            item(2, "Properties"),
+        ];
+        let default_profile = MenuProfile::default();
+        assert_eq!(
+            labels(&apply_menu_layout(raw_with_empty, &default_profile, false)),
+            vec!["Open", "---", "Properties"]
+        );
+
+        // Item-attached separators follow reorders/moves and vanish when the item is hidden or pruned.
+        let raw = vec![
+            item(1, "Open"),
+            item(2, "Edit"),
+            MenuEntry::Submenu {
+                label: "Tools".into(),
+                disabled: false,
+                children: vec![item(3, "Format")],
+                icon: None,
+                mnemonic: None,
+            },
+            item(4, "Properties"),
+        ];
+        let mut profile = MenuProfile::default();
+        assert!(profile.set_item_separator("Edit", Some(SeparatorPlacement::After)));
+        assert!(profile.set_item_separator("Tools", Some(SeparatorPlacement::Both)));
+        assert_eq!(profile.separator_for("edit"), Some(SeparatorPlacement::After));
+        assert!(profile.has_layout_customizations());
+
+        // Adjacent after/before collapse cleanly into a single separator.
+        assert_eq!(
+            labels(&apply_menu_layout(raw.clone(), &profile, false)),
+            vec!["Open", "Edit", "---", "Tools", "---", "Properties"]
+        );
+
+        // Hiding the sole child prunes "Tools" and both of its attached separators.
+        // Only "Edit"'s `after` separator remains between Edit and Properties.
+        profile.toggle_hidden_item("Format");
+        assert_eq!(
+            labels(&apply_menu_layout(raw.clone(), &profile, false)),
+            vec!["Open", "Edit", "---", "Properties"]
+        );
+
+        // Hiding "Edit" too removes its attached separator, leaving zero dangling dividers.
+        profile.toggle_hidden_item("Edit");
+        assert_eq!(
+            labels(&apply_menu_layout(raw.clone(), &profile, false)),
+            vec!["Open", "Properties"]
+        );
+
+        // Moving an item with `sep = before` carries its separator into the destination submenu
+        // (and drops it if it becomes the sole/leading item there).
+        profile.clear_layout();
+        assert!(!profile.has_layout_customizations());
+        profile.set_item_separator("Properties", Some(SeparatorPlacement::Before));
+        profile.item_moves.insert("properties".into(), "tools".into());
+        let moved = apply_menu_layout(raw, &profile, false);
+        assert_eq!(labels(&moved), vec!["Open", "Edit", "Tools"]);
+        let MenuEntry::Submenu { children, .. } = &moved[2] else {
+            panic!("expected Tools submenu");
+        };
+        assert_eq!(labels(children), vec!["Format", "---", "Properties"]);
     }
 
     #[test]

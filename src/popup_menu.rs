@@ -3724,7 +3724,8 @@ impl PopupCoordinator {
         let edit_mode = self.edit_mode;
         let mut updated_open_child: Option<(usize, i32, i32, i32, i32, f32)> = None;
         let rebuild_for_layout =
-            self.profile.has_layout_customizations() && self.drag_state.is_none();
+            (self.profile.has_layout_customizations() || children.is_empty())
+                && self.drag_state.is_none();
         let mut updated_raw = false;
         let mut any_changed = false;
         {
