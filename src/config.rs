@@ -590,6 +590,9 @@ pub enum CopyPathFormat {
 #[serde(default)]
 pub struct ExtraFeatures {
     pub view_toggles: bool,
+    pub view_toggles_system_files: bool,
+    pub view_toggles_desktop: bool,
+    pub view_toggles_checkboxes: bool,
     pub copy_path_submenu: bool,
     pub copy_path_default: CopyPathFormat,
     pub copy_path_dev_formats: bool,
@@ -1518,6 +1521,9 @@ mod tests {
             edit_box_menus: false,
             extra_features: ExtraFeatures {
                 view_toggles: true,
+                view_toggles_system_files: true,
+                view_toggles_desktop: true,
+                view_toggles_checkboxes: true,
                 copy_path_submenu: true,
                 copy_path_default: CopyPathFormat::ForwardSlashes,
                 copy_path_dev_formats: true,
@@ -1574,6 +1580,9 @@ mod tests {
         assert!(!loaded.notification_center_menus);
         assert!(loaded.edit_box_menus);
         assert!(!loaded.extra_features.view_toggles);
+        assert!(!loaded.extra_features.view_toggles_system_files);
+        assert!(!loaded.extra_features.view_toggles_desktop);
+        assert!(!loaded.extra_features.view_toggles_checkboxes);
         assert!(!loaded.extra_features.copy_path_submenu);
         assert_eq!(loaded.extra_features.copy_path_default, CopyPathFormat::Quoted);
         assert!(!loaded.extra_features.copy_path_dev_formats);

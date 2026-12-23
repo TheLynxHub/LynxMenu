@@ -39,8 +39,9 @@ use windows::Win32::UI::Shell::{
     SHCreateItemFromIDList, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGetFileInfoW,
     SHGetSetSettings, SHParseDisplayName, SHQUERYRBINFO, SHQueryRecycleBinW,
     SHELLSTATEA, SID_STopLevelBrowser, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH,
-    SLGP_RAWPATH, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN, SSF_MASK, SSF_SHOWALLOBJECTS,
-    SSF_SHOWEXTENSIONS, SVGIO_SELECTION, SVSI_DESELECTOTHERS, SVSI_EDIT,
+    SLGP_RAWPATH, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN, SSF_AUTOCHECKSELECT, SSF_MASK,
+    SSF_SHOWALLOBJECTS, SSF_SHOWEXTENSIONS, SSF_SHOWSUPERHIDDEN, SVGIO_SELECTION,
+    SVSI_DESELECTOTHERS, SVSI_EDIT,
     SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT, SWC_DESKTOP, SWFO_NEEDDISPATCH,
     ShellExecuteW, ShellLink, ShellWindows,
 };
@@ -121,6 +122,10 @@ pub const CMD_COPY_PATH_WSL: u32 = 79;
 pub const CMD_COPY_PATH_ESCAPED: u32 = 80;
 pub const CMD_COPY_PATH_CD: u32 = 81;
 
+// Additional Explorer View toggles (opt-in via Extra features).
+pub const CMD_VIEW_SYSTEM_FILES: u32 = 82;
+pub const CMD_VIEW_CHECKBOXES: u32 = 83;
+
 pub const CMD_NEW_TYPE_BASE: u32 = 0x2000;
 pub const CMD_NEW_TYPE_END: u32 = 0x2FFF;
 
@@ -183,13 +188,55 @@ enum TerminalIconCache {
 static FALLBACK_MSG_ID: AtomicU32 = AtomicU32::new(0);
 static TERMINAL_ICON_CACHE: Mutex<TerminalIconCache> = Mutex::new(TerminalIconCache::Uninit);
 static TERMINAL_ICON_SAVED: AtomicBool = AtomicBool::new(false);
-static EXTRA_VIEW_TOGGLES: AtomicBool = AtomicBool::new(false);
+static EXTRA_VIEW_TOGGLES: AtomicU8 = AtomicU8::new(0);
 static EXTRA_COPY_PATH_SUBMENU: AtomicBool = AtomicBool::new(false);
 static EXTRA_COPY_PATH_DEFAULT: AtomicU8 = AtomicU8::new(0);
 static EXTRA_COPY_PATH_DEV_FORMATS: AtomicBool = AtomicBool::new(false);
 
-pub fn set_extra_view_toggles(enabled: bool) {
-    EXTRA_VIEW_TOGGLES.store(enabled, Ordering::Release);
+const VIEW_TOGGLE_ENABLED: u8 = 1 << 0;
+const VIEW_TOGGLE_SYSTEM_FILES: u8 = 1 << 1;
+const VIEW_TOGGLE_DESKTOP: u8 = 1 << 2;
+const VIEW_TOGGLE_CHECKBOXES: u8 = 1 << 3;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ViewToggleOptions {
+    enabled: bool,
+    system_files: bool,
+    desktop: bool,
+    checkboxes: bool,
+}
+
+impl ViewToggleOptions {
+    fn from_bits(bits: u8) -> Self {
+        Self {
+            enabled: (bits & VIEW_TOGGLE_ENABLED) != 0,
+            system_files: (bits & VIEW_TOGGLE_SYSTEM_FILES) != 0,
+            desktop: (bits & VIEW_TOGGLE_DESKTOP) != 0,
+            checkboxes: (bits & VIEW_TOGGLE_CHECKBOXES) != 0,
+        }
+    }
+}
+
+pub fn set_extra_view_toggles(
+    enabled: bool,
+    system_files: bool,
+    desktop: bool,
+    checkboxes: bool,
+) {
+    let mut bits = 0u8;
+    if enabled {
+        bits |= VIEW_TOGGLE_ENABLED;
+    }
+    if system_files {
+        bits |= VIEW_TOGGLE_SYSTEM_FILES;
+    }
+    if desktop {
+        bits |= VIEW_TOGGLE_DESKTOP;
+    }
+    if checkboxes {
+        bits |= VIEW_TOGGLE_CHECKBOXES;
+    }
+    EXTRA_VIEW_TOGGLES.store(bits, Ordering::Release);
 }
 
 pub fn set_extra_copy_path(
@@ -627,14 +674,63 @@ pub(crate) fn terminal_icon(override_ico: Option<MenuIcon>) -> Option<MenuIcon> 
 }
 
 fn build_view_submenu(target: &ExplorerTarget) -> MenuEntry {
-    build_view_submenu_inner(target, EXTRA_VIEW_TOGGLES.load(Ordering::Acquire))
+    build_view_submenu_inner(
+        target,
+        ViewToggleOptions::from_bits(EXTRA_VIEW_TOGGLES.load(Ordering::Acquire)),
+    )
 }
 
-fn build_view_submenu_inner(target: &ExplorerTarget, show_view_toggles: bool) -> MenuEntry {
+fn append_view_toggles(items: &mut Vec<MenuEntry>, is_desktop: bool, opts: ViewToggleOptions) {
+    if !opts.enabled || (is_desktop && !opts.desktop) {
+        return;
+    }
+    let show_checkboxes = opts.checkboxes && !is_desktop;
+    let state = read_explorer_view_toggles(opts.system_files, show_checkboxes);
+    let s = crate::i18n::active_language().strings();
+    items.push(MenuEntry::Separator);
+    items.push(view_item(
+        CMD_VIEW_HIDDEN_FILES,
+        s.menu_hidden_items,
+        None,
+        state.show_hidden,
+        false,
+        "sliders-horizontal",
+    ));
+    items.push(view_item(
+        CMD_VIEW_FILE_EXTENSIONS,
+        s.menu_file_extensions,
+        None,
+        state.show_extensions,
+        false,
+        "file-text",
+    ));
+    if opts.system_files {
+        items.push(view_item(
+            CMD_VIEW_SYSTEM_FILES,
+            s.menu_system_files,
+            None,
+            state.show_system_files,
+            false,
+            "important",
+        ));
+    }
+    if show_checkboxes {
+        items.push(view_item(
+            CMD_VIEW_CHECKBOXES,
+            s.menu_item_checkboxes,
+            None,
+            state.item_checkboxes,
+            false,
+            "square",
+        ));
+    }
+}
+
+fn build_view_submenu_inner(target: &ExplorerTarget, opts: ViewToggleOptions) -> MenuEntry {
     let (mode, icon_sz) = target.view.view_mode.unwrap_or((FVM_ICON.0, 48));
     let flags = target.view.folder_flags;
 
-    let children = if target.is_desktop {
+    let mut children = if target.is_desktop {
         let is_large = mode == FVM_ICON.0 && icon_sz >= 72;
         let is_small = mode == FVM_SMALLICON.0 || (mode == FVM_ICON.0 && icon_sz <= 36);
         let is_medium = !is_large && !is_small;
@@ -691,7 +787,7 @@ fn build_view_submenu_inner(target: &ExplorerTarget, show_view_toggles: bool) ->
             ),
         ]
     } else {
-        let mut items = vec![
+        vec![
             view_item(
                 CMD_VIEW_EXTRA_LARGE,
                 "Extra large icons",
@@ -756,30 +852,9 @@ fn build_view_submenu_inner(target: &ExplorerTarget, show_view_toggles: bool) ->
                 true,
                 "rows-3",
             ),
-        ];
-        if show_view_toggles {
-            let s = crate::i18n::active_language().strings();
-            let (show_hidden, show_extensions) = read_explorer_view_toggles();
-            items.push(MenuEntry::Separator);
-            items.push(view_item(
-                CMD_VIEW_HIDDEN_FILES,
-                s.menu_hidden_items,
-                None,
-                show_hidden,
-                false,
-                "sliders-horizontal",
-            ));
-            items.push(view_item(
-                CMD_VIEW_FILE_EXTENSIONS,
-                s.menu_file_extensions,
-                None,
-                show_extensions,
-                false,
-                "file-text",
-            ));
-        }
-        items
+        ]
     };
+    append_view_toggles(&mut children, target.is_desktop, opts);
 
     MenuEntry::Submenu {
         label: "View".into(),
@@ -1691,8 +1766,10 @@ pub fn execute_action(
         CMD_DISPLAY_SETTINGS => shell_open_str("ms-settings:display", None),
         CMD_PERSONALIZE => shell_open_str("ms-settings:personalization", None),
         CMD_NEXT_WALLPAPER => advance_desktop_wallpaper(),
-        CMD_VIEW_HIDDEN_FILES => toggle_shell_state_bit(SSF_SHOWALLOBJECTS, SS_SHOW_ALL_OBJECTS),
-        CMD_VIEW_FILE_EXTENSIONS => toggle_shell_state_bit(SSF_SHOWEXTENSIONS, SS_SHOW_EXTENSIONS),
+        CMD_VIEW_HIDDEN_FILES => toggle_shell_state_bit(SSF_SHOWALLOBJECTS, SS_SHOW_ALL_OBJECTS, false),
+        CMD_VIEW_FILE_EXTENSIONS => toggle_shell_state_bit(SSF_SHOWEXTENSIONS, SS_SHOW_EXTENSIONS, false),
+        CMD_VIEW_SYSTEM_FILES => toggle_shell_state_bit(SSF_SHOWSUPERHIDDEN, SS_SHOW_SUPER_HIDDEN, false),
+        CMD_VIEW_CHECKBOXES => toggle_shell_state_bit(SSF_AUTOCHECKSELECT, SS_AUTO_CHECK_SELECT, true),
         CMD_VIEW_EXTRA_LARGE..=CMD_SORT_DESC => backend.apply_view_cmd(target.clone(), id),
         _ => {}
     }
@@ -1707,31 +1784,53 @@ fn advance_desktop_wallpaper() {
     });
 }
 
-// Bit positions in SHELLSTATEA._bitfield1 (ShlObj_core.h).
+// Bit positions in SHELLSTATEA._bitfield1 / _bitfield2 (ShlObj_core.h).
 const SS_SHOW_ALL_OBJECTS: i32 = 1 << 0;
 const SS_SHOW_EXTENSIONS: i32 = 1 << 1;
+const SS_SHOW_SUPER_HIDDEN: i32 = 1 << 15;
+const SS_AUTO_CHECK_SELECT: i32 = 1 << 3;
 
-fn read_explorer_view_toggles() -> (bool, bool) {
-    let mut state = SHELLSTATEA::default();
-    unsafe {
-        SHGetSetSettings(
-            Some(&raw mut state),
-            SSF_SHOWALLOBJECTS | SSF_SHOWEXTENSIONS,
-            false,
-        );
-    }
-    (
-        (state._bitfield1 & SS_SHOW_ALL_OBJECTS) != 0,
-        (state._bitfield1 & SS_SHOW_EXTENSIONS) != 0,
-    )
+#[derive(Default)]
+struct ExplorerViewToggleState {
+    show_hidden: bool,
+    show_extensions: bool,
+    show_system_files: bool,
+    item_checkboxes: bool,
 }
 
-fn toggle_shell_state_bit(mask: SSF_MASK, bit: i32) {
+fn read_explorer_view_toggles(
+    include_system_files: bool,
+    include_checkboxes: bool,
+) -> ExplorerViewToggleState {
+    let mut mask = SSF_SHOWALLOBJECTS | SSF_SHOWEXTENSIONS;
+    if include_system_files {
+        mask |= SSF_SHOWSUPERHIDDEN;
+    }
+    if include_checkboxes {
+        mask |= SSF_AUTOCHECKSELECT;
+    }
     let mut state = SHELLSTATEA::default();
     unsafe {
         SHGetSetSettings(Some(&raw mut state), mask, false);
     }
-    state._bitfield1 ^= bit;
+    ExplorerViewToggleState {
+        show_hidden: (state._bitfield1 & SS_SHOW_ALL_OBJECTS) != 0,
+        show_extensions: (state._bitfield1 & SS_SHOW_EXTENSIONS) != 0,
+        show_system_files: (state._bitfield1 & SS_SHOW_SUPER_HIDDEN) != 0,
+        item_checkboxes: (state._bitfield2 & SS_AUTO_CHECK_SELECT) != 0,
+    }
+}
+
+fn toggle_shell_state_bit(mask: SSF_MASK, bit: i32, bitfield2: bool) {
+    let mut state = SHELLSTATEA::default();
+    unsafe {
+        SHGetSetSettings(Some(&raw mut state), mask, false);
+    }
+    if bitfield2 {
+        state._bitfield2 ^= bit;
+    } else {
+        state._bitfield1 ^= bit;
+    }
     unsafe {
         SHGetSetSettings(Some(&raw mut state), mask, true);
     }
@@ -4597,6 +4696,21 @@ mod tests {
 
         assert_eq!(SS_SHOW_ALL_OBJECTS, SSF_SHOWALLOBJECTS.0 as i32);
         assert_eq!(SS_SHOW_EXTENSIONS, SSF_SHOWEXTENSIONS.0 as i32);
+        assert_eq!(SS_SHOW_SUPER_HIDDEN, 1 << 15);
+        assert_eq!(SS_AUTO_CHECK_SELECT, 1 << 3);
+
+        let item_ids = |target: &ExplorerTarget, opts: ViewToggleOptions| -> Vec<u32> {
+            let MenuEntry::Submenu { children, .. } = build_view_submenu_inner(target, opts) else {
+                panic!("expected View submenu");
+            };
+            children
+                .iter()
+                .filter_map(|e| match e {
+                    MenuEntry::Item { id, .. } => Some(*id),
+                    _ => None,
+                })
+                .collect()
+        };
 
         let folder = ExplorerTarget {
             folder: PathBuf::from("C:\\"),
@@ -4608,44 +4722,56 @@ mod tests {
             lparam: 0,
             view: ViewSnapshot::default(),
         };
-        let MenuEntry::Submenu { children, .. } = build_view_submenu_inner(&folder, false) else {
-            panic!("expected View submenu");
-        };
-        assert!(!children.iter().any(|e| matches!(
-            e,
-            MenuEntry::Item {
-                id: CMD_VIEW_HIDDEN_FILES | CMD_VIEW_FILE_EXTENSIONS,
-                ..
-            }
-        )));
+        let off = item_ids(&folder, ViewToggleOptions::default());
+        assert!(!off.contains(&CMD_VIEW_HIDDEN_FILES));
+        assert!(!off.contains(&CMD_VIEW_FILE_EXTENSIONS));
+        assert!(!off.contains(&CMD_VIEW_SYSTEM_FILES));
+        assert!(!off.contains(&CMD_VIEW_CHECKBOXES));
 
-        let MenuEntry::Submenu { children, .. } = build_view_submenu_inner(&folder, true) else {
-            panic!("expected View submenu");
+        let basic = item_ids(
+            &folder,
+            ViewToggleOptions {
+                enabled: true,
+                ..ViewToggleOptions::default()
+            },
+        );
+        assert!(basic.contains(&CMD_VIEW_HIDDEN_FILES));
+        assert!(basic.contains(&CMD_VIEW_FILE_EXTENSIONS));
+        assert!(!basic.contains(&CMD_VIEW_SYSTEM_FILES));
+        assert!(!basic.contains(&CMD_VIEW_CHECKBOXES));
+
+        let all = ViewToggleOptions {
+            enabled: true,
+            system_files: true,
+            desktop: true,
+            checkboxes: true,
         };
-        let ids: Vec<u32> = children
-            .iter()
-            .filter_map(|e| match e {
-                MenuEntry::Item { id, .. } => Some(*id),
-                _ => None,
-            })
-            .collect();
-        assert!(ids.contains(&CMD_VIEW_HIDDEN_FILES));
-        assert!(ids.contains(&CMD_VIEW_FILE_EXTENSIONS));
+        let folder_all = item_ids(&folder, all);
+        assert!(folder_all.contains(&CMD_VIEW_HIDDEN_FILES));
+        assert!(folder_all.contains(&CMD_VIEW_FILE_EXTENSIONS));
+        assert!(folder_all.contains(&CMD_VIEW_SYSTEM_FILES));
+        assert!(folder_all.contains(&CMD_VIEW_CHECKBOXES));
 
         let desktop = ExplorerTarget {
             is_desktop: true,
             ..folder
         };
-        let MenuEntry::Submenu { children, .. } = build_view_submenu_inner(&desktop, true) else {
-            panic!("expected Desktop View submenu");
-        };
-        assert!(!children.iter().any(|e| matches!(
-            e,
-            MenuEntry::Item {
-                id: CMD_VIEW_HIDDEN_FILES | CMD_VIEW_FILE_EXTENSIONS,
-                ..
-            }
-        )));
+        let desktop_off = item_ids(
+            &desktop,
+            ViewToggleOptions {
+                desktop: false,
+                ..all
+            },
+        );
+        assert!(!desktop_off.contains(&CMD_VIEW_HIDDEN_FILES));
+        assert!(!desktop_off.contains(&CMD_VIEW_SYSTEM_FILES));
+        assert!(!desktop_off.contains(&CMD_VIEW_CHECKBOXES));
+
+        let desktop_on = item_ids(&desktop, all);
+        assert!(desktop_on.contains(&CMD_VIEW_HIDDEN_FILES));
+        assert!(desktop_on.contains(&CMD_VIEW_FILE_EXTENSIONS));
+        assert!(desktop_on.contains(&CMD_VIEW_SYSTEM_FILES));
+        assert!(!desktop_on.contains(&CMD_VIEW_CHECKBOXES));
     }
 
     #[test]

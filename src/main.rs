@@ -1819,11 +1819,44 @@ impl LynxMenuApp {
         cx.notify();
     }
 
+    fn sync_extra_view_toggles(&self) {
+        shell_menu::set_extra_view_toggles(
+            self.extra_features.view_toggles,
+            self.extra_features.view_toggles_system_files,
+            self.extra_features.view_toggles_desktop,
+            self.extra_features.view_toggles_checkboxes,
+        );
+    }
+
     pub(crate) fn toggle_extra_view_toggles(&mut self, next: bool, cx: &mut Context<Self>) {
         self.extra_features.view_toggles = next;
         self.config.extra_features.view_toggles = next;
         let _ = self.config.save();
-        shell_menu::set_extra_view_toggles(next);
+        self.sync_extra_view_toggles();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_view_system_files(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.view_toggles_system_files = next;
+        self.config.extra_features.view_toggles_system_files = next;
+        let _ = self.config.save();
+        self.sync_extra_view_toggles();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_view_desktop(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.view_toggles_desktop = next;
+        self.config.extra_features.view_toggles_desktop = next;
+        let _ = self.config.save();
+        self.sync_extra_view_toggles();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_view_checkboxes(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.view_toggles_checkboxes = next;
+        self.config.extra_features.view_toggles_checkboxes = next;
+        let _ = self.config.save();
+        self.sync_extra_view_toggles();
         cx.notify();
     }
 
@@ -2517,7 +2550,7 @@ impl LynxMenuApp {
         self.explorer_bar_menus = self.config.explorer_bar_menus;
         self.edit_box_menus = self.config.edit_box_menus;
         self.extra_features = self.config.extra_features;
-        shell_menu::set_extra_view_toggles(self.extra_features.view_toggles);
+        self.sync_extra_view_toggles();
         shell_menu::set_extra_copy_path(
             self.extra_features.copy_path_submenu,
             self.extra_features.copy_path_default,
@@ -2801,7 +2834,12 @@ fn main() {
     }
     let _ = registry::sync_debug_logging(cfg.debug_logging);
     let _ = registry::sync_edit_box_menus(cfg.edit_box_menus);
-    shell_menu::set_extra_view_toggles(cfg.extra_features.view_toggles);
+    shell_menu::set_extra_view_toggles(
+        cfg.extra_features.view_toggles,
+        cfg.extra_features.view_toggles_system_files,
+        cfg.extra_features.view_toggles_desktop,
+        cfg.extra_features.view_toggles_checkboxes,
+    );
     shell_menu::set_extra_copy_path(
         cfg.extra_features.copy_path_submenu,
         cfg.extra_features.copy_path_default,

@@ -1603,6 +1603,65 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         );
     }
 
+    let mut view_menu_rows = vec![
+        setting_row(
+            s.extra_view_toggles_title,
+            s.extra_view_toggles_desc,
+            HeroSwitch::new("extra-view-toggles")
+                .checked(app.extra_features.view_toggles)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_extra_view_toggles(*next, cx);
+                })),
+            theme,
+            rtl,
+        )
+        .into_any_element(),
+    ];
+    if app.extra_features.view_toggles {
+        view_menu_rows.push(
+            setting_row(
+                s.extra_view_system_files_title,
+                s.extra_view_system_files_desc,
+                HeroSwitch::new("extra-view-system-files")
+                    .checked(app.extra_features.view_toggles_system_files)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_view_system_files(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        view_menu_rows.push(
+            setting_row(
+                s.extra_view_desktop_title,
+                s.extra_view_desktop_desc,
+                HeroSwitch::new("extra-view-desktop")
+                    .checked(app.extra_features.view_toggles_desktop)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_view_desktop(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        view_menu_rows.push(
+            setting_row(
+                s.extra_view_checkboxes_title,
+                s.extra_view_checkboxes_desc,
+                HeroSwitch::new("extra-view-checkboxes")
+                    .checked(app.extra_features.view_toggles_checkboxes)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_view_checkboxes(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+    }
+
     v_flex()
         .w_full()
         .gap_6()
@@ -1615,20 +1674,7 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         ))
         .child(settings_card(
             s.card_extra_view_menu,
-            vec![
-                setting_row(
-                    s.extra_view_toggles_title,
-                    s.extra_view_toggles_desc,
-                    HeroSwitch::new("extra-view-toggles")
-                        .checked(app.extra_features.view_toggles)
-                        .on_change(cx.listener(|this, next, _, cx| {
-                            this.toggle_extra_view_toggles(*next, cx);
-                        })),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
-            ],
+            view_menu_rows,
             theme,
             rtl,
             app.window_opacity,
