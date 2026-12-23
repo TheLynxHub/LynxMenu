@@ -1884,6 +1884,121 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         );
     }
 
+    let mut go_to_rows = vec![
+        setting_row(
+            s.extra_go_to_title,
+            s.extra_go_to_desc,
+            HeroSwitch::new("extra-go-to")
+                .checked(app.extra_features.go_to)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_extra_go_to(*next, cx);
+                })),
+            theme,
+            rtl,
+        )
+        .into_any_element(),
+    ];
+    if app.extra_features.go_to {
+        go_to_rows.push(
+            setting_row(
+                s.extra_go_to_folders_title,
+                s.extra_go_to_folders_desc,
+                HeroSwitch::new("extra-go-to-folders")
+                    .checked(app.extra_features.go_to_folders)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_go_to_folders(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        go_to_rows.push(
+            setting_row(
+                s.extra_go_to_settings_title,
+                s.extra_go_to_settings_desc,
+                HeroSwitch::new("extra-go-to-settings")
+                    .checked(app.extra_features.go_to_settings)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_go_to_settings(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        go_to_rows.push(
+            setting_row(
+                s.extra_go_to_tools_title,
+                s.extra_go_to_tools_desc,
+                HeroSwitch::new("extra-go-to-tools")
+                    .checked(app.extra_features.go_to_tools)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_go_to_tools(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        go_to_rows.push(
+            setting_row(
+                s.extra_go_to_explorer_title,
+                s.extra_go_to_explorer_desc,
+                HeroSwitch::new("extra-go-to-explorer")
+                    .checked(app.extra_features.go_to_explorer)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_go_to_explorer(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        go_to_rows.push(
+            setting_row(
+                s.extra_go_to_desktop_title,
+                s.extra_go_to_desktop_desc,
+                HeroSwitch::new("extra-go-to-desktop")
+                    .checked(app.extra_features.go_to_desktop)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_go_to_desktop(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        go_to_rows.push(
+            setting_row(
+                s.extra_go_to_taskbar_title,
+                s.extra_go_to_taskbar_desc,
+                HeroSwitch::new("extra-go-to-taskbar")
+                    .checked(app.extra_features.go_to_taskbar)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_go_to_taskbar(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        go_to_rows.push(
+            setting_row(
+                s.extra_go_to_current_window_title,
+                s.extra_go_to_current_window_desc,
+                HeroSwitch::new("extra-go-to-current-window")
+                    .checked(app.extra_features.go_to_current_window)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_go_to_current_window(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+    }
+
     v_flex()
         .w_full()
         .gap_6()
@@ -1918,6 +2033,13 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         .child(settings_card(
             s.card_extra_utils,
             util_rows,
+            theme,
+            rtl,
+            app.window_opacity,
+        ))
+        .child(settings_card(
+            s.card_extra_go_to,
+            go_to_rows,
             theme,
             rtl,
             app.window_opacity,

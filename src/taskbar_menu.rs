@@ -1856,15 +1856,15 @@ fn simple_menu_request(x: i32, y: i32, tpm_align: u32, items: Vec<MenuEntry>) ->
 
 pub fn build_taskbar_request(x: i32, y: i32, tpm_align: u32) -> MenuRequest {
     let s = crate::i18n::active_language().strings();
-    simple_menu_request(
-        x,
-        y,
-        tpm_align,
-        vec![
-            icon_item(CMD_TASKBAR_TASKMGR, s.winx_task_manager, "monitor"),
-            icon_item(CMD_TASKBAR_SETTINGS, s.taskbar_settings, "settings"),
-        ],
-    )
+    let mut items = vec![
+        icon_item(CMD_TASKBAR_TASKMGR, s.winx_task_manager, "monitor"),
+        icon_item(CMD_TASKBAR_SETTINGS, s.taskbar_settings, "settings"),
+    ];
+    if let Some(go_to) = crate::shell_menu::build_go_to_submenu(true) {
+        items.push(MenuEntry::Separator);
+        items.push(go_to);
+    }
+    simple_menu_request(x, y, tpm_align, items)
 }
 
 fn shell_exec(verb: &str, file: &str, params: Option<&str>) {
@@ -2486,6 +2486,9 @@ pub fn execute_menu_command(
         (TaskbarMenuKind::Taskbar, CMD_TASKBAR_TASKMGR) => shell_exec("open", "taskmgr.exe", None),
         (TaskbarMenuKind::Taskbar | TaskbarMenuKind::ShowDesktop, CMD_TASKBAR_SETTINGS) => {
             shell_exec("open", "ms-settings:taskbar", None);
+        }
+        (TaskbarMenuKind::Taskbar, id) if crate::shell_menu::is_go_to_cmd(id) => {
+            crate::shell_menu::execute_go_to_command(id, None);
         }
         (TaskbarMenuKind::Clock, CMD_CLOCK_DATE_TIME) => {
             shell_exec("open", "ms-settings:dateandtime", None);

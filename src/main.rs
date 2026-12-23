@@ -2075,6 +2075,102 @@ impl LynxMenuApp {
         cx.notify();
     }
 
+    fn sync_extra_go_to(&self) {
+        shell_menu::set_extra_go_to(
+            self.extra_features.go_to,
+            self.extra_features.go_to_folders,
+            self.extra_features.go_to_settings,
+            self.extra_features.go_to_tools,
+            self.extra_features.go_to_explorer,
+            self.extra_features.go_to_desktop,
+            self.extra_features.go_to_taskbar,
+            self.extra_features.go_to_current_window,
+        );
+    }
+
+    pub(crate) fn toggle_extra_go_to(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.go_to = next;
+        self.config.extra_features.go_to = next;
+        if next {
+            // Avoid a silent no-op when enabling Go to for the first time with no groups or surfaces picked.
+            if !self.extra_features.go_to_folders
+                && !self.extra_features.go_to_settings
+                && !self.extra_features.go_to_tools
+            {
+                self.extra_features.go_to_folders = true;
+                self.config.extra_features.go_to_folders = true;
+                self.extra_features.go_to_settings = true;
+                self.config.extra_features.go_to_settings = true;
+            }
+            if !self.extra_features.go_to_explorer
+                && !self.extra_features.go_to_desktop
+                && !self.extra_features.go_to_taskbar
+            {
+                self.extra_features.go_to_explorer = true;
+                self.config.extra_features.go_to_explorer = true;
+            }
+        }
+        let _ = self.config.save();
+        self.sync_extra_go_to();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_go_to_folders(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.go_to_folders = next;
+        self.config.extra_features.go_to_folders = next;
+        let _ = self.config.save();
+        self.sync_extra_go_to();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_go_to_settings(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.go_to_settings = next;
+        self.config.extra_features.go_to_settings = next;
+        let _ = self.config.save();
+        self.sync_extra_go_to();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_go_to_tools(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.go_to_tools = next;
+        self.config.extra_features.go_to_tools = next;
+        let _ = self.config.save();
+        self.sync_extra_go_to();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_go_to_explorer(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.go_to_explorer = next;
+        self.config.extra_features.go_to_explorer = next;
+        let _ = self.config.save();
+        self.sync_extra_go_to();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_go_to_desktop(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.go_to_desktop = next;
+        self.config.extra_features.go_to_desktop = next;
+        let _ = self.config.save();
+        self.sync_extra_go_to();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_go_to_taskbar(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.go_to_taskbar = next;
+        self.config.extra_features.go_to_taskbar = next;
+        let _ = self.config.save();
+        self.sync_extra_go_to();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_go_to_current_window(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.go_to_current_window = next;
+        self.config.extra_features.go_to_current_window = next;
+        let _ = self.config.save();
+        self.sync_extra_go_to();
+        cx.notify();
+    }
+
     pub(crate) fn toggle_adapt_accent(&mut self, next: bool, cx: &mut Context<Self>) {
         self.adapt_accent = next;
         self.config.adapt_accent = next;
@@ -2725,6 +2821,7 @@ impl LynxMenuApp {
         self.sync_extra_quick_select();
         self.sync_extra_file_attrs();
         self.sync_extra_quick_utils();
+        self.sync_extra_go_to();
         shell_menu::set_extra_copy_path(
             self.extra_features.copy_path_submenu,
             self.extra_features.copy_path_default,
@@ -3038,6 +3135,16 @@ fn main() {
         cfg.extra_features.util_folder_options,
         cfg.extra_features.util_take_ownership,
         cfg.extra_features.util_reg_dll,
+    );
+    shell_menu::set_extra_go_to(
+        cfg.extra_features.go_to,
+        cfg.extra_features.go_to_folders,
+        cfg.extra_features.go_to_settings,
+        cfg.extra_features.go_to_tools,
+        cfg.extra_features.go_to_explorer,
+        cfg.extra_features.go_to_desktop,
+        cfg.extra_features.go_to_taskbar,
+        cfg.extra_features.go_to_current_window,
     );
     let start_in_tray = cfg.start_in_tray && !post_update_restart;
     let initial_theme = cfg.theme;

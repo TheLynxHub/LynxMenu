@@ -618,6 +618,14 @@ pub struct ExtraFeatures {
     pub util_folder_options: bool,
     pub util_take_ownership: bool,
     pub util_reg_dll: bool,
+    pub go_to: bool,
+    pub go_to_folders: bool,
+    pub go_to_settings: bool,
+    pub go_to_tools: bool,
+    pub go_to_explorer: bool,
+    pub go_to_desktop: bool,
+    pub go_to_taskbar: bool,
+    pub go_to_current_window: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1563,6 +1571,14 @@ mod tests {
                 util_folder_options: true,
                 util_take_ownership: true,
                 util_reg_dll: true,
+                go_to: true,
+                go_to_folders: true,
+                go_to_settings: true,
+                go_to_tools: true,
+                go_to_explorer: true,
+                go_to_desktop: true,
+                go_to_taskbar: true,
+                go_to_current_window: true,
             },
             auto_startup: false,
             start_in_tray: false,
@@ -1626,6 +1642,14 @@ mod tests {
         assert_eq!(loaded.extra_features.quick_select_style, SelectMenuStyle::Submenu);
         assert!(!loaded.extra_features.quick_select_same_type);
         assert!(!loaded.extra_features.quick_select_desktop);
+        assert!(!loaded.extra_features.go_to);
+        assert!(!loaded.extra_features.go_to_folders);
+        assert!(!loaded.extra_features.go_to_settings);
+        assert!(!loaded.extra_features.go_to_tools);
+        assert!(!loaded.extra_features.go_to_explorer);
+        assert!(!loaded.extra_features.go_to_desktop);
+        assert!(!loaded.extra_features.go_to_taskbar);
+        assert!(!loaded.extra_features.go_to_current_window);
         assert!(!loaded.auto_startup);
         assert!(!loaded.start_in_tray);
         assert!(!loaded.close_to_tray);
