@@ -114,10 +114,19 @@ struct NotificationSnapshot {
     groups: Vec<NotificationGroupInfo>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TaskbarEdge {
+    #[default]
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
 #[derive(Clone, Debug, Default)]
 struct TaskbarInfo {
     rect: RECT,
-    on_top: bool,
+    edge: TaskbarEdge,
     start_rect: Option<RECT>,
     clock_rect: Option<RECT>,
     network_rect: Option<RECT>,
@@ -268,11 +277,47 @@ fn rect_contains(r: RECT, pt: POINT) -> bool {
     pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
 }
 
-fn anchor_for_rect(tb: &TaskbarInfo, x: i32) -> (i32, i32, u32) {
-    if tb.on_top {
-        (x, tb.rect.bottom + 6, 0)
+fn taskbar_edge(tb_rect: RECT, monitor_rect: RECT) -> TaskbarEdge {
+    let tb_w = tb_rect.right - tb_rect.left;
+    let tb_h = tb_rect.bottom - tb_rect.top;
+    if tb_h > tb_w {
+        let tb_cx = tb_rect.left + tb_w / 2;
+        let mon_cx = monitor_rect.left + (monitor_rect.right - monitor_rect.left) / 2;
+        if tb_cx < mon_cx {
+            TaskbarEdge::Left
+        } else {
+            TaskbarEdge::Right
+        }
     } else {
-        (x, tb.rect.top - 6, TPM_ALIGN_BOTTOM)
+        let tb_cy = tb_rect.top + tb_h / 2;
+        let mon_cy = monitor_rect.top + (monitor_rect.bottom - monitor_rect.top) / 2;
+        if tb_cy < mon_cy {
+            TaskbarEdge::Top
+        } else {
+            TaskbarEdge::Bottom
+        }
+    }
+}
+
+fn monitor_edge_for_rect(tb_rect: RECT) -> TaskbarEdge {
+    let monitor = unsafe { MonitorFromRect(&raw const tb_rect, MONITOR_DEFAULTTONEAREST) };
+    let mut mi = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetMonitorInfoW(monitor, &raw mut mi) }.as_bool() {
+        taskbar_edge(tb_rect, mi.rcMonitor)
+    } else {
+        TaskbarEdge::Bottom
+    }
+}
+
+fn anchor_for_edge(edge: TaskbarEdge, tb_rect: RECT, x: i32, y: i32) -> (i32, i32, u32) {
+    match edge {
+        TaskbarEdge::Bottom => (x, tb_rect.top - 6, TPM_ALIGN_BOTTOM),
+        TaskbarEdge::Top => (x, tb_rect.bottom + 6, 0),
+        TaskbarEdge::Left => (tb_rect.right + 6, y, 0),
+        TaskbarEdge::Right => (tb_rect.left - 6, y, TPM_ALIGN_RIGHT),
     }
 }
 
@@ -587,7 +632,7 @@ fn classify_taskbar_click(pt: POINT) -> Option<PendingClick> {
         if let Some(start) = tb.start_rect
             && rect_contains(start, pt)
         {
-            let (x, y, tpm_align) = anchor_for_rect(tb, start.left);
+            let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, start.left, start.top);
             Some(PendingClick {
                 kind: TaskbarMenuKind::WinX,
                 x,
@@ -598,7 +643,7 @@ fn classify_taskbar_click(pt: POINT) -> Option<PendingClick> {
         } else if let Some(sd) = tb.show_desktop_rect
             && rect_contains(sd, pt)
         {
-            let (x, y, tpm_align) = anchor_for_rect(tb, pt.x);
+            let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
             Some(PendingClick {
                 kind: TaskbarMenuKind::ShowDesktop,
                 x,
@@ -610,7 +655,7 @@ fn classify_taskbar_click(pt: POINT) -> Option<PendingClick> {
             && let Some(clock) = tb.clock_rect
             && rect_contains(clock, pt)
         {
-            let (x, y, tpm_align) = anchor_for_rect(tb, pt.x);
+            let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
             Some(PendingClick {
                 kind: TaskbarMenuKind::Clock,
                 x,
@@ -622,7 +667,7 @@ fn classify_taskbar_click(pt: POINT) -> Option<PendingClick> {
             && let Some(net) = tb.network_rect
             && rect_contains(net, pt)
         {
-            let (x, y, tpm_align) = anchor_for_rect(tb, pt.x);
+            let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
             Some(PendingClick {
                 kind: TaskbarMenuKind::Network,
                 x,
@@ -634,7 +679,7 @@ fn classify_taskbar_click(pt: POINT) -> Option<PendingClick> {
             && let Some(sound) = tb.sound_rect
             && rect_contains(sound, pt)
         {
-            let (x, y, tpm_align) = anchor_for_rect(tb, pt.x);
+            let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
             Some(PendingClick {
                 kind: TaskbarMenuKind::Sound,
                 x,
@@ -643,7 +688,7 @@ fn classify_taskbar_click(pt: POINT) -> Option<PendingClick> {
                 notification: None,
             })
         } else if fresh && !tb.occupied.iter().any(|r| rect_contains(*r, pt)) {
-            let (x, y, tpm_align) = anchor_for_rect(tb, pt.x);
+            let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
             Some(PendingClick {
                 kind: TaskbarMenuKind::Taskbar,
                 x,
@@ -771,12 +816,19 @@ fn is_taskbar_centered() -> bool {
     status.0 != 0 || data != 0
 }
 
-fn fallback_winx_x(tb_rect: RECT) -> i32 {
-    if is_taskbar_centered() {
+fn fallback_winx_anchor(edge: TaskbarEdge, tb_rect: RECT) -> (i32, i32, u32) {
+    let centered = is_taskbar_centered();
+    let x = if centered {
         (tb_rect.left + tb_rect.right) / 2 - 140
     } else {
         tb_rect.left + 12
-    }
+    };
+    let y = if centered {
+        (tb_rect.top + tb_rect.bottom) / 2 - 140
+    } else {
+        tb_rect.top + 12
+    };
+    anchor_for_edge(edge, tb_rect, x, y)
 }
 
 fn winx_anchor_from_snapshot() -> (i32, i32, u32) {
@@ -784,12 +836,12 @@ fn winx_anchor_from_snapshot() -> (i32, i32, u32) {
         && let Some(tb) = guard.taskbars.first()
     {
         if let Some(start) = tb.start_rect {
-            return anchor_for_rect(tb, start.left);
+            return anchor_for_edge(tb.edge, tb.rect, start.left, start.top);
         }
         if let Some(tx) = UIA_WAKE_TX.get() {
             let _ = tx.try_send(());
         }
-        return anchor_for_rect(tb, fallback_winx_x(tb.rect));
+        return fallback_winx_anchor(tb.edge, tb.rect);
     }
     if let Some(tx) = UIA_WAKE_TX.get() {
         let _ = tx.try_send(());
@@ -800,13 +852,7 @@ fn winx_anchor_from_snapshot() -> (i32, i32, u32) {
     {
         let mut rect = RECT::default();
         if unsafe { GetWindowRect(hwnd, &raw mut rect) }.is_ok() {
-            let on_top = rect.top <= 4;
-            let x = fallback_winx_x(rect);
-            return if on_top {
-                (x, rect.bottom + 6, 0)
-            } else {
-                (x, rect.top - 6, TPM_ALIGN_BOTTOM)
-            };
+            return fallback_winx_anchor(monitor_edge_for_rect(rect), rect);
         }
     }
     (12, 1000, TPM_ALIGN_BOTTOM)
@@ -1139,17 +1185,9 @@ fn refresh_snapshot(automation: Option<&IUIAutomation>) -> bool {
         if unsafe { GetWindowRect(hwnd, &raw mut tb_rect) }.is_err() {
             continue;
         }
-        let monitor = unsafe { MonitorFromRect(&raw const tb_rect, MONITOR_DEFAULTTONEAREST) };
-        let mut mi = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let on_top = unsafe { GetMonitorInfoW(monitor, &raw mut mi) }.as_bool()
-            && tb_rect.top <= mi.rcMonitor.top + 4;
-
         let mut info = TaskbarInfo {
             rect: tb_rect,
-            on_top,
+            edge: monitor_edge_for_rect(tb_rect),
             ..Default::default()
         };
 
@@ -1211,13 +1249,18 @@ fn refresh_snapshot(automation: Option<&IUIAutomation>) -> bool {
         taskbars.push(info);
     }
 
-    let has_start_rect = taskbars.first().is_some_and(|tb| tb.start_rect.is_some());
+    let all_ready = taskbars
+        .first()
+        .is_some_and(|tb| tb.start_rect.is_some())
+        && taskbars[1..].iter().all(|tb| {
+            tb.start_rect.is_some() || tb.clock_rect.is_some() || !tb.occupied.is_empty()
+        });
     let now = unsafe { GetTickCount64() };
     if let Ok(mut guard) = snapshot_lock().lock() {
         guard.updated_ms = now;
         guard.taskbars = taskbars;
     }
-    has_start_rect
+    all_ready
 }
 
 fn plain_item(id: u32, raw_label: &str) -> MenuEntry {
@@ -1842,29 +1885,80 @@ mod tests {
     }
 
     #[test]
-    fn anchor_for_rect_places_above_bottom_taskbar_and_below_top_taskbar() {
-        let bottom_tb = TaskbarInfo {
-            rect: RECT {
-                left: 0,
-                top: 1392,
-                right: 3440,
-                bottom: 1440,
-            },
-            on_top: false,
-            ..Default::default()
+    fn taskbar_edge_and_anchor_handle_all_four_edges_and_offsets() {
+        let mon = RECT {
+            left: 0,
+            top: 0,
+            right: 3440,
+            bottom: 1440,
         };
-        assert_eq!(anchor_for_rect(&bottom_tb, 1314), (1314, 1386, TPM_ALIGN_BOTTOM));
+        let bottom = RECT {
+            left: 0,
+            top: 1392,
+            right: 3440,
+            bottom: 1440,
+        };
+        let top = RECT {
+            left: 0,
+            top: 0,
+            right: 3440,
+            bottom: 48,
+        };
+        let left = RECT {
+            left: 0,
+            top: 0,
+            right: 48,
+            bottom: 1440,
+        };
+        let right = RECT {
+            left: 3392,
+            top: 0,
+            right: 3440,
+            bottom: 1440,
+        };
 
-        let top_tb = TaskbarInfo {
-            rect: RECT {
-                left: 0,
-                top: 0,
-                right: 3440,
-                bottom: 48,
-            },
-            on_top: true,
-            ..Default::default()
+        assert_eq!(taskbar_edge(bottom, mon), TaskbarEdge::Bottom);
+        assert_eq!(taskbar_edge(top, mon), TaskbarEdge::Top);
+        assert_eq!(taskbar_edge(left, mon), TaskbarEdge::Left);
+        assert_eq!(taskbar_edge(right, mon), TaskbarEdge::Right);
+
+        assert_eq!(
+            anchor_for_edge(TaskbarEdge::Bottom, bottom, 1314, 1410),
+            (1314, 1386, TPM_ALIGN_BOTTOM)
+        );
+        assert_eq!(
+            anchor_for_edge(TaskbarEdge::Top, top, 1314, 24),
+            (1314, 54, 0)
+        );
+        assert_eq!(
+            anchor_for_edge(TaskbarEdge::Left, left, 24, 500),
+            (54, 500, 0)
+        );
+        assert_eq!(
+            anchor_for_edge(TaskbarEdge::Right, right, 3416, 500),
+            (3386, 500, TPM_ALIGN_RIGHT)
+        );
+
+        // Secondary monitor stacked above primary (negative Y coordinates).
+        let upper_mon = RECT {
+            left: 0,
+            top: -1080,
+            right: 1920,
+            bottom: 0,
         };
-        assert_eq!(anchor_for_rect(&top_tb, 1314), (1314, 54, 0));
+        let upper_bottom = RECT {
+            left: 0,
+            top: -48,
+            right: 1920,
+            bottom: 0,
+        };
+        let upper_top = RECT {
+            left: 0,
+            top: -1080,
+            right: 1920,
+            bottom: -1032,
+        };
+        assert_eq!(taskbar_edge(upper_bottom, upper_mon), TaskbarEdge::Bottom);
+        assert_eq!(taskbar_edge(upper_top, upper_mon), TaskbarEdge::Top);
     }
 }

@@ -12,9 +12,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     FindWindowW, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowThreadProcessId, HICON,
     IMAGE_ICON, LR_SHARED, LoadImageW, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, TranslateMessage,
-    WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-    WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+    RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SPI_SETWORKAREA, SetForegroundWindow,
+    TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETTINGCHANGE, WNDCLASSW,
+    WS_OVERLAPPED,
 };
 use windows::core::PCWSTR;
 
@@ -226,9 +227,16 @@ unsafe extern "system" fn tray_wnd_proc(
         let state = unsafe { &*ptr };
         if msg == state.taskbar_created_msg && msg != 0 {
             add_tray_icon(hwnd, state);
+            crate::taskbar_menu::refresh();
             return LRESULT(0);
         }
         match msg {
+            WM_DISPLAYCHANGE => {
+                crate::taskbar_menu::refresh();
+            }
+            WM_SETTINGCHANGE if wparam.0 == SPI_SETWORKAREA.0 as usize => {
+                crate::taskbar_menu::refresh();
+            }
             WM_UPDATE_TRAY => {
                 modify_tray_icon(hwnd, state);
                 return LRESULT(0);
