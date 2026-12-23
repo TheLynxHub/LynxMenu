@@ -42,7 +42,7 @@
     </linearGradient>
   </defs>
 <a href="https://github.com/TheLynxHub/LynxMenu/releases" target="_blank" rel="noopener noreferrer" class="interactive-badge">    <g transform="translate(0, 0)" class="metric-badge" text-rendering="geometricPrecision" shape-rendering="geometricPrecision">
-      <title>Downloads: 26</title>
+      <title>Downloads: 36</title>
       <path d="M 8 0 H 87 L 87 0 V 20 L 87 20 H 8 A 8 8 0 0 1 0 12 V 8 A 8 8 0 0 1 8 0 Z" class="badge-left-bg" />
       <g transform="translate(5, 4)">
         <svg width="12" height="12" viewBox="0 0 24 24" class="badge-left-icon">
@@ -54,7 +54,7 @@
       </g>
       <text x="21" y="10" dominant-baseline="central" class="font-badge badge-left-text" font-size="10.5px" font-weight="700" letter-spacing="0.15px">Downloads</text>
       <path d="M 87 0 H 107 A 8 8 0 0 1 115 8 V 12 A 8 8 0 0 1 107 20 H 87 L 87 20 V 0 L 87 0 Z" fill="url(#lynx-accent)" />
-      <text x="101" y="10" text-anchor="middle" dominant-baseline="central" class="font-badge" font-size="11px" font-weight="600" fill="#ffffff" letter-spacing="0.15px">26</text>
+      <text x="101" y="10" text-anchor="middle" dominant-baseline="central" class="font-badge" font-size="11px" font-weight="600" fill="#ffffff" letter-spacing="0.15px">36</text>
       <rect x="0.5" y="0.5" width="114" height="19" rx="7.5" ry="7.5" fill="none" stroke="var(--badge-border)" stroke-width="1" />
     </g></a>
 </svg>
