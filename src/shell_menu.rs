@@ -10,13 +10,20 @@ use lynxmenu_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{
-    E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, HANDLE, HWND, LPARAM, PROPERTYKEY, WPARAM,
+    CloseHandle, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, FILETIME, HANDLE, HWND, LPARAM,
+    PROPERTYKEY, SYSTEMTIME, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
     GetObjectW, HBITMAP, HDC, HGDIOBJ, ReleaseDC,
 };
-use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
+    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_WRITE_ATTRIBUTES, GetFileAttributesExW, GetFileExInfoStandard, OPEN_EXISTING,
+    SetFileAttributesW, SetFileTime, WIN32_FILE_ATTRIBUTE_DATA,
+};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
@@ -27,7 +34,9 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::{CF_HDROP, IObjectWithSite};
+use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::SystemServices::SFGAO_FOLDER;
+use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET};
 use windows::Win32::UI::Shell::{
@@ -41,6 +50,7 @@ use windows::Win32::UI::Shell::{
     SHGDN_FORPARSING, SHGDN_INFOLDER, SHGDNF, SHGetSetSettings, SHParseDisplayName, SHQUERYRBINFO,
     SHQueryRecycleBinW, SHELLSTATEA, SID_STopLevelBrowser, SIGDN_DESKTOPABSOLUTEPARSING,
     SIGDN_FILESYSPATH, SLGP_RAWPATH, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN,
+    SHCNE_ATTRIBUTES, SHCNE_UPDATEITEM, SHCNF_PATHW, SHChangeNotify,
     SSF_AUTOCHECKSELECT, SSF_MASK, SSF_SHOWALLOBJECTS, SSF_SHOWEXTENSIONS, SSF_SHOWSUPERHIDDEN,
     StrRetToBufW, SVGIO_ALLVIEW, SVGIO_SELECTION, SVSI_DESELECT, SVSI_DESELECTOTHERS, SVSI_EDIT,
     SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT, SVUIA_ACTIVATE_FOCUS, SWC_DESKTOP, SWFO_NEEDDISPATCH,
@@ -133,6 +143,16 @@ pub const CMD_SELECT_INVERT: u32 = 85;
 pub const CMD_SELECT_NONE: u32 = 86;
 pub const CMD_SELECT_SAME_TYPE: u32 = 87;
 
+pub const CMD_ATTR_HIDDEN: u32 = 88;
+pub const CMD_ATTR_SYSTEM: u32 = 89;
+pub const CMD_ATTR_READONLY: u32 = 90;
+pub const CMD_ATTR_ARCHIVE: u32 = 91;
+pub const CMD_ATTR_TOUCH: u32 = 92;
+pub const CMD_ATTR_COPY_CREATED: u32 = 93;
+pub const CMD_ATTR_COPY_MODIFIED: u32 = 94;
+pub const CMD_ATTR_COPY_ACCESSED: u32 = 95;
+pub const CMD_ATTR_COPY_SIZE: u32 = 96;
+
 pub const CMD_NEW_TYPE_BASE: u32 = 0x2000;
 pub const CMD_NEW_TYPE_END: u32 = 0x2FFF;
 
@@ -200,6 +220,49 @@ static EXTRA_COPY_PATH_SUBMENU: AtomicBool = AtomicBool::new(false);
 static EXTRA_COPY_PATH_DEFAULT: AtomicU8 = AtomicU8::new(0);
 static EXTRA_COPY_PATH_DEV_FORMATS: AtomicBool = AtomicBool::new(false);
 static EXTRA_QUICK_SELECT: AtomicU8 = AtomicU8::new(0);
+static EXTRA_FILE_ATTRS: AtomicU8 = AtomicU8::new(0);
+
+const FILE_ATTRS_ENABLED: u8 = 1 << 0;
+const FILE_ATTRS_DATES: u8 = 1 << 1;
+const FILE_ATTRS_TOUCH: u8 = 1 << 2;
+const FILE_ATTRS_SIZE: u8 = 1 << 3;
+const MAX_ATTR_INSPECT: usize = 64;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FileAttrOptions {
+    enabled: bool,
+    dates: bool,
+    touch: bool,
+    size: bool,
+}
+
+impl FileAttrOptions {
+    fn from_bits(bits: u8) -> Self {
+        Self {
+            enabled: (bits & FILE_ATTRS_ENABLED) != 0,
+            dates: (bits & FILE_ATTRS_DATES) != 0,
+            touch: (bits & FILE_ATTRS_TOUCH) != 0,
+            size: (bits & FILE_ATTRS_SIZE) != 0,
+        }
+    }
+}
+
+pub fn set_extra_file_attrs(enabled: bool, dates: bool, touch: bool, size: bool) {
+    let mut bits = 0u8;
+    if enabled {
+        bits |= FILE_ATTRS_ENABLED;
+    }
+    if dates {
+        bits |= FILE_ATTRS_DATES;
+    }
+    if touch {
+        bits |= FILE_ATTRS_TOUCH;
+    }
+    if size {
+        bits |= FILE_ATTRS_SIZE;
+    }
+    EXTRA_FILE_ATTRS.store(bits, Ordering::Release);
+}
 
 const QUICK_SELECT_ENABLED: u8 = 1 << 0;
 const QUICK_SELECT_INLINE: u8 = 1 << 1;
@@ -1416,6 +1479,8 @@ fn build_menu_with_hoisted_mode(
             target.is_desktop,
             sel_opts,
         );
+        let attr_opts = FileAttrOptions::from_bits(EXTRA_FILE_ATTRS.load(Ordering::Acquire));
+        append_file_attrs_submenu(&mut entries, &target.selected, attr_opts);
     }
 
     entries.push(item(
@@ -1841,6 +1906,15 @@ pub fn execute_action(
         CMD_VIEW_CHECKBOXES => toggle_shell_state_bit(SSF_AUTOCHECKSELECT, SS_AUTO_CHECK_SELECT, true),
         CMD_VIEW_EXTRA_LARGE..=CMD_SORT_DESC => backend.apply_view_cmd(target.clone(), id),
         CMD_SELECT_ALL..=CMD_SELECT_SAME_TYPE => backend.apply_view_cmd(target.clone(), id),
+        CMD_ATTR_HIDDEN => toggle_file_attribute(target, FILE_ATTRIBUTE_HIDDEN.0),
+        CMD_ATTR_SYSTEM => toggle_file_attribute(target, FILE_ATTRIBUTE_SYSTEM.0),
+        CMD_ATTR_READONLY => toggle_file_attribute(target, FILE_ATTRIBUTE_READONLY.0),
+        CMD_ATTR_ARCHIVE => toggle_file_attribute(target, FILE_ATTRIBUTE_ARCHIVE.0),
+        CMD_ATTR_TOUCH => touch_selected_modified(target),
+        CMD_ATTR_COPY_CREATED | CMD_ATTR_COPY_MODIFIED | CMD_ATTR_COPY_ACCESSED => {
+            copy_file_timestamp(target, id);
+        }
+        CMD_ATTR_COPY_SIZE => copy_selected_size(target),
         _ => {}
     }
 }
@@ -2699,6 +2773,379 @@ fn matches_same_type(is_folder: bool, name: &str, filter: &SameTypeFilter) -> bo
                     .is_some_and(|e| e.eq_ignore_ascii_case(ext))
         }
         SameTypeFilter::NoExtension => !is_folder && Path::new(name).extension().is_none(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct FileAttrSummary {
+    inspected: usize,
+    all_mask: u32,
+    file_count: usize,
+    total_file_bytes: u64,
+    single_created: Option<FILETIME>,
+    single_modified: Option<FILETIME>,
+    single_accessed: Option<FILETIME>,
+}
+
+fn read_file_attr_data(path: &Path) -> Option<WIN32_FILE_ATTRIBUTE_DATA> {
+    let wide = wide_null(&path.to_string_lossy());
+    let mut data = WIN32_FILE_ATTRIBUTE_DATA::default();
+    unsafe {
+        GetFileAttributesExW(
+            PCWSTR(wide.as_ptr()),
+            GetFileExInfoStandard,
+            (&raw mut data).cast(),
+        )
+        .ok()?;
+    }
+    Some(data)
+}
+
+fn inspect_file_attrs(selected: &[PathBuf]) -> FileAttrSummary {
+    if selected.is_empty() || selected.len() > MAX_ATTR_INSPECT {
+        return FileAttrSummary::default();
+    }
+    let mut summary = FileAttrSummary {
+        all_mask: u32::MAX,
+        ..Default::default()
+    };
+    for (idx, path) in selected.iter().enumerate() {
+        let Some(data) = read_file_attr_data(path) else {
+            continue;
+        };
+        summary.inspected += 1;
+        summary.all_mask &= data.dwFileAttributes;
+        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) == 0 {
+            summary.file_count += 1;
+            let bytes = ((data.nFileSizeHigh as u64) << 32) | (data.nFileSizeLow as u64);
+            summary.total_file_bytes = summary.total_file_bytes.saturating_add(bytes);
+        }
+        if idx == 0 && selected.len() == 1 {
+            summary.single_created = Some(data.ftCreationTime);
+            summary.single_modified = Some(data.ftLastWriteTime);
+            summary.single_accessed = Some(data.ftLastAccessTime);
+        }
+    }
+    if summary.inspected == 0 {
+        summary.all_mask = 0;
+    }
+    summary
+}
+
+fn format_filetime_local(ft: FILETIME) -> Option<String> {
+    if ft.dwLowDateTime == 0 && ft.dwHighDateTime == 0 {
+        return None;
+    }
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    unsafe {
+        FileTimeToSystemTime(&ft, &raw mut utc).ok()?;
+        SystemTimeToTzSpecificLocalTime(None, &utc, &raw mut local).ok()?;
+    }
+    Some(format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond
+    ))
+}
+
+fn format_bytes_with_commas(bytes: u64) -> String {
+    let digits = bytes.to_string();
+    let len = digits.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (len - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn format_file_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0usize;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else if value >= 100.0 {
+        format!("{value:.0} {}", UNITS[unit])
+    } else if value >= 10.0 {
+        format!("{value:.1} {}", UNITS[unit])
+    } else {
+        format!("{value:.2} {}", UNITS[unit])
+    }
+}
+
+fn format_size_clipboard(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{} bytes", format_bytes_with_commas(bytes))
+    } else {
+        format!(
+            "{} ({} bytes)",
+            format_file_size(bytes),
+            format_bytes_with_commas(bytes)
+        )
+    }
+}
+
+fn next_toggled_attr(all_have_flag: bool, current: u32, flag: u32) -> u32 {
+    if all_have_flag {
+        current & !flag
+    } else {
+        current | flag
+    }
+}
+
+fn build_file_attrs_submenu_from_summary(
+    selected: &[PathBuf],
+    opts: FileAttrOptions,
+    summary: FileAttrSummary,
+) -> Option<MenuEntry> {
+    if !opts.enabled || selected.is_empty() || selected.iter().any(|p| p.parent().is_none()) {
+        return None;
+    }
+    let s = crate::i18n::active_language().strings();
+    let has_flag = |flag: u32| summary.inspected > 0 && (summary.all_mask & flag) != 0;
+
+    let mut children = vec![
+        view_item(
+            CMD_ATTR_HIDDEN,
+            s.menu_attr_hidden,
+            None,
+            has_flag(FILE_ATTRIBUTE_HIDDEN.0),
+            false,
+            "sliders-horizontal",
+        ),
+        view_item(
+            CMD_ATTR_SYSTEM,
+            s.menu_attr_system,
+            None,
+            has_flag(FILE_ATTRIBUTE_SYSTEM.0),
+            false,
+            "important",
+        ),
+        view_item(
+            CMD_ATTR_READONLY,
+            s.menu_attr_readonly,
+            None,
+            has_flag(FILE_ATTRIBUTE_READONLY.0),
+            false,
+            "file",
+        ),
+        view_item(
+            CMD_ATTR_ARCHIVE,
+            s.menu_attr_archive,
+            None,
+            has_flag(FILE_ATTRIBUTE_ARCHIVE.0),
+            false,
+            "folder-archive",
+        ),
+    ];
+
+    let mut info_rows = Vec::new();
+    if opts.size && summary.file_count > 0 {
+        let label = if selected.len() == 1 {
+            s.menu_attr_size.to_string()
+        } else {
+            s.menu_attr_files_size_tpl
+                .replace("{count}", &summary.file_count.to_string())
+        };
+        info_rows.push(item(
+            CMD_ATTR_COPY_SIZE,
+            &label,
+            Some(&format_file_size(summary.total_file_bytes)),
+            false,
+            "file-text",
+        ));
+    }
+    if opts.dates && selected.len() == 1 {
+        if let Some(created) = summary.single_created.and_then(format_filetime_local) {
+            info_rows.push(item(
+                CMD_ATTR_COPY_CREATED,
+                s.menu_attr_created,
+                Some(&created),
+                false,
+                "clock",
+            ));
+        }
+        if let Some(modified) = summary.single_modified.and_then(format_filetime_local) {
+            info_rows.push(item(
+                CMD_ATTR_COPY_MODIFIED,
+                s.menu_attr_modified,
+                Some(&modified),
+                false,
+                "clock",
+            ));
+        }
+        if let Some(accessed) = summary.single_accessed.and_then(format_filetime_local) {
+            info_rows.push(item(
+                CMD_ATTR_COPY_ACCESSED,
+                s.menu_attr_accessed,
+                Some(&accessed),
+                false,
+                "clock",
+            ));
+        }
+    }
+    if !info_rows.is_empty() {
+        children.push(MenuEntry::Separator);
+        children.extend(info_rows);
+    }
+
+    if opts.touch {
+        children.push(MenuEntry::Separator);
+        children.push(item(
+            CMD_ATTR_TOUCH,
+            s.menu_attr_touch,
+            None,
+            false,
+            "refresh-cw",
+        ));
+    }
+
+    Some(MenuEntry::Submenu {
+        label: s.menu_attr_submenu.into(),
+        disabled: false,
+        icon: Some(MenuIcon::Named("sliders-horizontal".into())),
+        mnemonic: None,
+        children,
+    })
+}
+
+fn append_file_attrs_submenu(
+    entries: &mut Vec<MenuEntry>,
+    selected: &[PathBuf],
+    opts: FileAttrOptions,
+) {
+    if !opts.enabled || selected.is_empty() || selected.iter().any(|p| p.parent().is_none()) {
+        return;
+    }
+    let summary = inspect_file_attrs(selected);
+    if let Some(submenu) = build_file_attrs_submenu_from_summary(selected, opts, summary) {
+        entries.push(submenu);
+    }
+}
+
+fn toggle_file_attribute_paths(paths: &[PathBuf], flag: u32) -> usize {
+    let mut current: Vec<(Vec<u16>, u32)> = Vec::with_capacity(paths.len());
+    let mut all_have = true;
+    for path in paths {
+        let wide = wide_null(&path.to_string_lossy());
+        let mut data = WIN32_FILE_ATTRIBUTE_DATA::default();
+        let ok = unsafe {
+            GetFileAttributesExW(
+                PCWSTR(wide.as_ptr()),
+                GetFileExInfoStandard,
+                (&raw mut data).cast(),
+            )
+            .is_ok()
+        };
+        if !ok {
+            continue;
+        }
+        if (data.dwFileAttributes & flag) == 0 {
+            all_have = false;
+        }
+        current.push((wide, data.dwFileAttributes));
+    }
+    if current.is_empty() {
+        return 0;
+    }
+    let mut updated = 0usize;
+    for (wide, attrs) in current {
+        let next = next_toggled_attr(all_have, attrs, flag);
+        if next != attrs
+            && unsafe { SetFileAttributesW(PCWSTR(wide.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(next)) }
+                .is_ok()
+        {
+            updated += 1;
+        }
+    }
+    updated
+}
+
+fn notify_paths_changed(paths: &[PathBuf], event: windows::Win32::UI::Shell::SHCNE_ID) {
+    for path in paths.iter().take(MAX_ATTR_INSPECT) {
+        let wide = wide_null(&path.to_string_lossy());
+        unsafe {
+            SHChangeNotify(event, SHCNF_PATHW, Some(wide.as_ptr().cast()), None);
+        }
+    }
+}
+
+fn toggle_file_attribute(target: &ExplorerTarget, flag: u32) {
+    if toggle_file_attribute_paths(&target.selected, flag) > 0 {
+        if target.selected.len() <= MAX_ATTR_INSPECT {
+            notify_paths_changed(&target.selected, SHCNE_ATTRIBUTES);
+        } else {
+            send_explorer_cmd(target, FCIDM_SHVIEW_REFRESH);
+        }
+    }
+}
+
+fn touch_modified_paths(paths: &[PathBuf]) -> usize {
+    let now = unsafe { GetSystemTimeAsFileTime() };
+    let mut updated = 0usize;
+    for path in paths {
+        let wide = wide_null(&path.to_string_lossy());
+        let handle = unsafe {
+            CreateFileW(
+                PCWSTR(wide.as_ptr()),
+                FILE_WRITE_ATTRIBUTES.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                None,
+            )
+        };
+        let Ok(handle) = handle else {
+            continue;
+        };
+        if unsafe { SetFileTime(handle, None, None, Some(&now)) }.is_ok() {
+            updated += 1;
+        }
+        let _ = unsafe { CloseHandle(handle) };
+    }
+    updated
+}
+
+fn touch_selected_modified(target: &ExplorerTarget) {
+    if touch_modified_paths(&target.selected) > 0 {
+        if target.selected.len() <= MAX_ATTR_INSPECT {
+            notify_paths_changed(&target.selected, SHCNE_UPDATEITEM);
+        } else {
+            send_explorer_cmd(target, FCIDM_SHVIEW_REFRESH);
+        }
+    }
+}
+
+fn copy_file_timestamp(target: &ExplorerTarget, cmd: u32) {
+    let Some(path) = target.selected.first() else {
+        return;
+    };
+    let Some(data) = read_file_attr_data(path) else {
+        return;
+    };
+    let ft = match cmd {
+        CMD_ATTR_COPY_CREATED => data.ftCreationTime,
+        CMD_ATTR_COPY_MODIFIED => data.ftLastWriteTime,
+        CMD_ATTR_COPY_ACCESSED => data.ftLastAccessTime,
+        _ => return,
+    };
+    if let Some(formatted) = format_filetime_local(ft) {
+        set_clipboard_text(&formatted);
+    }
+}
+
+fn copy_selected_size(target: &ExplorerTarget) {
+    let summary = inspect_file_attrs(&target.selected);
+    if summary.file_count > 0 {
+        set_clipboard_text(&format_size_clipboard(summary.total_file_bytes));
     }
 }
 
@@ -5134,6 +5581,129 @@ mod tests {
         assert!(desktop_on.contains(&CMD_VIEW_FILE_EXTENSIONS));
         assert!(desktop_on.contains(&CMD_VIEW_SYSTEM_FILES));
         assert!(!desktop_on.contains(&CMD_VIEW_CHECKBOXES));
+    }
+
+    #[test]
+    fn file_attrs_formatting_rules_and_roundtrip() {
+        assert_eq!(format_file_size(0), "0 B");
+        assert_eq!(format_file_size(886), "886 B");
+        assert_eq!(format_file_size(1536), "1.50 KB");
+        assert_eq!(format_file_size(15 * 1024), "15.0 KB");
+        assert_eq!(format_file_size(150 * 1024 * 1024), "150 MB");
+        assert_eq!(format_bytes_with_commas(1_234_567), "1,234,567");
+        assert_eq!(format_size_clipboard(512), "512 bytes");
+        assert_eq!(format_size_clipboard(1536), "1.50 KB (1,536 bytes)");
+
+        assert_eq!(
+            next_toggled_attr(false, FILE_ATTRIBUTE_ARCHIVE.0, FILE_ATTRIBUTE_HIDDEN.0),
+            FILE_ATTRIBUTE_ARCHIVE.0 | FILE_ATTRIBUTE_HIDDEN.0
+        );
+        assert_eq!(
+            next_toggled_attr(
+                true,
+                FILE_ATTRIBUTE_ARCHIVE.0 | FILE_ATTRIBUTE_HIDDEN.0,
+                FILE_ATTRIBUTE_HIDDEN.0
+            ),
+            FILE_ATTRIBUTE_ARCHIVE.0
+        );
+
+        let opts = FileAttrOptions {
+            enabled: true,
+            dates: true,
+            touch: true,
+            size: true,
+        };
+        let ft = FILETIME {
+            dwLowDateTime: 0x1000_0000,
+            dwHighDateTime: 0x01DB_0000,
+        };
+        let summary = FileAttrSummary {
+            inspected: 1,
+            all_mask: FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_ARCHIVE.0,
+            file_count: 1,
+            total_file_bytes: 2048,
+            single_created: Some(ft),
+            single_modified: Some(ft),
+            single_accessed: Some(ft),
+        };
+        assert!(build_file_attrs_submenu_from_summary(&[], opts, summary).is_none());
+        assert!(
+            build_file_attrs_submenu_from_summary(&[PathBuf::from(r"C:\")], opts, summary)
+                .is_none()
+        );
+        let Some(MenuEntry::Submenu { children, .. }) = build_file_attrs_submenu_from_summary(
+            &[PathBuf::from(r"C:\test\a.txt")],
+            opts,
+            summary,
+        ) else {
+            panic!("expected attributes submenu");
+        };
+        assert!(children.iter().any(|e| matches!(
+            e,
+            MenuEntry::Item {
+                id: CMD_ATTR_HIDDEN,
+                checked: true,
+                ..
+            }
+        )));
+        assert!(children.iter().any(|e| matches!(
+            e,
+            MenuEntry::Item {
+                id: CMD_ATTR_READONLY,
+                checked: false,
+                ..
+            }
+        )));
+        assert!(
+            children
+                .iter()
+                .any(|e| matches!(e, MenuEntry::Item { id: CMD_ATTR_COPY_SIZE, .. }))
+        );
+        assert!(
+            children
+                .iter()
+                .any(|e| matches!(e, MenuEntry::Item { id: CMD_ATTR_COPY_CREATED, .. }))
+        );
+        assert!(
+            children
+                .iter()
+                .any(|e| matches!(e, MenuEntry::Item { id: CMD_ATTR_TOUCH, .. }))
+        );
+
+        let multi = vec![
+            PathBuf::from(r"C:\test\a.txt"),
+            PathBuf::from(r"C:\test\b.txt"),
+        ];
+        let Some(MenuEntry::Submenu {
+            children: multi_children,
+            ..
+        }) = build_file_attrs_submenu_from_summary(&multi, opts, FileAttrSummary { file_count: 2, ..summary })
+        else {
+            panic!("expected multi attributes submenu");
+        };
+        assert!(
+            !multi_children
+                .iter()
+                .any(|e| matches!(e, MenuEntry::Item { id: CMD_ATTR_COPY_CREATED, .. }))
+        );
+        assert!(
+            multi_children
+                .iter()
+                .any(|e| matches!(e, MenuEntry::Item { id: CMD_ATTR_COPY_SIZE, .. }))
+        );
+
+        let temp_dir = std::env::temp_dir().join(format!("lynxmenu_attr_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let file_a = temp_dir.join("a.txt");
+        std::fs::write(&file_a, b"hello").unwrap();
+        let before = read_file_attr_data(&file_a).unwrap().dwFileAttributes;
+        assert_eq!(toggle_file_attribute_paths(&[file_a.clone()], FILE_ATTRIBUTE_HIDDEN.0), 1);
+        let after = read_file_attr_data(&file_a).unwrap().dwFileAttributes;
+        assert_ne!(before & FILE_ATTRIBUTE_HIDDEN.0, after & FILE_ATTRIBUTE_HIDDEN.0);
+        assert_eq!(toggle_file_attribute_paths(&[file_a.clone()], FILE_ATTRIBUTE_HIDDEN.0), 1);
+        assert_eq!(touch_modified_paths(&[file_a.clone(), temp_dir.clone()]), 2);
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]

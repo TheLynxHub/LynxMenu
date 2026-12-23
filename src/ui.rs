@@ -1738,6 +1738,65 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         );
     }
 
+    let mut attr_rows = vec![
+        setting_row(
+            s.extra_attr_title,
+            s.extra_attr_desc,
+            HeroSwitch::new("extra-file-attributes")
+                .checked(app.extra_features.file_attributes)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_extra_file_attributes(*next, cx);
+                })),
+            theme,
+            rtl,
+        )
+        .into_any_element(),
+    ];
+    if app.extra_features.file_attributes {
+        attr_rows.push(
+            setting_row(
+                s.extra_attr_dates_title,
+                s.extra_attr_dates_desc,
+                HeroSwitch::new("extra-file-attributes-dates")
+                    .checked(app.extra_features.file_attributes_dates)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_file_attributes_dates(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        attr_rows.push(
+            setting_row(
+                s.extra_attr_touch_title,
+                s.extra_attr_touch_desc,
+                HeroSwitch::new("extra-file-attributes-touch")
+                    .checked(app.extra_features.file_attributes_touch)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_file_attributes_touch(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        attr_rows.push(
+            setting_row(
+                s.extra_attr_size_title,
+                s.extra_attr_size_desc,
+                HeroSwitch::new("extra-file-attributes-size")
+                    .checked(app.extra_features.file_attributes_size)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_file_attributes_size(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+    }
+
     v_flex()
         .w_full()
         .gap_6()
@@ -1758,6 +1817,13 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         .child(settings_card(
             s.card_extra_select,
             select_rows,
+            theme,
+            rtl,
+            app.window_opacity,
+        ))
+        .child(settings_card(
+            s.card_extra_attr,
+            attr_rows,
             theme,
             rtl,
             app.window_opacity,

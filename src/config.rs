@@ -608,6 +608,10 @@ pub struct ExtraFeatures {
     pub quick_select_style: SelectMenuStyle,
     pub quick_select_same_type: bool,
     pub quick_select_desktop: bool,
+    pub file_attributes: bool,
+    pub file_attributes_dates: bool,
+    pub file_attributes_touch: bool,
+    pub file_attributes_size: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1543,6 +1547,10 @@ mod tests {
                 quick_select_style: SelectMenuStyle::Inline,
                 quick_select_same_type: true,
                 quick_select_desktop: true,
+                file_attributes: true,
+                file_attributes_dates: true,
+                file_attributes_touch: true,
+                file_attributes_size: true,
             },
             auto_startup: false,
             start_in_tray: false,

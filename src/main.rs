@@ -1957,6 +1957,55 @@ impl LynxMenuApp {
         cx.notify();
     }
 
+    fn sync_extra_file_attrs(&self) {
+        shell_menu::set_extra_file_attrs(
+            self.extra_features.file_attributes,
+            self.extra_features.file_attributes_dates,
+            self.extra_features.file_attributes_touch,
+            self.extra_features.file_attributes_size,
+        );
+    }
+
+    pub(crate) fn toggle_extra_file_attributes(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.file_attributes = next;
+        self.config.extra_features.file_attributes = next;
+        let _ = self.config.save();
+        self.sync_extra_file_attrs();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_file_attributes_dates(
+        &mut self,
+        next: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.extra_features.file_attributes_dates = next;
+        self.config.extra_features.file_attributes_dates = next;
+        let _ = self.config.save();
+        self.sync_extra_file_attrs();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_file_attributes_touch(
+        &mut self,
+        next: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.extra_features.file_attributes_touch = next;
+        self.config.extra_features.file_attributes_touch = next;
+        let _ = self.config.save();
+        self.sync_extra_file_attrs();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_file_attributes_size(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.file_attributes_size = next;
+        self.config.extra_features.file_attributes_size = next;
+        let _ = self.config.save();
+        self.sync_extra_file_attrs();
+        cx.notify();
+    }
+
     pub(crate) fn toggle_adapt_accent(&mut self, next: bool, cx: &mut Context<Self>) {
         self.adapt_accent = next;
         self.config.adapt_accent = next;
@@ -2605,6 +2654,7 @@ impl LynxMenuApp {
         self.extra_features = self.config.extra_features;
         self.sync_extra_view_toggles();
         self.sync_extra_quick_select();
+        self.sync_extra_file_attrs();
         shell_menu::set_extra_copy_path(
             self.extra_features.copy_path_submenu,
             self.extra_features.copy_path_default,
@@ -2904,6 +2954,12 @@ fn main() {
         cfg.extra_features.quick_select_style,
         cfg.extra_features.quick_select_same_type,
         cfg.extra_features.quick_select_desktop,
+    );
+    shell_menu::set_extra_file_attrs(
+        cfg.extra_features.file_attributes,
+        cfg.extra_features.file_attributes_dates,
+        cfg.extra_features.file_attributes_touch,
+        cfg.extra_features.file_attributes_size,
     );
     let start_in_tray = cfg.start_in_tray && !post_update_restart;
     let initial_theme = cfg.theme;
