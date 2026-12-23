@@ -1999,6 +1999,97 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         );
     }
 
+    let mut tb_power_rows = vec![
+        setting_row(
+            s.extra_tb_power_title,
+            s.extra_tb_power_desc,
+            HeroSwitch::new("extra-taskbar-power-actions")
+                .checked(app.extra_features.taskbar_power_actions)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_extra_taskbar_power_actions(*next, cx);
+                })),
+            theme,
+            rtl,
+        )
+        .into_any_element(),
+    ];
+    if app.extra_features.taskbar_power_actions {
+        tb_power_rows.push(
+            setting_row(
+                s.extra_tb_window_actions_title,
+                s.extra_tb_window_actions_desc,
+                HeroSwitch::new("extra-taskbar-window-actions")
+                    .checked(app.extra_features.taskbar_window_actions)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_taskbar_window_actions(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        if app.extra_features.taskbar_window_actions {
+            tb_power_rows.push(
+                setting_row(
+                    s.extra_tb_window_submenu_title,
+                    s.extra_tb_window_submenu_desc,
+                    HeroSwitch::new("extra-taskbar-window-submenu")
+                        .checked(app.extra_features.taskbar_window_submenu)
+                        .on_change(cx.listener(|this, next, _, cx| {
+                            this.toggle_extra_taskbar_window_submenu(*next, cx);
+                        })),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
+            );
+        }
+        tb_power_rows.push(
+            setting_row(
+                s.extra_tb_restart_explorer_title,
+                s.extra_tb_restart_explorer_desc,
+                HeroSwitch::new("extra-taskbar-restart-explorer")
+                    .checked(app.extra_features.taskbar_restart_explorer)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_taskbar_restart_explorer(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        if app.extra_features.taskbar_restart_explorer {
+            tb_power_rows.push(
+                setting_row(
+                    s.extra_tb_restart_always_title,
+                    s.extra_tb_restart_always_desc,
+                    HeroSwitch::new("extra-taskbar-restart-explorer-always")
+                        .checked(app.extra_features.taskbar_restart_explorer_always)
+                        .on_change(cx.listener(|this, next, _, cx| {
+                            this.toggle_extra_taskbar_restart_explorer_always(*next, cx);
+                        })),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
+            );
+        }
+        tb_power_rows.push(
+            setting_row(
+                s.extra_tb_power_group_title,
+                s.extra_tb_power_group_desc,
+                HeroSwitch::new("extra-taskbar-power-group")
+                    .checked(app.extra_features.taskbar_power_group)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_taskbar_power_group(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+    }
+
     v_flex()
         .w_full()
         .gap_6()
@@ -2040,6 +2131,13 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         .child(settings_card(
             s.card_extra_go_to,
             go_to_rows,
+            theme,
+            rtl,
+            app.window_opacity,
+        ))
+        .child(settings_card(
+            s.card_extra_taskbar_power,
+            tb_power_rows,
             theme,
             rtl,
             app.window_opacity,

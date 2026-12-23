@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use lynxmenu_protocol::{
@@ -43,9 +43,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{
-    DROPFILES, IFolderView2, IPersistFolder2, IShellBrowser, IShellItem, IShellWindows,
-    IWebBrowser2, SHCreateItemFromIDList, SID_STopLevelBrowser, SIGDN_DESKTOPABSOLUTEPARSING,
-    SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, ShellExecuteW, ShellWindows,
+    DROPFILES, IFolderView2, IPersistFolder2, IShellBrowser, IShellDispatch4, IShellItem,
+    IShellWindows, IWebBrowser2, SHCreateItemFromIDList, SID_STopLevelBrowser,
+    SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, Shell as ShellClsid,
+    ShellExecuteW, ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, EnumWindows, FindWindowExW,
@@ -214,6 +215,55 @@ const HOVER_REFRESH_THROTTLE_MS: u64 = 150;
 
 pub const CMD_TASKBAR_TASKMGR: u32 = 1;
 pub const CMD_TASKBAR_SETTINGS: u32 = 2;
+
+const CMD_TB_WIN_CASCADE: u32 = 30;
+const CMD_TB_WIN_TILE_H: u32 = 31;
+const CMD_TB_WIN_TILE_V: u32 = 32;
+const CMD_TB_WIN_MINIMIZE_ALL: u32 = 33;
+const CMD_TB_WIN_UNDO_MINIMIZE: u32 = 34;
+const CMD_TB_WIN_SHOW_DESKTOP: u32 = 35;
+const CMD_TB_RESTART_EXPLORER: u32 = 36;
+const CMD_TB_POWER_LOCK: u32 = 37;
+const CMD_TB_POWER_SLEEP: u32 = 38;
+const CMD_TB_POWER_END_UNRESPONSIVE: u32 = 39;
+
+static EXTRA_TASKBAR_POWER: AtomicU8 = AtomicU8::new(0);
+const TB_POWER_ENABLED: u8 = 1 << 0;
+const TB_POWER_WINDOWS: u8 = 1 << 1;
+const TB_POWER_WIN_SUBMENU: u8 = 1 << 2;
+const TB_POWER_RESTART_EXP: u8 = 1 << 3;
+const TB_POWER_RESTART_ALWAYS: u8 = 1 << 4;
+const TB_POWER_GROUP: u8 = 1 << 5;
+
+pub fn set_extra_taskbar_power(
+    enabled: bool,
+    window_actions: bool,
+    window_submenu: bool,
+    restart_explorer: bool,
+    restart_explorer_always: bool,
+    power_group: bool,
+) {
+    let mut bits = 0u8;
+    if enabled {
+        bits |= TB_POWER_ENABLED;
+    }
+    if window_actions {
+        bits |= TB_POWER_WINDOWS;
+    }
+    if window_submenu {
+        bits |= TB_POWER_WIN_SUBMENU;
+    }
+    if restart_explorer {
+        bits |= TB_POWER_RESTART_EXP;
+    }
+    if restart_explorer_always {
+        bits |= TB_POWER_RESTART_ALWAYS;
+    }
+    if power_group {
+        bits |= TB_POWER_GROUP;
+    }
+    EXTRA_TASKBAR_POWER.store(bits, Ordering::Release);
+}
 
 const CMD_CLOCK_DATE_TIME: u32 = 1;
 const CMD_CLOCK_NOTIFICATIONS: u32 = 2;
@@ -1854,7 +1904,27 @@ fn simple_menu_request(x: i32, y: i32, tpm_align: u32, items: Vec<MenuEntry>) ->
     }
 }
 
+fn is_shift_held() -> bool {
+    unsafe { (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 }
+}
+
 pub fn build_taskbar_request(x: i32, y: i32, tpm_align: u32) -> MenuRequest {
+    build_taskbar_request_with(
+        x,
+        y,
+        tpm_align,
+        is_shift_held(),
+        EXTRA_TASKBAR_POWER.load(Ordering::Acquire),
+    )
+}
+
+fn build_taskbar_request_with(
+    x: i32,
+    y: i32,
+    tpm_align: u32,
+    shift_held: bool,
+    flags: u8,
+) -> MenuRequest {
     let s = crate::i18n::active_language().strings();
     let mut items = vec![
         icon_item(CMD_TASKBAR_TASKMGR, s.winx_task_manager, "monitor"),
@@ -1863,6 +1933,56 @@ pub fn build_taskbar_request(x: i32, y: i32, tpm_align: u32) -> MenuRequest {
     if let Some(go_to) = crate::shell_menu::build_go_to_submenu(true) {
         items.push(MenuEntry::Separator);
         items.push(go_to);
+    }
+    if (flags & TB_POWER_ENABLED) != 0 {
+        if (flags & TB_POWER_WINDOWS) != 0 {
+            let win_items = vec![
+                icon_item(CMD_TB_WIN_CASCADE, s.menu_tb_cascade, "layout-grid"),
+                icon_item(CMD_TB_WIN_TILE_H, s.menu_tb_tile_h, "rows-3"),
+                icon_item(CMD_TB_WIN_TILE_V, s.menu_tb_tile_v, "layout-dashboard"),
+                MenuEntry::Separator,
+                icon_item(CMD_TB_WIN_MINIMIZE_ALL, s.menu_tb_minimize_all, "minimize-2"),
+                icon_item(CMD_TB_WIN_UNDO_MINIMIZE, s.menu_tb_undo_minimize, "undo-2"),
+                icon_item(CMD_TB_WIN_SHOW_DESKTOP, s.show_desktop, "monitor"),
+            ];
+            items.push(MenuEntry::Separator);
+            if (flags & TB_POWER_WIN_SUBMENU) != 0 {
+                items.push(MenuEntry::Submenu {
+                    label: s.menu_tb_windows.into(),
+                    disabled: false,
+                    icon: Some(MenuIcon::Named("app-window".into())),
+                    mnemonic: None,
+                    children: win_items,
+                });
+            } else {
+                items.extend(win_items);
+            }
+        }
+        if (flags & TB_POWER_GROUP) != 0 {
+            items.push(MenuEntry::Separator);
+            items.push(MenuEntry::Submenu {
+                label: s.menu_tb_power.into(),
+                disabled: false,
+                icon: Some(MenuIcon::Named("sliders-horizontal".into())),
+                mnemonic: None,
+                children: vec![
+                    icon_item(CMD_TB_POWER_LOCK, s.menu_tb_lock, "ban"),
+                    icon_item(CMD_TB_POWER_SLEEP, s.winx_sleep, "clock"),
+                    MenuEntry::Separator,
+                    icon_item(CMD_TB_POWER_END_UNRESPONSIVE, s.menu_tb_end_unresponsive, "x"),
+                ],
+            });
+        }
+        let show_restart = (flags & TB_POWER_RESTART_EXP) != 0
+            && (shift_held || (flags & TB_POWER_RESTART_ALWAYS) != 0);
+        if show_restart {
+            items.push(MenuEntry::Separator);
+            items.push(icon_item(
+                CMD_TB_RESTART_EXPLORER,
+                s.menu_tb_restart_explorer,
+                "refresh-cw",
+            ));
+        }
     }
     simple_menu_request(x, y, tpm_align, items)
 }
@@ -2487,6 +2607,52 @@ pub fn execute_menu_command(
         (TaskbarMenuKind::Taskbar | TaskbarMenuKind::ShowDesktop, CMD_TASKBAR_SETTINGS) => {
             shell_exec("open", "ms-settings:taskbar", None);
         }
+        (TaskbarMenuKind::Taskbar, CMD_TB_WIN_CASCADE) => {
+            arrange_windows(WindowArrange::Cascade);
+        }
+        (TaskbarMenuKind::Taskbar, CMD_TB_WIN_TILE_H) => {
+            arrange_windows(WindowArrange::TileHorizontal);
+        }
+        (TaskbarMenuKind::Taskbar, CMD_TB_WIN_TILE_V) => {
+            arrange_windows(WindowArrange::TileVertical);
+        }
+        (TaskbarMenuKind::Taskbar, CMD_TB_WIN_MINIMIZE_ALL) => {
+            shell_dispatch_action(ShellDispatchAction::MinimizeAll);
+        }
+        (TaskbarMenuKind::Taskbar, CMD_TB_WIN_UNDO_MINIMIZE) => {
+            shell_dispatch_action(ShellDispatchAction::UndoMinimizeAll);
+        }
+        (TaskbarMenuKind::Taskbar, CMD_TB_WIN_SHOW_DESKTOP) => {
+            shell_dispatch_action(ShellDispatchAction::ToggleDesktop);
+        }
+        (TaskbarMenuKind::Taskbar, CMD_TB_RESTART_EXPLORER) => {
+            std::thread::spawn(|| {
+                if crate::registry::restart_explorer().is_ok() {
+                    crate::explorer_attach::poke();
+                    refresh();
+                }
+            });
+        }
+        (TaskbarMenuKind::Taskbar, CMD_TB_POWER_LOCK) => {
+            #[link(name = "user32")]
+            unsafe extern "system" {
+                fn LockWorkStation() -> i32;
+            }
+            unsafe {
+                let _ = LockWorkStation();
+            }
+        }
+        (TaskbarMenuKind::Taskbar, CMD_TB_POWER_SLEEP) => {
+            let _ = unsafe { SetSuspendState(0, 0, 0) };
+        }
+        (TaskbarMenuKind::Taskbar, CMD_TB_POWER_END_UNRESPONSIVE) => {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let _ = std::process::Command::new("taskkill")
+                .args(["/F", "/FI", "STATUS eq NOT RESPONDING"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+        }
         (TaskbarMenuKind::Taskbar, id) if crate::shell_menu::is_go_to_cmd(id) => {
             crate::shell_menu::execute_go_to_command(id, None);
         }
@@ -2576,6 +2742,76 @@ pub fn execute_menu_command(
     }
 }
 
+enum WindowArrange {
+    Cascade,
+    TileHorizontal,
+    TileVertical,
+}
+
+fn arrange_windows(mode: WindowArrange) {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn CascadeWindows(
+            hwnd_parent: HWND,
+            w_how: u32,
+            lp_rect: *const RECT,
+            c_kids: u32,
+            lp_kids: *const HWND,
+        ) -> u16;
+        fn TileWindows(
+            hwnd_parent: HWND,
+            w_how: u32,
+            lp_rect: *const RECT,
+            c_kids: u32,
+            lp_kids: *const HWND,
+        ) -> u16;
+    }
+    const MDITILE_VERTICAL: u32 = 0x0000;
+    const MDITILE_HORIZONTAL: u32 = 0x0001;
+    const MDITILE_ZORDER: u32 = 0x0004;
+    unsafe {
+        match mode {
+            WindowArrange::Cascade => {
+                CascadeWindows(HWND::default(), MDITILE_ZORDER, std::ptr::null(), 0, std::ptr::null());
+            }
+            WindowArrange::TileHorizontal => {
+                TileWindows(HWND::default(), MDITILE_HORIZONTAL, std::ptr::null(), 0, std::ptr::null());
+            }
+            WindowArrange::TileVertical => {
+                TileWindows(HWND::default(), MDITILE_VERTICAL, std::ptr::null(), 0, std::ptr::null());
+            }
+        }
+    }
+}
+
+enum ShellDispatchAction {
+    MinimizeAll,
+    UndoMinimizeAll,
+    ToggleDesktop,
+}
+
+fn shell_dispatch_action(action: ShellDispatchAction) {
+    let Ok(dispatch) = (unsafe {
+        CoCreateInstance::<_, IShellDispatch4>(&ShellClsid, None, CLSCTX_INPROC_SERVER)
+    }) else {
+        if matches!(action, ShellDispatchAction::ToggleDesktop) {
+            shell_exec(
+                "open",
+                "explorer.exe",
+                Some("shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}"),
+            );
+        }
+        return;
+    };
+    unsafe {
+        let _ = match action {
+            ShellDispatchAction::MinimizeAll => dispatch.MinimizeAll(),
+            ShellDispatchAction::UndoMinimizeAll => dispatch.UndoMinimizeALL(),
+            ShellDispatchAction::ToggleDesktop => dispatch.ToggleDesktop(),
+        };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2592,7 +2828,7 @@ mod tests {
                 if label == "Shut down or sign out" && children.len() == 4
         )));
 
-        let tb = build_taskbar_request(500, 1386, TPM_ALIGN_BOTTOM);
+        let tb = build_taskbar_request_with(500, 1386, TPM_ALIGN_BOTTOM, false, 0);
         assert!(!tb.is_shell_menu);
         assert_eq!(tb.tpm_align, TPM_ALIGN_BOTTOM);
         assert_eq!(tb.items.len(), 2);
@@ -2855,5 +3091,52 @@ mod tests {
         };
         assert_eq!(taskbar_edge(upper_bottom, upper_mon), TaskbarEdge::Bottom);
         assert_eq!(taskbar_edge(upper_top, upper_mon), TaskbarEdge::Top);
+    }
+
+    #[test]
+    fn taskbar_power_actions_respect_flags_and_shift_gate() {
+        let has_cmd = |entries: &[MenuEntry], target: u32| {
+            entries.iter().any(|e| matches!(e, MenuEntry::Item { id, .. } if *id == target))
+        };
+        let has_sub = |entries: &[MenuEntry], needle: &str| {
+            entries.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == needle))
+        };
+
+        // Master off -> only baseline items even when child flags are set.
+        let off = build_taskbar_request_with(
+            0,
+            0,
+            TPM_ALIGN_BOTTOM,
+            true,
+            TB_POWER_WINDOWS | TB_POWER_RESTART_EXP | TB_POWER_GROUP,
+        );
+        assert_eq!(off.items.len(), 2);
+
+        // Windows submenu + Shift-gated Restart Explorer.
+        let default_on = TB_POWER_ENABLED
+            | TB_POWER_WINDOWS
+            | TB_POWER_WIN_SUBMENU
+            | TB_POWER_RESTART_EXP;
+        let no_shift = build_taskbar_request_with(0, 0, TPM_ALIGN_BOTTOM, false, default_on);
+        assert!(has_sub(&no_shift.items, "Windows"));
+        assert!(!has_cmd(&no_shift.items, CMD_TB_RESTART_EXPLORER));
+        assert!(!has_sub(&no_shift.items, "Power"));
+
+        let with_shift = build_taskbar_request_with(0, 0, TPM_ALIGN_BOTTOM, true, default_on);
+        assert!(has_sub(&with_shift.items, "Windows"));
+        assert!(has_cmd(&with_shift.items, CMD_TB_RESTART_EXPLORER));
+
+        // Always-visible Restart Explorer + inline window items + Power submenu.
+        let all_inline = TB_POWER_ENABLED
+            | TB_POWER_WINDOWS
+            | TB_POWER_RESTART_EXP
+            | TB_POWER_RESTART_ALWAYS
+            | TB_POWER_GROUP;
+        let req = build_taskbar_request_with(0, 0, TPM_ALIGN_BOTTOM, false, all_inline);
+        assert!(!has_sub(&req.items, "Windows"));
+        assert!(has_cmd(&req.items, CMD_TB_WIN_CASCADE));
+        assert!(has_cmd(&req.items, CMD_TB_WIN_SHOW_DESKTOP));
+        assert!(has_cmd(&req.items, CMD_TB_RESTART_EXPLORER));
+        assert!(has_sub(&req.items, "Power"));
     }
 }

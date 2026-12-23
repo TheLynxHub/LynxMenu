@@ -2171,6 +2171,81 @@ impl LynxMenuApp {
         cx.notify();
     }
 
+    fn sync_extra_taskbar_power(&self) {
+        taskbar_menu::set_extra_taskbar_power(
+            self.extra_features.taskbar_power_actions,
+            self.extra_features.taskbar_window_actions,
+            self.extra_features.taskbar_window_submenu,
+            self.extra_features.taskbar_restart_explorer,
+            self.extra_features.taskbar_restart_explorer_always,
+            self.extra_features.taskbar_power_group,
+        );
+    }
+
+    pub(crate) fn toggle_extra_taskbar_power_actions(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.taskbar_power_actions = next;
+        self.config.extra_features.taskbar_power_actions = next;
+        if next
+            && !self.extra_features.taskbar_window_actions
+            && !self.extra_features.taskbar_restart_explorer
+            && !self.extra_features.taskbar_power_group
+        {
+            self.extra_features.taskbar_window_actions = true;
+            self.config.extra_features.taskbar_window_actions = true;
+            self.extra_features.taskbar_window_submenu = true;
+            self.config.extra_features.taskbar_window_submenu = true;
+            self.extra_features.taskbar_restart_explorer = true;
+            self.config.extra_features.taskbar_restart_explorer = true;
+        }
+        let _ = self.config.save();
+        self.sync_extra_taskbar_power();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_taskbar_window_actions(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.taskbar_window_actions = next;
+        self.config.extra_features.taskbar_window_actions = next;
+        let _ = self.config.save();
+        self.sync_extra_taskbar_power();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_taskbar_window_submenu(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.taskbar_window_submenu = next;
+        self.config.extra_features.taskbar_window_submenu = next;
+        let _ = self.config.save();
+        self.sync_extra_taskbar_power();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_taskbar_restart_explorer(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.taskbar_restart_explorer = next;
+        self.config.extra_features.taskbar_restart_explorer = next;
+        let _ = self.config.save();
+        self.sync_extra_taskbar_power();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_taskbar_restart_explorer_always(
+        &mut self,
+        next: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.extra_features.taskbar_restart_explorer_always = next;
+        self.config.extra_features.taskbar_restart_explorer_always = next;
+        let _ = self.config.save();
+        self.sync_extra_taskbar_power();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_taskbar_power_group(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.taskbar_power_group = next;
+        self.config.extra_features.taskbar_power_group = next;
+        let _ = self.config.save();
+        self.sync_extra_taskbar_power();
+        cx.notify();
+    }
+
     pub(crate) fn toggle_adapt_accent(&mut self, next: bool, cx: &mut Context<Self>) {
         self.adapt_accent = next;
         self.config.adapt_accent = next;
@@ -2822,6 +2897,7 @@ impl LynxMenuApp {
         self.sync_extra_file_attrs();
         self.sync_extra_quick_utils();
         self.sync_extra_go_to();
+        self.sync_extra_taskbar_power();
         shell_menu::set_extra_copy_path(
             self.extra_features.copy_path_submenu,
             self.extra_features.copy_path_default,
@@ -3145,6 +3221,14 @@ fn main() {
         cfg.extra_features.go_to_desktop,
         cfg.extra_features.go_to_taskbar,
         cfg.extra_features.go_to_current_window,
+    );
+    taskbar_menu::set_extra_taskbar_power(
+        cfg.extra_features.taskbar_power_actions,
+        cfg.extra_features.taskbar_window_actions,
+        cfg.extra_features.taskbar_window_submenu,
+        cfg.extra_features.taskbar_restart_explorer,
+        cfg.extra_features.taskbar_restart_explorer_always,
+        cfg.extra_features.taskbar_power_group,
     );
     let start_in_tray = cfg.start_in_tray && !post_update_restart;
     let initial_theme = cfg.theme;

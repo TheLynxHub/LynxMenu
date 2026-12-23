@@ -626,6 +626,12 @@ pub struct ExtraFeatures {
     pub go_to_desktop: bool,
     pub go_to_taskbar: bool,
     pub go_to_current_window: bool,
+    pub taskbar_power_actions: bool,
+    pub taskbar_window_actions: bool,
+    pub taskbar_window_submenu: bool,
+    pub taskbar_restart_explorer: bool,
+    pub taskbar_restart_explorer_always: bool,
+    pub taskbar_power_group: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1579,6 +1585,12 @@ mod tests {
                 go_to_desktop: true,
                 go_to_taskbar: true,
                 go_to_current_window: true,
+                taskbar_power_actions: true,
+                taskbar_window_actions: true,
+                taskbar_window_submenu: true,
+                taskbar_restart_explorer: true,
+                taskbar_restart_explorer_always: true,
+                taskbar_power_group: true,
             },
             auto_startup: false,
             start_in_tray: false,
@@ -1650,6 +1662,12 @@ mod tests {
         assert!(!loaded.extra_features.go_to_desktop);
         assert!(!loaded.extra_features.go_to_taskbar);
         assert!(!loaded.extra_features.go_to_current_window);
+        assert!(!loaded.extra_features.taskbar_power_actions);
+        assert!(!loaded.extra_features.taskbar_window_actions);
+        assert!(!loaded.extra_features.taskbar_window_submenu);
+        assert!(!loaded.extra_features.taskbar_restart_explorer);
+        assert!(!loaded.extra_features.taskbar_restart_explorer_always);
+        assert!(!loaded.extra_features.taskbar_power_group);
         assert!(!loaded.auto_startup);
         assert!(!loaded.start_in_tray);
         assert!(!loaded.close_to_tray);

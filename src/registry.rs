@@ -1,3 +1,4 @@
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -696,13 +697,15 @@ fn current_shell_pid() -> u32 {
 
 /// Restarts `explorer.exe` so Explorer picks up a freshly installed or uninstalled registration.
 pub fn restart_explorer() -> Result<(), String> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let old_pid = current_shell_pid();
     let _ = Command::new("taskkill")
         .args(["/F", "/IM", "explorer.exe"])
+        .creation_flags(CREATE_NO_WINDOW)
         .output();
     // Winlogon auto-restarts explorer.exe at Medium IL when AutoRestartShell == 1.
     // Wait briefly for the new shell window so we don't spawn a duplicate or elevated Explorer.
-    for _ in 0..10 {
+    for _ in 0..16 {
         std::thread::sleep(std::time::Duration::from_millis(150));
         let pid = current_shell_pid();
         if pid != 0 && pid != old_pid {
