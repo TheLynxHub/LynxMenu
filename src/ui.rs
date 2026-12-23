@@ -26,7 +26,8 @@ use crate::heroui::{
     HeroTabItem, HeroTabs, HeroTokens,
 };
 use crate::{
-    LynxMenuApp, NavAppearance, NavGeneral, NavShortcuts, NavSystem, QuitApp, i18n::Strings,
+    LynxMenuApp, NavAppearance, NavExtraFeatures, NavGeneral, NavShortcuts, NavSystem, QuitApp,
+    i18n::Strings,
     registry, updater,
 };
 
@@ -36,6 +37,7 @@ pub(crate) enum AppPage {
     General,
     Appearance,
     Shortcuts,
+    ExtraFeatures,
     Integration,
 }
 
@@ -45,6 +47,7 @@ impl AppPage {
             Self::General => s.page_general_title,
             Self::Appearance => s.page_appearance_title,
             Self::Shortcuts => s.page_shortcuts_title,
+            Self::ExtraFeatures => s.page_extra_features_title,
             Self::Integration => s.page_integration_title,
         }
     }
@@ -54,6 +57,7 @@ impl AppPage {
             Self::General => s.page_general_subtitle,
             Self::Appearance => s.page_appearance_subtitle,
             Self::Shortcuts => s.page_shortcuts_subtitle,
+            Self::ExtraFeatures => s.page_extra_features_subtitle,
             Self::Integration => s.page_integration_subtitle,
         }
     }
@@ -94,6 +98,9 @@ pub(crate) fn render_app(
         .on_action(
             cx.listener(|this, _: &NavShortcuts, _, cx| this.select_page(AppPage::Shortcuts, cx)),
         )
+        .on_action(cx.listener(|this, _: &NavExtraFeatures, _, cx| {
+            this.select_page(AppPage::ExtraFeatures, cx);
+        }))
         .on_action(
             cx.listener(|this, _: &NavSystem, _, cx| this.select_page(AppPage::Integration, cx)),
         )
@@ -219,6 +226,15 @@ fn render_sidebar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElem
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.select_page(AppPage::Shortcuts, cx);
                                 })),
+                        )
+                        .child(
+                            HeroListBoxItem::new("nav-extra-features", s.page_extra_features_title)
+                                .layout_group("lynxmenu-sidebar-list")
+                                .icon(IconName::Wrench)
+                                .selected(page == AppPage::ExtraFeatures)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.select_page(AppPage::ExtraFeatures, cx);
+                                })),
                         ),
                 )
                 .child(
@@ -276,6 +292,7 @@ fn render_main_pane(
         AppPage::General => render_general_page(app, cx).into_any_element(),
         AppPage::Appearance => render_appearance_page(app, cx).into_any_element(),
         AppPage::Shortcuts => render_shortcuts_page(app, cx).into_any_element(),
+        AppPage::ExtraFeatures => render_extra_features_page(app, cx).into_any_element(),
         AppPage::Integration => render_integration_page(app, window, cx).into_any_element(),
     };
 
@@ -1482,9 +1499,17 @@ fn render_shortcuts_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl I
                 )
                 .into_any_element(),
                 setting_row(
+                    s.page_extra_features_title,
+                    s.shortcut_extra_features_desc,
+                    HeroKbd::from_stroke("ctrl-4"),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
+                setting_row(
                     s.page_integration_title,
                     s.shortcut_integration_desc,
-                    HeroKbd::from_stroke("ctrl-4"),
+                    HeroKbd::from_stroke("ctrl-5"),
                     theme,
                     rtl,
                 )
@@ -1502,6 +1527,33 @@ fn render_shortcuts_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl I
             rtl,
             app.window_opacity,
         ))
+}
+
+fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
+    let theme = cx.theme();
+    let s = app.language.strings();
+    let rtl = app.is_rtl();
+
+    v_flex().w_full().gap_6().child(settings_card(
+        s.card_extra_view_menu,
+        vec![
+            setting_row(
+                s.extra_view_toggles_title,
+                s.extra_view_toggles_desc,
+                HeroSwitch::new("extra-view-toggles")
+                    .checked(app.extra_features.view_toggles)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_view_toggles(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        ],
+        theme,
+        rtl,
+        app.window_opacity,
+    ))
 }
 
 fn render_integration_page(

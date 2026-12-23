@@ -61,6 +61,7 @@ actions!(
         NavGeneral,
         NavAppearance,
         NavShortcuts,
+        NavExtraFeatures,
         NavSystem,
         QuitApp,
     ]
@@ -485,6 +486,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) notification_center_menus: bool,
     pub(crate) explorer_bar_menus: bool,
     pub(crate) edit_box_menus: bool,
+    pub(crate) extra_features: config::ExtraFeatures,
     pub(crate) language_pref: i18n::LanguagePreference,
     pub(crate) language: i18n::Language,
     pub(crate) rtl_layout: bool,
@@ -582,6 +584,7 @@ impl LynxMenuApp {
         let notification_center_menus = config.notification_center_menus;
         let explorer_bar_menus = config.explorer_bar_menus;
         let edit_box_menus = config.edit_box_menus;
+        let extra_features = config.extra_features;
         let language_pref = config.language;
         let language = language_pref.resolve();
         let rtl_layout = config.rtl_layout;
@@ -1083,6 +1086,7 @@ impl LynxMenuApp {
             notification_center_menus,
             explorer_bar_menus,
             edit_box_menus,
+            extra_features,
             language_pref,
             language,
             rtl_layout,
@@ -1815,6 +1819,14 @@ impl LynxMenuApp {
         cx.notify();
     }
 
+    pub(crate) fn toggle_extra_view_toggles(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.view_toggles = next;
+        self.config.extra_features.view_toggles = next;
+        let _ = self.config.save();
+        shell_menu::set_extra_view_toggles(next);
+        cx.notify();
+    }
+
     pub(crate) fn toggle_adapt_accent(&mut self, next: bool, cx: &mut Context<Self>) {
         self.adapt_accent = next;
         self.config.adapt_accent = next;
@@ -2460,6 +2472,8 @@ impl LynxMenuApp {
         self.notification_center_menus = self.config.notification_center_menus;
         self.explorer_bar_menus = self.config.explorer_bar_menus;
         self.edit_box_menus = self.config.edit_box_menus;
+        self.extra_features = self.config.extra_features;
+        shell_menu::set_extra_view_toggles(self.extra_features.view_toggles);
         self.start_in_tray = self.config.start_in_tray;
         self.close_to_tray = self.config.close_to_tray;
         self.close_to_tray_flag
@@ -2738,6 +2752,7 @@ fn main() {
     }
     let _ = registry::sync_debug_logging(cfg.debug_logging);
     let _ = registry::sync_edit_box_menus(cfg.edit_box_menus);
+    shell_menu::set_extra_view_toggles(cfg.extra_features.view_toggles);
     let start_in_tray = cfg.start_in_tray && !post_update_restart;
     let initial_theme = cfg.theme;
     let initial_lang = cfg.language.resolve();
@@ -2755,7 +2770,8 @@ fn main() {
                 KeyBinding::new("ctrl-1", NavGeneral, Some("LynxMenuApp")),
                 KeyBinding::new("ctrl-2", NavAppearance, Some("LynxMenuApp")),
                 KeyBinding::new("ctrl-3", NavShortcuts, Some("LynxMenuApp")),
-                KeyBinding::new("ctrl-4", NavSystem, Some("LynxMenuApp")),
+                KeyBinding::new("ctrl-4", NavExtraFeatures, Some("LynxMenuApp")),
+                KeyBinding::new("ctrl-5", NavSystem, Some("LynxMenuApp")),
                 KeyBinding::new("ctrl-q", QuitApp, Some("LynxMenuApp")),
             ]);
 

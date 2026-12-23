@@ -577,6 +577,12 @@ pub struct LegacyRegistryPrefs {
     pub debug_logging: Option<bool>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExtraFeatures {
+    pub view_toggles: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -607,6 +613,8 @@ pub struct Config {
     pub edit_box_menus: bool,
     #[serde(default = "default_true")]
     pub explorer_bar_menus: bool,
+    #[serde(default)]
+    pub extra_features: ExtraFeatures,
     pub auto_startup: bool,
     pub start_in_tray: bool,
     pub close_to_tray: bool,
@@ -648,6 +656,7 @@ impl Default for Config {
             notification_center_menus: false,
             edit_box_menus: true,
             explorer_bar_menus: true,
+            extra_features: ExtraFeatures::default(),
             auto_startup: true,
             start_in_tray: true,
             close_to_tray: true,
@@ -811,6 +820,7 @@ impl Config {
         self.notification_center_menus = defaults.notification_center_menus;
         self.edit_box_menus = defaults.edit_box_menus;
         self.explorer_bar_menus = defaults.explorer_bar_menus;
+        self.extra_features = defaults.extra_features;
         self.start_in_tray = defaults.start_in_tray;
         self.close_to_tray = defaults.close_to_tray;
         self.debug_logging = defaults.debug_logging;
@@ -1494,6 +1504,9 @@ mod tests {
             taskbar_menus: false,
             notification_center_menus: true,
             edit_box_menus: false,
+            extra_features: ExtraFeatures {
+                view_toggles: true,
+            },
             auto_startup: false,
             start_in_tray: false,
             close_to_tray: false,
@@ -1545,6 +1558,7 @@ mod tests {
         assert!(!loaded.taskbar_menus);
         assert!(!loaded.notification_center_menus);
         assert!(loaded.edit_box_menus);
+        assert!(!loaded.extra_features.view_toggles);
         assert!(!loaded.auto_startup);
         assert!(!loaded.start_in_tray);
         assert!(!loaded.close_to_tray);

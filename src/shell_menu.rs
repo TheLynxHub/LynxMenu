@@ -167,6 +167,11 @@ enum TerminalIconCache {
 static FALLBACK_MSG_ID: AtomicU32 = AtomicU32::new(0);
 static TERMINAL_ICON_CACHE: Mutex<TerminalIconCache> = Mutex::new(TerminalIconCache::Uninit);
 static TERMINAL_ICON_SAVED: AtomicBool = AtomicBool::new(false);
+static EXTRA_VIEW_TOGGLES: AtomicBool = AtomicBool::new(false);
+
+pub fn set_extra_view_toggles(enabled: bool) {
+    EXTRA_VIEW_TOGGLES.store(enabled, Ordering::Release);
+}
 
 fn should_show_instant_open_with(path: &Path) -> bool {
     let key = path
@@ -572,6 +577,10 @@ pub(crate) fn terminal_icon(override_ico: Option<MenuIcon>) -> Option<MenuIcon> 
 }
 
 fn build_view_submenu(target: &ExplorerTarget) -> MenuEntry {
+    build_view_submenu_inner(target, EXTRA_VIEW_TOGGLES.load(Ordering::Acquire))
+}
+
+fn build_view_submenu_inner(target: &ExplorerTarget, show_view_toggles: bool) -> MenuEntry {
     let (mode, icon_sz) = target.view.view_mode.unwrap_or((FVM_ICON.0, 48));
     let flags = target.view.folder_flags;
 
@@ -632,9 +641,7 @@ fn build_view_submenu(target: &ExplorerTarget) -> MenuEntry {
             ),
         ]
     } else {
-        let s = crate::i18n::active_language().strings();
-        let (show_hidden, show_extensions) = read_explorer_view_toggles();
-        vec![
+        let mut items = vec![
             view_item(
                 CMD_VIEW_EXTRA_LARGE,
                 "Extra large icons",
@@ -699,24 +706,29 @@ fn build_view_submenu(target: &ExplorerTarget) -> MenuEntry {
                 true,
                 "rows-3",
             ),
-            MenuEntry::Separator,
-            view_item(
+        ];
+        if show_view_toggles {
+            let s = crate::i18n::active_language().strings();
+            let (show_hidden, show_extensions) = read_explorer_view_toggles();
+            items.push(MenuEntry::Separator);
+            items.push(view_item(
                 CMD_VIEW_HIDDEN_FILES,
                 s.menu_hidden_items,
                 None,
                 show_hidden,
                 false,
                 "sliders-horizontal",
-            ),
-            view_item(
+            ));
+            items.push(view_item(
                 CMD_VIEW_FILE_EXTENSIONS,
                 s.menu_file_extensions,
                 None,
                 show_extensions,
                 false,
                 "file-text",
-            ),
-        ]
+            ));
+        }
+        items
     };
 
     MenuEntry::Submenu {
@@ -4303,7 +4315,18 @@ mod tests {
             lparam: 0,
             view: ViewSnapshot::default(),
         };
-        let MenuEntry::Submenu { children, .. } = build_view_submenu(&folder) else {
+        let MenuEntry::Submenu { children, .. } = build_view_submenu_inner(&folder, false) else {
+            panic!("expected View submenu");
+        };
+        assert!(!children.iter().any(|e| matches!(
+            e,
+            MenuEntry::Item {
+                id: CMD_VIEW_HIDDEN_FILES | CMD_VIEW_FILE_EXTENSIONS,
+                ..
+            }
+        )));
+
+        let MenuEntry::Submenu { children, .. } = build_view_submenu_inner(&folder, true) else {
             panic!("expected View submenu");
         };
         let ids: Vec<u32> = children
@@ -4320,7 +4343,7 @@ mod tests {
             is_desktop: true,
             ..folder
         };
-        let MenuEntry::Submenu { children, .. } = build_view_submenu(&desktop) else {
+        let MenuEntry::Submenu { children, .. } = build_view_submenu_inner(&desktop, true) else {
             panic!("expected Desktop View submenu");
         };
         assert!(!children.iter().any(|e| matches!(
