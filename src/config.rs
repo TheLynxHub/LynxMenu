@@ -578,9 +578,21 @@ pub struct LegacyRegistryPrefs {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyPathFormat {
+    #[default]
+    Quoted,
+    Unquoted,
+    ForwardSlashes,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExtraFeatures {
     pub view_toggles: bool,
+    pub copy_path_submenu: bool,
+    pub copy_path_default: CopyPathFormat,
+    pub copy_path_dev_formats: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1506,6 +1518,9 @@ mod tests {
             edit_box_menus: false,
             extra_features: ExtraFeatures {
                 view_toggles: true,
+                copy_path_submenu: true,
+                copy_path_default: CopyPathFormat::ForwardSlashes,
+                copy_path_dev_formats: true,
             },
             auto_startup: false,
             start_in_tray: false,
@@ -1559,6 +1574,9 @@ mod tests {
         assert!(!loaded.notification_center_menus);
         assert!(loaded.edit_box_menus);
         assert!(!loaded.extra_features.view_toggles);
+        assert!(!loaded.extra_features.copy_path_submenu);
+        assert_eq!(loaded.extra_features.copy_path_default, CopyPathFormat::Quoted);
+        assert!(!loaded.extra_features.copy_path_dev_formats);
         assert!(!loaded.auto_startup);
         assert!(!loaded.start_in_tray);
         assert!(!loaded.close_to_tray);

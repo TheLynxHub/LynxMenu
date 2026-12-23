@@ -1534,26 +1534,105 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
     let s = app.language.strings();
     let rtl = app.is_rtl();
 
-    v_flex().w_full().gap_6().child(settings_card(
-        s.card_extra_view_menu,
-        vec![
+    let mut copy_path_rows = vec![
+        setting_row(
+            s.extra_copy_path_title,
+            s.extra_copy_path_desc,
+            HeroSwitch::new("extra-copy-path-submenu")
+                .checked(app.extra_features.copy_path_submenu)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_extra_copy_path_submenu(*next, cx);
+                })),
+            theme,
+            rtl,
+        )
+        .into_any_element(),
+    ];
+    if app.extra_features.copy_path_submenu {
+        copy_path_rows.push(
             setting_row(
-                s.extra_view_toggles_title,
-                s.extra_view_toggles_desc,
-                HeroSwitch::new("extra-view-toggles")
-                    .checked(app.extra_features.view_toggles)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_view_toggles(*next, cx);
+                s.extra_copy_path_default_title,
+                s.extra_copy_path_default_desc,
+                HeroTabs::new("extra-copy-path-default")
+                    .compact(true)
+                    .child(
+                        HeroTabItem::new("copy-path-quoted", s.copy_path_quoted).selected(
+                            app.extra_features.copy_path_default
+                                == crate::config::CopyPathFormat::Quoted,
+                        ),
+                    )
+                    .child(
+                        HeroTabItem::new("copy-path-unquoted", s.copy_path_unquoted).selected(
+                            app.extra_features.copy_path_default
+                                == crate::config::CopyPathFormat::Unquoted,
+                        ),
+                    )
+                    .child(
+                        HeroTabItem::new("copy-path-forward", s.copy_path_forward).selected(
+                            app.extra_features.copy_path_default
+                                == crate::config::CopyPathFormat::ForwardSlashes,
+                        ),
+                    )
+                    .on_select(cx.listener(|this, idx, _, cx| {
+                        let fmt = match idx {
+                            0 => crate::config::CopyPathFormat::Quoted,
+                            1 => crate::config::CopyPathFormat::Unquoted,
+                            2 => crate::config::CopyPathFormat::ForwardSlashes,
+                            _ => return,
+                        };
+                        this.set_extra_copy_path_default(fmt, cx);
                     })),
                 theme,
                 rtl,
             )
             .into_any_element(),
-        ],
-        theme,
-        rtl,
-        app.window_opacity,
-    ))
+        );
+        copy_path_rows.push(
+            setting_row(
+                s.extra_copy_path_dev_title,
+                s.extra_copy_path_dev_desc,
+                HeroSwitch::new("extra-copy-path-dev")
+                    .checked(app.extra_features.copy_path_dev_formats)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_copy_path_dev_formats(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+    }
+
+    v_flex()
+        .w_full()
+        .gap_6()
+        .child(settings_card(
+            s.card_extra_copy_path,
+            copy_path_rows,
+            theme,
+            rtl,
+            app.window_opacity,
+        ))
+        .child(settings_card(
+            s.card_extra_view_menu,
+            vec![
+                setting_row(
+                    s.extra_view_toggles_title,
+                    s.extra_view_toggles_desc,
+                    HeroSwitch::new("extra-view-toggles")
+                        .checked(app.extra_features.view_toggles)
+                        .on_change(cx.listener(|this, next, _, cx| {
+                            this.toggle_extra_view_toggles(*next, cx);
+                        })),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
+            ],
+            theme,
+            rtl,
+            app.window_opacity,
+        ))
 }
 
 fn render_integration_page(

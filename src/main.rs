@@ -1827,6 +1827,50 @@ impl LynxMenuApp {
         cx.notify();
     }
 
+    pub(crate) fn toggle_extra_copy_path_submenu(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.copy_path_submenu = next;
+        self.config.extra_features.copy_path_submenu = next;
+        let _ = self.config.save();
+        shell_menu::set_extra_copy_path(
+            self.extra_features.copy_path_submenu,
+            self.extra_features.copy_path_default,
+            self.extra_features.copy_path_dev_formats,
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn set_extra_copy_path_default(
+        &mut self,
+        format: config::CopyPathFormat,
+        cx: &mut Context<Self>,
+    ) {
+        self.extra_features.copy_path_default = format;
+        self.config.extra_features.copy_path_default = format;
+        let _ = self.config.save();
+        shell_menu::set_extra_copy_path(
+            self.extra_features.copy_path_submenu,
+            self.extra_features.copy_path_default,
+            self.extra_features.copy_path_dev_formats,
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_copy_path_dev_formats(
+        &mut self,
+        next: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.extra_features.copy_path_dev_formats = next;
+        self.config.extra_features.copy_path_dev_formats = next;
+        let _ = self.config.save();
+        shell_menu::set_extra_copy_path(
+            self.extra_features.copy_path_submenu,
+            self.extra_features.copy_path_default,
+            self.extra_features.copy_path_dev_formats,
+        );
+        cx.notify();
+    }
+
     pub(crate) fn toggle_adapt_accent(&mut self, next: bool, cx: &mut Context<Self>) {
         self.adapt_accent = next;
         self.config.adapt_accent = next;
@@ -2474,6 +2518,11 @@ impl LynxMenuApp {
         self.edit_box_menus = self.config.edit_box_menus;
         self.extra_features = self.config.extra_features;
         shell_menu::set_extra_view_toggles(self.extra_features.view_toggles);
+        shell_menu::set_extra_copy_path(
+            self.extra_features.copy_path_submenu,
+            self.extra_features.copy_path_default,
+            self.extra_features.copy_path_dev_formats,
+        );
         self.start_in_tray = self.config.start_in_tray;
         self.close_to_tray = self.config.close_to_tray;
         self.close_to_tray_flag
@@ -2753,6 +2802,11 @@ fn main() {
     let _ = registry::sync_debug_logging(cfg.debug_logging);
     let _ = registry::sync_edit_box_menus(cfg.edit_box_menus);
     shell_menu::set_extra_view_toggles(cfg.extra_features.view_toggles);
+    shell_menu::set_extra_copy_path(
+        cfg.extra_features.copy_path_submenu,
+        cfg.extra_features.copy_path_default,
+        cfg.extra_features.copy_path_dev_formats,
+    );
     let start_in_tray = cfg.start_in_tray && !post_update_restart;
     let initial_theme = cfg.theme;
     let initial_lang = cfg.language.resolve();

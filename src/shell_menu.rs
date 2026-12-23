@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::mpsc;
 
 use lynxmenu_protocol::{
@@ -19,7 +19,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IServiceProvider,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
+    IServiceProvider, STGM_READ,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
@@ -34,14 +35,14 @@ use windows::Win32::UI::Shell::{
     FVM_DETAILS, FVM_ICON, FVM_LIST, FVM_SMALLICON, FVM_TILE, FWF_AUTOARRANGE, FWF_NOICONS,
     FWF_SNAPTOGRID, GCS_VERBA, GCS_VERBW, IContextMenu, IContextMenu2, IContextMenu3,
     IDesktopWallpaper, IFolderView2, IPersistFolder2, IShellBrowser, IShellFolder, IShellItem,
-    IShellItemArray, IShellWindows, SEE_MASK_UNICODE, SHBindToObject, SHBindToParent,
+    IShellItemArray, IShellLinkW, IShellWindows, SEE_MASK_UNICODE, SHBindToObject, SHBindToParent,
     SHCreateItemFromIDList, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGetFileInfoW,
     SHGetSetSettings, SHParseDisplayName, SHQUERYRBINFO, SHQueryRecycleBinW,
     SHELLSTATEA, SID_STopLevelBrowser, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH,
-    SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN, SSF_MASK, SSF_SHOWALLOBJECTS,
+    SLGP_RAWPATH, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN, SSF_MASK, SSF_SHOWALLOBJECTS,
     SSF_SHOWEXTENSIONS, SVGIO_SELECTION, SVSI_DESELECTOTHERS, SVSI_EDIT,
     SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT, SWC_DESKTOP, SWFO_NEEDDISPATCH,
-    ShellExecuteW, ShellWindows,
+    ShellExecuteW, ShellLink, ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
@@ -105,6 +106,21 @@ pub const CMD_FAVORITES: u32 = 52;
 // Direct "New" submenu actions (Folder, Shortcut, and cached ShellNew / packaged file types).
 pub const CMD_NEW_FOLDER: u32 = 60;
 pub const CMD_NEW_SHORTCUT: u32 = 61;
+
+// Enhanced "Copy path" submenu actions (opt-in via Extra features).
+pub const CMD_COPY_PATH_QUOTED: u32 = 70;
+pub const CMD_COPY_PATH_UNQUOTED: u32 = 71;
+pub const CMD_COPY_PATH_FORWARD: u32 = 72;
+pub const CMD_COPY_PATH_FILE_URI: u32 = 73;
+pub const CMD_COPY_PATH_PARENT: u32 = 74;
+pub const CMD_COPY_PATH_NAME: u32 = 75;
+pub const CMD_COPY_PATH_STEM: u32 = 76;
+pub const CMD_COPY_PATH_EXT: u32 = 77;
+pub const CMD_COPY_PATH_SHORTCUT_TARGET: u32 = 78;
+pub const CMD_COPY_PATH_WSL: u32 = 79;
+pub const CMD_COPY_PATH_ESCAPED: u32 = 80;
+pub const CMD_COPY_PATH_CD: u32 = 81;
+
 pub const CMD_NEW_TYPE_BASE: u32 = 0x2000;
 pub const CMD_NEW_TYPE_END: u32 = 0x2FFF;
 
@@ -168,9 +184,43 @@ static FALLBACK_MSG_ID: AtomicU32 = AtomicU32::new(0);
 static TERMINAL_ICON_CACHE: Mutex<TerminalIconCache> = Mutex::new(TerminalIconCache::Uninit);
 static TERMINAL_ICON_SAVED: AtomicBool = AtomicBool::new(false);
 static EXTRA_VIEW_TOGGLES: AtomicBool = AtomicBool::new(false);
+static EXTRA_COPY_PATH_SUBMENU: AtomicBool = AtomicBool::new(false);
+static EXTRA_COPY_PATH_DEFAULT: AtomicU8 = AtomicU8::new(0);
+static EXTRA_COPY_PATH_DEV_FORMATS: AtomicBool = AtomicBool::new(false);
 
 pub fn set_extra_view_toggles(enabled: bool) {
     EXTRA_VIEW_TOGGLES.store(enabled, Ordering::Release);
+}
+
+pub fn set_extra_copy_path(
+    enabled: bool,
+    default_format: crate::config::CopyPathFormat,
+    dev_formats: bool,
+) {
+    let fmt = match default_format {
+        crate::config::CopyPathFormat::Quoted => 0,
+        crate::config::CopyPathFormat::Unquoted => 1,
+        crate::config::CopyPathFormat::ForwardSlashes => 2,
+    };
+    EXTRA_COPY_PATH_SUBMENU.store(enabled, Ordering::Release);
+    EXTRA_COPY_PATH_DEFAULT.store(fmt, Ordering::Release);
+    EXTRA_COPY_PATH_DEV_FORMATS.store(dev_formats, Ordering::Release);
+}
+
+pub fn is_copy_path_submenu_enabled() -> bool {
+    EXTRA_COPY_PATH_SUBMENU.load(Ordering::Acquire)
+}
+
+pub fn is_copy_path_submenu_label(label: &str) -> bool {
+    crate::config::normalize_item_key(label) == "copy as path"
+}
+
+fn active_copy_path_default() -> crate::config::CopyPathFormat {
+    match EXTRA_COPY_PATH_DEFAULT.load(Ordering::Acquire) {
+        1 => crate::config::CopyPathFormat::Unquoted,
+        2 => crate::config::CopyPathFormat::ForwardSlashes,
+        _ => crate::config::CopyPathFormat::Quoted,
+    }
 }
 
 fn should_show_instant_open_with(path: &Path) -> bool {
@@ -1208,13 +1258,21 @@ fn build_menu_with_hoisted_mode(
         entries.extend(h.drive_actions.iter().cloned());
     }
 
-    entries.push(item(
-        CMD_COPY_PATH,
-        "Copy as &path",
-        Some("Ctrl+Shift+C"),
-        false,
-        "link",
-    ));
+    if EXTRA_COPY_PATH_SUBMENU.load(Ordering::Acquire) {
+        entries.push(build_copy_path_submenu_inner(
+            target,
+            active_copy_path_default(),
+            EXTRA_COPY_PATH_DEV_FORMATS.load(Ordering::Acquire),
+        ));
+    } else {
+        entries.push(item(
+            CMD_COPY_PATH,
+            "Copy as &path",
+            Some("Ctrl+Shift+C"),
+            false,
+            "link",
+        ));
+    }
 
     entries.push(item(
         CMD_PROPERTIES,
@@ -1622,7 +1680,8 @@ pub fn execute_action(
         }
         CMD_CUT => send_defview_cmd(target, FCIDM_SHVIEW_CUT),
         CMD_COPY => send_defview_cmd(target, FCIDM_SHVIEW_COPY),
-        CMD_COPY_PATH => copy_paths_to_clipboard(target),
+        CMD_COPY_PATH => copy_paths_for_cmd(target, default_copy_path_cmd(active_copy_path_default())),
+        CMD_COPY_PATH_QUOTED..=CMD_COPY_PATH_CD => copy_paths_for_cmd(target, id),
         CMD_PASTE => send_defview_cmd(target, FCIDM_SHVIEW_PASTE),
         CMD_UNDO => send_explorer_cmd(target, FCIDM_SHVIEW_UNDO),
         CMD_RENAME => send_defview_cmd(target, FCIDM_SHVIEW_RENAME),
@@ -1800,18 +1859,252 @@ fn open_terminal_in(dir: &Path) {
     }
 }
 
-fn copy_paths_to_clipboard(target: &ExplorerTarget) {
-    let text = if target.selected.is_empty() {
-        format!("\"{}\"", target.folder.display())
+fn default_copy_path_cmd(fmt: crate::config::CopyPathFormat) -> u32 {
+    match fmt {
+        crate::config::CopyPathFormat::Quoted => CMD_COPY_PATH_QUOTED,
+        crate::config::CopyPathFormat::Unquoted => CMD_COPY_PATH_UNQUOTED,
+        crate::config::CopyPathFormat::ForwardSlashes => CMD_COPY_PATH_FORWARD,
+    }
+}
+
+fn build_copy_path_submenu_inner(
+    target: &ExplorerTarget,
+    default_fmt: crate::config::CopyPathFormat,
+    dev_formats: bool,
+) -> MenuEntry {
+    let s = crate::i18n::active_language().strings();
+    let paths: &[PathBuf] = if target.selected.is_empty() {
+        std::slice::from_ref(&target.folder)
     } else {
-        target
-            .selected
-            .iter()
-            .map(|p| format!("\"{}\"", p.display()))
-            .collect::<Vec<_>>()
-            .join("\r\n")
+        &target.selected
     };
-    set_clipboard_text(&text);
+    let has_parent = paths
+        .iter()
+        .any(|p| p.parent().is_some_and(|par| !par.as_os_str().is_empty()));
+    let has_file = paths.iter().any(|p| !p.is_dir());
+    let has_ext = paths
+        .iter()
+        .any(|p| !p.is_dir() && p.extension().is_some_and(|e| !e.is_empty()));
+    let is_single_lnk = paths.len() == 1
+        && paths[0]
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+
+    let mut primary = [
+        (CMD_COPY_PATH_QUOTED, s.copy_path_quoted, "link"),
+        (CMD_COPY_PATH_UNQUOTED, s.copy_path_unquoted, "copy"),
+        (CMD_COPY_PATH_FORWARD, s.copy_path_forward, "external-link"),
+    ];
+    let default_cmd = default_copy_path_cmd(default_fmt);
+    if let Some(pos) = primary.iter().position(|(id, _, _)| *id == default_cmd)
+        && pos > 0
+    {
+        primary.swap(0, pos);
+    }
+
+    let mut children = Vec::with_capacity(12);
+    for (idx, (id, label, icon_name)) in primary.into_iter().enumerate() {
+        let sc = (idx == 0).then_some("Ctrl+Shift+C");
+        children.push(item(id, label, sc, false, icon_name));
+    }
+    children.push(item(
+        CMD_COPY_PATH_FILE_URI,
+        s.copy_path_file_uri,
+        None,
+        false,
+        "external-link",
+    ));
+    children.push(MenuEntry::Separator);
+
+    if has_parent {
+        children.push(item(
+            CMD_COPY_PATH_PARENT,
+            s.copy_path_parent,
+            None,
+            false,
+            "folder",
+        ));
+    }
+    children.push(item(
+        CMD_COPY_PATH_NAME,
+        s.copy_path_name,
+        None,
+        false,
+        "file-text",
+    ));
+    if has_file {
+        children.push(item(
+            CMD_COPY_PATH_STEM,
+            s.copy_path_stem,
+            None,
+            false,
+            "file-text",
+        ));
+    }
+    if has_ext {
+        children.push(item(
+            CMD_COPY_PATH_EXT,
+            s.copy_path_ext,
+            None,
+            false,
+            "file-text",
+        ));
+    }
+    if is_single_lnk {
+        children.push(item(
+            CMD_COPY_PATH_SHORTCUT_TARGET,
+            s.copy_path_shortcut_target,
+            None,
+            false,
+            "external-link",
+        ));
+    }
+
+    if dev_formats {
+        children.push(MenuEntry::Separator);
+        children.push(item(
+            CMD_COPY_PATH_WSL,
+            s.copy_path_wsl,
+            None,
+            false,
+            "square-terminal",
+        ));
+        children.push(item(
+            CMD_COPY_PATH_ESCAPED,
+            s.copy_path_escaped,
+            None,
+            false,
+            "file-text",
+        ));
+        children.push(item(
+            CMD_COPY_PATH_CD,
+            s.copy_path_cd,
+            None,
+            false,
+            "square-terminal",
+        ));
+    }
+
+    MenuEntry::Submenu {
+        label: "Copy as path".into(),
+        disabled: false,
+        icon: Some(MenuIcon::Named("link".into())),
+        mnemonic: Some('p'),
+        children: tidy_entries(children),
+    }
+}
+
+fn to_file_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let trimmed = raw.strip_prefix("//?/").unwrap_or(&raw);
+    let encoded: String = trimmed
+        .chars()
+        .flat_map(|ch| match ch {
+            ' ' => "%20".chars().collect::<Vec<_>>(),
+            '%' => "%25".chars().collect(),
+            '#' => "%23".chars().collect(),
+            '?' => "%3F".chars().collect(),
+            '[' => "%5B".chars().collect(),
+            ']' => "%5D".chars().collect(),
+            _ => vec![ch],
+        })
+        .collect();
+    if let Some(unc) = encoded.strip_prefix("//") {
+        format!("file://{unc}")
+    } else {
+        format!("file:///{encoded}")
+    }
+}
+
+fn to_wsl_path(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let trimmed = raw.strip_prefix("//?/").unwrap_or(&raw);
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        let rest = trimmed[2..].trim_start_matches('/');
+        if rest.is_empty() {
+            format!("/mnt/{drive}/")
+        } else {
+            format!("/mnt/{drive}/{rest}")
+        }
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn format_copy_paths(target: &ExplorerTarget, cmd: u32) -> Option<String> {
+    let paths: &[PathBuf] = if target.selected.is_empty() {
+        std::slice::from_ref(&target.folder)
+    } else {
+        &target.selected
+    };
+    if cmd == CMD_COPY_PATH_CD {
+        let dir = if paths.len() == 1 && paths[0].is_dir() {
+            &paths[0]
+        } else if let Some(parent) = paths[0].parent().filter(|p| !p.as_os_str().is_empty()) {
+            parent
+        } else {
+            &target.folder
+        };
+        return Some(format!("cd /d \"{}\"", dir.display()));
+    }
+    if cmd == CMD_COPY_PATH_SHORTCUT_TARGET {
+        return paths.first().and_then(|p| resolve_shortcut_target(p));
+    }
+
+    let lines: Vec<String> = paths
+        .iter()
+        .filter_map(|p| match cmd {
+            CMD_COPY_PATH_QUOTED => Some(format!("\"{}\"", p.display())),
+            CMD_COPY_PATH_UNQUOTED => Some(p.to_string_lossy().into_owned()),
+            CMD_COPY_PATH_FORWARD => Some(p.to_string_lossy().replace('\\', "/")),
+            CMD_COPY_PATH_FILE_URI => Some(to_file_uri(p)),
+            CMD_COPY_PATH_PARENT => p
+                .parent()
+                .filter(|par| !par.as_os_str().is_empty())
+                .map(|par| par.to_string_lossy().into_owned()),
+            CMD_COPY_PATH_NAME => Some(
+                p.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| p.to_string_lossy().into_owned()),
+            ),
+            CMD_COPY_PATH_STEM => (!p.is_dir())
+                .then(|| p.file_stem())
+                .flatten()
+                .map(|n| n.to_string_lossy().into_owned()),
+            CMD_COPY_PATH_EXT => (!p.is_dir())
+                .then(|| p.extension())
+                .flatten()
+                .filter(|e| !e.is_empty())
+                .map(|e| format!(".{}", e.to_string_lossy())),
+            CMD_COPY_PATH_WSL => Some(to_wsl_path(p)),
+            CMD_COPY_PATH_ESCAPED => Some(p.to_string_lossy().replace('\\', "\\\\")),
+            _ => None,
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\r\n"))
+}
+
+fn copy_paths_for_cmd(target: &ExplorerTarget, cmd: u32) {
+    if let Some(text) = format_copy_paths(target, cmd) {
+        set_clipboard_text(&text);
+    }
+}
+
+fn resolve_shortcut_target(lnk_path: &Path) -> Option<String> {
+    with_com_sta(|| unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_ALL).ok()?;
+        let persist: IPersistFile = link.cast().ok()?;
+        let wide = wide_null(&lnk_path.to_string_lossy());
+        persist.Load(PCWSTR(wide.as_ptr()), STGM_READ).ok()?;
+        let mut buf = [0u16; 1024];
+        link.GetPath(&mut buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)
+            .ok()?;
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let resolved = String::from_utf16_lossy(&buf[..len]);
+        (!resolved.is_empty()).then_some(resolved)
+    })
 }
 
 pub(crate) fn set_clipboard_text(text: &str) {
@@ -4350,6 +4643,130 @@ mod tests {
             e,
             MenuEntry::Item {
                 id: CMD_VIEW_HIDDEN_FILES | CMD_VIEW_FILE_EXTENSIONS,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn copy_path_submenu_formats_and_context_rules() {
+        let file = ExplorerTarget {
+            folder: PathBuf::from(r"C:\My Docs"),
+            selected: vec![PathBuf::from(r"C:\My Docs\report final.pdf")],
+            is_desktop: false,
+            defview_hwnd: 0,
+            top_hwnd: 0,
+            source_hwnd: 0,
+            lparam: 0,
+            view: ViewSnapshot::default(),
+        };
+
+        assert_eq!(
+            format_copy_paths(&file, CMD_COPY_PATH_QUOTED).as_deref(),
+            Some("\"C:\\My Docs\\report final.pdf\"")
+        );
+        assert_eq!(
+            format_copy_paths(&file, CMD_COPY_PATH_UNQUOTED).as_deref(),
+            Some(r"C:\My Docs\report final.pdf")
+        );
+        assert_eq!(
+            format_copy_paths(&file, CMD_COPY_PATH_FORWARD).as_deref(),
+            Some("C:/My Docs/report final.pdf")
+        );
+        assert_eq!(
+            format_copy_paths(&file, CMD_COPY_PATH_FILE_URI).as_deref(),
+            Some("file:///C:/My%20Docs/report%20final.pdf")
+        );
+        assert_eq!(
+            format_copy_paths(&file, CMD_COPY_PATH_PARENT).as_deref(),
+            Some(r"C:\My Docs")
+        );
+        assert_eq!(
+            format_copy_paths(&file, CMD_COPY_PATH_NAME).as_deref(),
+            Some("report final.pdf")
+        );
+        assert_eq!(
+            format_copy_paths(&file, CMD_COPY_PATH_STEM).as_deref(),
+            Some("report final")
+        );
+        assert_eq!(
+            format_copy_paths(&file, CMD_COPY_PATH_EXT).as_deref(),
+            Some(".pdf")
+        );
+        assert_eq!(
+            format_copy_paths(&file, CMD_COPY_PATH_WSL).as_deref(),
+            Some("/mnt/c/My Docs/report final.pdf")
+        );
+        assert_eq!(
+            format_copy_paths(&file, CMD_COPY_PATH_ESCAPED).as_deref(),
+            Some(r"C:\\My Docs\\report final.pdf")
+        );
+        assert_eq!(
+            format_copy_paths(&file, CMD_COPY_PATH_CD).as_deref(),
+            Some("cd /d \"C:\\My Docs\"")
+        );
+
+        let MenuEntry::Submenu { children, .. } = build_copy_path_submenu_inner(
+            &file,
+            crate::config::CopyPathFormat::ForwardSlashes,
+            false,
+        ) else {
+            panic!("expected Copy as path submenu");
+        };
+        assert!(matches!(
+            children.first(),
+            Some(MenuEntry::Item {
+                id: CMD_COPY_PATH_FORWARD,
+                shortcut: Some(sc),
+                ..
+            }) if sc == "Ctrl+Shift+C"
+        ));
+        assert!(!children.iter().any(|e| matches!(
+            e,
+            MenuEntry::Item {
+                id: CMD_COPY_PATH_WSL | CMD_COPY_PATH_SHORTCUT_TARGET,
+                ..
+            }
+        )));
+
+        let lnk = ExplorerTarget {
+            selected: vec![PathBuf::from(r"C:\My Docs\App.lnk")],
+            ..file.clone()
+        };
+        let MenuEntry::Submenu { children: lnk_items, .. } = build_copy_path_submenu_inner(
+            &lnk,
+            crate::config::CopyPathFormat::Quoted,
+            true,
+        ) else {
+            panic!("expected Copy as path submenu");
+        };
+        let lnk_ids: Vec<u32> = lnk_items
+            .iter()
+            .filter_map(|e| match e {
+                MenuEntry::Item { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert!(lnk_ids.contains(&CMD_COPY_PATH_SHORTCUT_TARGET));
+        assert!(lnk_ids.contains(&CMD_COPY_PATH_WSL));
+        assert!(lnk_ids.contains(&CMD_COPY_PATH_ESCAPED));
+        assert!(lnk_ids.contains(&CMD_COPY_PATH_CD));
+
+        let drive = ExplorerTarget {
+            selected: vec![PathBuf::from(r"C:\")],
+            ..file
+        };
+        let MenuEntry::Submenu { children: drive_items, .. } = build_copy_path_submenu_inner(
+            &drive,
+            crate::config::CopyPathFormat::Quoted,
+            false,
+        ) else {
+            panic!("expected Copy as path submenu");
+        };
+        assert!(!drive_items.iter().any(|e| matches!(
+            e,
+            MenuEntry::Item {
+                id: CMD_COPY_PATH_PARENT | CMD_COPY_PATH_EXT,
                 ..
             }
         )));

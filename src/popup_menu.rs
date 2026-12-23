@@ -3558,6 +3558,39 @@ impl PopupCoordinator {
 
     /// Handles clicking or pressing Enter on an item. `"Show more options"` swaps the popup
     /// in-place in 0 ms when the classic `IContextMenu` items are already loaded.
+    fn try_activate_direct_submenu(
+        &mut self,
+        level: usize,
+        idx: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let SessionMode::Ready {
+            menu_context,
+            levels,
+            ..
+        } = &self.mode
+        else {
+            return false;
+        };
+        let is_explorer_item = matches!(
+            menu_context.as_str(),
+            "file" | "folder" | "drive" | "multi_file" | "multi_folder"
+        );
+        if !is_explorer_item || !crate::shell_menu::is_copy_path_submenu_enabled() {
+            return false;
+        }
+        let Some(MenuEntry::Submenu { label, .. }) =
+            levels.get(level).and_then(|l| l.items.get(idx))
+        else {
+            return false;
+        };
+        if !crate::shell_menu::is_copy_path_submenu_label(label) {
+            return false;
+        }
+        self.activate_item(crate::shell_menu::CMD_COPY_PATH, cx);
+        true
+    }
+
     fn activate_item(&mut self, id: u32, cx: &mut Context<Self>) {
         if id == CMD_SHOW_MORE_OPTIONS && self.switch_to_classic_in_place(cx) {
             return;
@@ -8550,7 +8583,9 @@ impl Render for MenuPanelView {
                                             return;
                                         }
                                         coord.cancel_hold_drag();
-                                        coord.open_submenu_at(level, idx, false, cx);
+                                        if !coord.try_activate_direct_submenu(level, idx, cx) {
+                                            coord.open_submenu_at(level, idx, false, cx);
+                                        }
                                     });
                                 }))
                             } else {
