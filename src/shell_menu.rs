@@ -36,16 +36,18 @@ use windows::Win32::UI::Shell::{
     IDesktopWallpaper, IFolderView2, IPersistFolder2, IShellBrowser, IShellFolder, IShellItem,
     IShellItemArray, IShellWindows, SEE_MASK_UNICODE, SHBindToObject, SHBindToParent,
     SHCreateItemFromIDList, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGetFileInfoW,
-    SHParseDisplayName, SHQUERYRBINFO, SHQueryRecycleBinW, SID_STopLevelBrowser,
-    SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN,
-    SVGIO_SELECTION, SVSI_DESELECTOTHERS, SVSI_EDIT, SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT,
-    SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellExecuteW, ShellWindows,
+    SHGetSetSettings, SHParseDisplayName, SHQUERYRBINFO, SHQueryRecycleBinW,
+    SHELLSTATEA, SID_STopLevelBrowser, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH,
+    SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN, SSF_MASK, SSF_SHOWALLOBJECTS,
+    SSF_SHOWEXTENSIONS, SVGIO_SELECTION, SVSI_DESELECTOTHERS, SVSI_EDIT,
+    SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT, SWC_DESKTOP, SWFO_NEEDDISPATCH,
+    ShellExecuteW, ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DispatchMessageW, GetIconInfo, GetMenuItemCount, GetMenuItemInfoW, HICON, HMENU, ICONINFO,
-    MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_RADIOCHECK, MFT_SEPARATOR,
-    MIIM_BITMAP,
+    DispatchMessageW, GetClassNameW, GetIconInfo, GetMenuItemCount, GetMenuItemInfoW,
+    GetParent, HICON, HMENU, ICONINFO, MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED,
+    MFS_GRAYED, MFT_RADIOCHECK, MFT_SEPARATOR, MIIM_BITMAP,
     MIIM_CHECKMARKS, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, MSG,
     MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassW,
     RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow, TranslateMessage,
@@ -92,6 +94,8 @@ pub const CMD_SORT_TYPE: u32 = 43;
 pub const CMD_SORT_DATE: u32 = 44;
 pub const CMD_SORT_ASC: u32 = 45;
 pub const CMD_SORT_DESC: u32 = 46;
+pub const CMD_VIEW_HIDDEN_FILES: u32 = 47;
+pub const CMD_VIEW_FILE_EXTENSIONS: u32 = 48;
 
 // Placeholder command IDs replaced by live `CMD_SHELL_EXT_BASE + id` once IContextMenu loads.
 pub const CMD_PIN_QUICK_ACCESS: u32 = 50;
@@ -628,6 +632,8 @@ fn build_view_submenu(target: &ExplorerTarget) -> MenuEntry {
             ),
         ]
     } else {
+        let s = crate::i18n::active_language().strings();
+        let (show_hidden, show_extensions) = read_explorer_view_toggles();
         vec![
             view_item(
                 CMD_VIEW_EXTRA_LARGE,
@@ -692,6 +698,23 @@ fn build_view_submenu(target: &ExplorerTarget) -> MenuEntry {
                 mode == FVM_CONTENT.0,
                 true,
                 "rows-3",
+            ),
+            MenuEntry::Separator,
+            view_item(
+                CMD_VIEW_HIDDEN_FILES,
+                s.menu_hidden_items,
+                None,
+                show_hidden,
+                false,
+                "sliders-horizontal",
+            ),
+            view_item(
+                CMD_VIEW_FILE_EXTENSIONS,
+                s.menu_file_extensions,
+                None,
+                show_extensions,
+                false,
+                "file-text",
             ),
         ]
     };
@@ -1548,7 +1571,7 @@ pub fn execute_action(
             if let Some(created) = crate::shell_new::create_new_folder(&target.folder) {
                 backend.select_and_rename(target.clone(), created);
             } else {
-                send_defview_cmd(target, FCIDM_SHVIEW_REFRESH);
+                send_explorer_cmd(target, FCIDM_SHVIEW_REFRESH);
             }
         }
         CMD_NEW_SHORTCUT => {
@@ -1559,7 +1582,7 @@ pub fn execute_action(
             if let Some(created) = crate::shell_new::create_new_type_by_index(&target.folder, idx) {
                 backend.select_and_rename(target.clone(), created);
             } else {
-                send_defview_cmd(target, FCIDM_SHVIEW_REFRESH);
+                send_explorer_cmd(target, FCIDM_SHVIEW_REFRESH);
             }
         }
         CMD_OPEN => {
@@ -1589,14 +1612,16 @@ pub fn execute_action(
         CMD_COPY => send_defview_cmd(target, FCIDM_SHVIEW_COPY),
         CMD_COPY_PATH => copy_paths_to_clipboard(target),
         CMD_PASTE => send_defview_cmd(target, FCIDM_SHVIEW_PASTE),
-        CMD_UNDO => send_defview_cmd(target, FCIDM_SHVIEW_UNDO),
+        CMD_UNDO => send_explorer_cmd(target, FCIDM_SHVIEW_UNDO),
         CMD_RENAME => send_defview_cmd(target, FCIDM_SHVIEW_RENAME),
         CMD_DELETE => send_defview_cmd(target, FCIDM_SHVIEW_DELETE),
-        CMD_REFRESH => send_defview_cmd(target, FCIDM_SHVIEW_REFRESH),
+        CMD_REFRESH => send_explorer_cmd(target, FCIDM_SHVIEW_REFRESH),
         CMD_PROPERTIES => send_defview_cmd(target, FCIDM_SHVIEW_PROPERTIES),
         CMD_DISPLAY_SETTINGS => shell_open_str("ms-settings:display", None),
         CMD_PERSONALIZE => shell_open_str("ms-settings:personalization", None),
         CMD_NEXT_WALLPAPER => advance_desktop_wallpaper(),
+        CMD_VIEW_HIDDEN_FILES => toggle_shell_state_bit(SSF_SHOWALLOBJECTS, SS_SHOW_ALL_OBJECTS),
+        CMD_VIEW_FILE_EXTENSIONS => toggle_shell_state_bit(SSF_SHOWEXTENSIONS, SS_SHOW_EXTENSIONS),
         CMD_VIEW_EXTRA_LARGE..=CMD_SORT_DESC => backend.apply_view_cmd(target.clone(), id),
         _ => {}
     }
@@ -1609,6 +1634,81 @@ fn advance_desktop_wallpaper() {
             let _ = wp.AdvanceSlideshow(PCWSTR::null(), DSD_FORWARD);
         }
     });
+}
+
+// Bit positions in SHELLSTATEA._bitfield1 (ShlObj_core.h).
+const SS_SHOW_ALL_OBJECTS: i32 = 1 << 0;
+const SS_SHOW_EXTENSIONS: i32 = 1 << 1;
+
+fn read_explorer_view_toggles() -> (bool, bool) {
+    let mut state = SHELLSTATEA::default();
+    unsafe {
+        SHGetSetSettings(
+            Some(&raw mut state),
+            SSF_SHOWALLOBJECTS | SSF_SHOWEXTENSIONS,
+            false,
+        );
+    }
+    (
+        (state._bitfield1 & SS_SHOW_ALL_OBJECTS) != 0,
+        (state._bitfield1 & SS_SHOW_EXTENSIONS) != 0,
+    )
+}
+
+fn toggle_shell_state_bit(mask: SSF_MASK, bit: i32) {
+    let mut state = SHELLSTATEA::default();
+    unsafe {
+        SHGetSetSettings(Some(&raw mut state), mask, false);
+    }
+    state._bitfield1 ^= bit;
+    unsafe {
+        SHGetSetSettings(Some(&raw mut state), mask, true);
+    }
+}
+
+fn is_explorer_cmd_class(class: &str) -> bool {
+    class.eq_ignore_ascii_case("ShellTabWindowClass") || class.eq_ignore_ascii_case("Progman")
+}
+
+/// Walks up to the owning `ShellTabWindowClass` or `Progman` so tab-level Explorer
+/// `WM_COMMAND`s (Undo, Refresh, Folder Options, etc.) are not dropped by child views.
+fn resolve_explorer_cmd_target(start: HWND) -> HWND {
+    let mut cur = start;
+    let mut buf = [0u16; 64];
+    for _ in 0..16 {
+        if cur.is_invalid() {
+            break;
+        }
+        let len = unsafe { GetClassNameW(cur, &mut buf) } as usize;
+        if len > 0 && is_explorer_cmd_class(&String::from_utf16_lossy(&buf[..len.min(buf.len())]))
+        {
+            return cur;
+        }
+        let Ok(parent) = (unsafe { GetParent(cur) }) else {
+            break;
+        };
+        cur = parent;
+    }
+    start
+}
+
+fn send_explorer_cmd(target: &ExplorerTarget, cmd: usize) {
+    if target.top_hwnd != 0 {
+        unsafe {
+            let _ = SetForegroundWindow(HWND(target.top_hwnd as *mut _));
+        }
+    }
+    let start_raw = if target.defview_hwnd != 0 {
+        target.defview_hwnd
+    } else {
+        target.source_hwnd
+    };
+    if start_raw != 0 {
+        let dest = resolve_explorer_cmd_target(HWND(start_raw as *mut _));
+        unsafe {
+            let _ = PostMessageW(Some(dest), WM_COMMAND, WPARAM(cmd), LPARAM(0));
+        }
+    }
 }
 
 fn send_defview_cmd(target: &ExplorerTarget, cmd: usize) {
@@ -1986,7 +2086,7 @@ fn select_and_rename_in_view(sw: &IShellWindows, target: &ExplorerTarget, path: 
     } else {
         find_tab_shell_view(sw, HWND(target.defview_hwnd as *mut _))
     }) else {
-        send_defview_cmd(target, FCIDM_SHVIEW_REFRESH);
+        send_explorer_cmd(target, FCIDM_SHVIEW_REFRESH);
         return;
     };
     if target.top_hwnd != 0 {
@@ -4180,5 +4280,55 @@ mod tests {
                 if label == "Properties" && sc == "Alt+Enter"
         ));
         assert!(!matches!(org_icon.items.get(2), Some(MenuEntry::Separator)));
+    }
+
+    #[test]
+    fn explorer_cmd_routing_and_view_toggles() {
+        assert!(is_explorer_cmd_class("ShellTabWindowClass"));
+        assert!(is_explorer_cmd_class("shelltabwindowclass"));
+        assert!(is_explorer_cmd_class("Progman"));
+        assert!(!is_explorer_cmd_class("SHELLDLL_DefView"));
+        assert!(!is_explorer_cmd_class("WorkerW"));
+
+        assert_eq!(SS_SHOW_ALL_OBJECTS, SSF_SHOWALLOBJECTS.0 as i32);
+        assert_eq!(SS_SHOW_EXTENSIONS, SSF_SHOWEXTENSIONS.0 as i32);
+
+        let folder = ExplorerTarget {
+            folder: PathBuf::from("C:\\"),
+            selected: Vec::new(),
+            is_desktop: false,
+            defview_hwnd: 0,
+            top_hwnd: 0,
+            source_hwnd: 0,
+            lparam: 0,
+            view: ViewSnapshot::default(),
+        };
+        let MenuEntry::Submenu { children, .. } = build_view_submenu(&folder) else {
+            panic!("expected View submenu");
+        };
+        let ids: Vec<u32> = children
+            .iter()
+            .filter_map(|e| match e {
+                MenuEntry::Item { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert!(ids.contains(&CMD_VIEW_HIDDEN_FILES));
+        assert!(ids.contains(&CMD_VIEW_FILE_EXTENSIONS));
+
+        let desktop = ExplorerTarget {
+            is_desktop: true,
+            ..folder
+        };
+        let MenuEntry::Submenu { children, .. } = build_view_submenu(&desktop) else {
+            panic!("expected Desktop View submenu");
+        };
+        assert!(!children.iter().any(|e| matches!(
+            e,
+            MenuEntry::Item {
+                id: CMD_VIEW_HIDDEN_FILES | CMD_VIEW_FILE_EXTENSIONS,
+                ..
+            }
+        )));
     }
 }
