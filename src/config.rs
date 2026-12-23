@@ -187,6 +187,10 @@ fn default_auto_check_updates() -> bool {
     true
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MenuDensity {
@@ -476,6 +480,8 @@ pub struct Config {
     pub notification_center_menus: bool,
     #[serde(default)]
     pub edit_box_menus: bool,
+    #[serde(default = "default_true")]
+    pub explorer_bar_menus: bool,
     pub auto_startup: bool,
     pub start_in_tray: bool,
     pub close_to_tray: bool,
@@ -516,6 +522,7 @@ impl Default for Config {
             taskbar_menus: true,
             notification_center_menus: false,
             edit_box_menus: true,
+            explorer_bar_menus: true,
             auto_startup: true,
             start_in_tray: true,
             close_to_tray: true,
@@ -678,6 +685,7 @@ impl Config {
         self.taskbar_menus = defaults.taskbar_menus;
         self.notification_center_menus = defaults.notification_center_menus;
         self.edit_box_menus = defaults.edit_box_menus;
+        self.explorer_bar_menus = defaults.explorer_bar_menus;
         self.start_in_tray = defaults.start_in_tray;
         self.close_to_tray = defaults.close_to_tray;
         self.debug_logging = defaults.debug_logging;

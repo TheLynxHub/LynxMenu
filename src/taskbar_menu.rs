@@ -5,18 +5,24 @@ use std::sync::{Mutex, OnceLock};
 use lynxmenu_protocol::{
     MenuEntry, MenuIcon, MenuRequest, TPM_ALIGN_BOTTOM, TPM_ALIGN_RIGHT, parse_menu_label,
 };
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, COINIT_MULTITHREADED,
-    CoCreateInstance, CoInitializeEx, CoUninitialize,
+    CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    IServiceProvider,
+};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
 use windows::Win32::System::Power::SetSuspendState;
 use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegDeleteTreeW, RegGetValueW,
 };
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{
@@ -26,25 +32,31 @@ use windows::Win32::System::Threading::{
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, HWINEVENTHOOK, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-    SetWinEventHook, TreeScope_Children, TreeScope_Descendants, UIA_AutomationIdPropertyId,
-    UIA_ButtonControlTypeId, UIA_ComboBoxControlTypeId, UIA_EditControlTypeId,
-    UIA_HyperlinkControlTypeId, UIA_InvokePatternId, UIA_MenuItemControlTypeId,
-    UIA_SplitButtonControlTypeId, UnhookWinEvent,
+    IUIAutomationSelectionItemPattern, SetWinEventHook, TreeScope_Children, TreeScope_Descendants,
+    UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_ComboBoxControlTypeId,
+    UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId,
+    UIA_InvokePatternId, UIA_MenuItemControlTypeId, UIA_SelectionItemPatternId,
+    UIA_SplitButtonControlTypeId, UIA_TabItemControlTypeId, UnhookWinEvent,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
     VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, EnumWindows, FindWindowW, GA_ROOT,
-    GetAncestor, GetClassNameW, GetMessageW, GetWindowRect, GetWindowThreadProcessId,
-    IsWindowVisible, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSLLHOOKSTRUCT,
-    OBJID_WINDOW, SW_SHOWNORMAL, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WindowFromPoint,
+use windows::Win32::UI::Shell::{
+    DROPFILES, IFolderView2, IPersistFolder2, IShellBrowser, IShellItem, IShellWindows,
+    IWebBrowser2, SHCreateItemFromIDList, SID_STopLevelBrowser, SIGDN_DESKTOPABSOLUTEPARSING,
+    SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, ShellExecuteW, ShellWindows,
 };
-use windows::core::{BOOL, BSTR, PCWSTR, PWSTR};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, EnumWindows, FindWindowExW,
+    FindWindowW, GA_ROOT, GetAncestor, GetClassNameW, GetForegroundWindow, GetMessageW,
+    GetParent, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, KBDLLHOOKSTRUCT,
+    LLKHF_INJECTED, LLMHF_INJECTED, MSLLHOOKSTRUCT, OBJID_WINDOW, SW_SHOWNORMAL,
+    SetForegroundWindow, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WindowFromPoint,
+};
+use windows::core::{BOOL, BSTR, Interface, PCWSTR, PWSTR};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskbarMenuKind {
@@ -57,6 +69,16 @@ pub enum TaskbarMenuKind {
     NotificationItem,
     NotificationGroup,
     NotificationCenter,
+    ExplorerTab,
+    ExplorerAddressBar,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExplorerBarTarget {
+    pub cabinet_hwnd: isize,
+    pub tab_index: usize,
+    pub tab_count: usize,
+    pub tab_selected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,7 +89,7 @@ pub struct NotificationTarget {
     pub is_group_header: bool,
 }
 
-/// Events emitted from the taskbar / `Win+X` / Notification Center input hooks to `lynx-menu.exe`.
+/// Events emitted from the taskbar / `Win+X` / Notification Center / Explorer bar input hooks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TaskbarEvent {
     Menu {
@@ -76,6 +98,7 @@ pub enum TaskbarEvent {
         y: i32,
         tpm_align: u32,
         notification: Option<NotificationTarget>,
+        explorer_bar: Option<ExplorerBarTarget>,
     },
     Dismiss,
 }
@@ -87,6 +110,7 @@ struct PendingClick {
     y: i32,
     tpm_align: u32,
     notification: Option<NotificationTarget>,
+    explorer_bar: Option<ExplorerBarTarget>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -136,22 +160,44 @@ struct TaskbarInfo {
 }
 
 #[derive(Clone, Debug, Default)]
+struct ExplorerTabInfo {
+    rect: RECT,
+    is_selected: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ExplorerBarSnapshot {
+    updated_ms: u64,
+    cabinet_hwnd: isize,
+    bridge_hwnd: isize,
+    bridge_rect: RECT,
+    tabs: Vec<ExplorerTabInfo>,
+    address_bar_rect: Option<RECT>,
+    address_editing: bool,
+}
+
+#[derive(Clone, Debug, Default)]
 struct TaskbarSnapshot {
     updated_ms: u64,
     taskbars: Vec<TaskbarInfo>,
     nc: NotificationSnapshot,
+    explorer_bar: ExplorerBarSnapshot,
 }
 
 static HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static NC_HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
+static EXPLORER_BAR_ACTIVE: AtomicBool = AtomicBool::new(false);
 static POPUP_OPEN: AtomicBool = AtomicBool::new(false);
 static GLOBAL_DISMISS_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LAST_REFRESH_REQ_MS: AtomicU64 = AtomicU64::new(0);
 static WAS_OVER_TASKBAR: AtomicBool = AtomicBool::new(false);
 static WAS_OVER_NC: AtomicBool = AtomicBool::new(false);
+static WAS_OVER_EXPLORER_BAR: AtomicBool = AtomicBool::new(false);
 static NC_REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
 static NC_SETTLE_REFRESH: AtomicBool = AtomicBool::new(false);
+static EXPLORER_BAR_REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
 static LAST_NC_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static LAST_CABINET_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 static WINX_HELD: AtomicBool = AtomicBool::new(false);
 static WINX_SWALLOW_UP: AtomicBool = AtomicBool::new(false);
@@ -163,6 +209,7 @@ static UIA_WAKE_TX: OnceLock<std::sync::mpsc::SyncSender<()>> = OnceLock::new();
 
 const SNAPSHOT_MAX_AGE_MS: u64 = 3000;
 const NC_SNAPSHOT_MAX_AGE_MS: u64 = 5000;
+const EXPLORER_BAR_SNAPSHOT_MAX_AGE_MS: u64 = 5000;
 const HOVER_REFRESH_THROTTLE_MS: u64 = 150;
 
 pub const CMD_TASKBAR_TASKMGR: u32 = 1;
@@ -182,6 +229,16 @@ const CMD_SHOW_DESKTOP: u32 = 1;
 const CMD_NOTIF_TURN_OFF: u32 = 1;
 const CMD_NOTIF_SETTINGS: u32 = 2;
 const CMD_NOTIF_HIGH_PRIORITY: u32 = 3;
+
+const CMD_TAB_CLOSE: u32 = 1;
+const CMD_TAB_CLOSE_OTHERS: u32 = 2;
+const CMD_TAB_CLOSE_RIGHT: u32 = 3;
+const CMD_TAB_DUPLICATE: u32 = 4;
+
+const CMD_ADDR_COPY: u32 = 1;
+const CMD_ADDR_COPY_TEXT: u32 = 2;
+const CMD_ADDR_EDIT: u32 = 3;
+const CMD_ADDR_DELETE_HISTORY: u32 = 4;
 
 const CMD_WINX_INSTALLED_APPS: u32 = 10;
 const CMD_WINX_POWER_OPTIONS: u32 = 11;
@@ -234,6 +291,20 @@ pub fn set_notification_center_active(active: bool) {
     }
 }
 
+pub fn set_explorer_bar_active(active: bool) {
+    EXPLORER_BAR_ACTIVE.store(active, Ordering::Release);
+    if active {
+        EXPLORER_BAR_REFRESH_PENDING.store(true, Ordering::Release);
+        if let Some(tx) = UIA_WAKE_TX.get() {
+            let _ = tx.try_send(());
+        }
+    } else if let Ok(mut guard) = snapshot_lock().try_lock() {
+        guard.explorer_bar = ExplorerBarSnapshot::default();
+        WAS_OVER_EXPLORER_BAR.store(false, Ordering::Release);
+        EXPLORER_BAR_REFRESH_PENDING.store(false, Ordering::Release);
+    }
+}
+
 /// Wakes the UIA thread to re-scan taskbar button positions (e.g. after Explorer restarts).
 pub fn refresh() {
     if HOOK_ACTIVE.load(Ordering::Acquire)
@@ -266,11 +337,13 @@ fn point_is_over_own_process(pt: POINT) -> bool {
 pub fn start(
     initial_active: bool,
     initial_nc_active: bool,
+    initial_explorer_bar_active: bool,
 ) -> async_channel::Receiver<TaskbarEvent> {
     let (tx, rx) = async_channel::unbounded();
     let _ = EVENT_TX.set(tx);
     HOOK_ACTIVE.store(initial_active, Ordering::Release);
     NC_HOOK_ACTIVE.store(initial_nc_active, Ordering::Release);
+    EXPLORER_BAR_ACTIVE.store(initial_explorer_bar_active, Ordering::Release);
 
     let (uia_tx, uia_rx) = std::sync::mpsc::sync_channel::<()>(2);
     let _ = UIA_WAKE_TX.set(uia_tx);
@@ -418,16 +491,24 @@ unsafe extern "system" fn foreground_event_proc(
     _thread_id: u32,
     _event_time: u32,
 ) {
-    if event != EVENT_SYSTEM_FOREGROUND
-        || id_object != OBJID_WINDOW.0
-        || !NC_HOOK_ACTIVE.load(Ordering::Acquire)
-    {
+    if event != EVENT_SYSTEM_FOREGROUND || id_object != OBJID_WINDOW.0 {
         return;
     }
-    if is_notification_center_hwnd(hwnd) {
+    let nc_active = NC_HOOK_ACTIVE.load(Ordering::Acquire);
+    let eb_active = EXPLORER_BAR_ACTIVE.load(Ordering::Acquire);
+    if !nc_active && !eb_active {
+        return;
+    }
+    if nc_active && is_notification_center_hwnd(hwnd) {
         LAST_NC_HWND.store(hwnd.0 as isize, Ordering::Release);
         NC_SETTLE_REFRESH.store(true, Ordering::Release);
         NC_REFRESH_PENDING.store(true, Ordering::Release);
+        if let Some(tx) = UIA_WAKE_TX.get() {
+            let _ = tx.try_send(());
+        }
+    } else if eb_active && window_class_name(hwnd) == "CabinetWClass" {
+        LAST_CABINET_HWND.store(hwnd.0 as isize, Ordering::Release);
+        EXPLORER_BAR_REFRESH_PENDING.store(true, Ordering::Release);
         if let Some(tx) = UIA_WAKE_TX.get() {
             let _ = tx.try_send(());
         }
@@ -535,6 +616,7 @@ unsafe extern "system" fn keyboard_ll_proc(
                                 y,
                                 tpm_align,
                                 notification: None,
+                                explorer_bar: None,
                             }
                         };
                         if let Some(tx) = EVENT_TX.get() {
@@ -552,8 +634,9 @@ unsafe extern "system" fn keyboard_ll_proc(
 unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let tb_active = HOOK_ACTIVE.load(Ordering::Acquire);
     let nc_active = NC_HOOK_ACTIVE.load(Ordering::Acquire);
+    let eb_active = EXPLORER_BAR_ACTIVE.load(Ordering::Acquire);
     let global_dismiss = GLOBAL_DISMISS_ACTIVE.load(Ordering::Acquire);
-    if code >= 0 && lparam.0 != 0 && (tb_active || nc_active || global_dismiss) {
+    if code >= 0 && lparam.0 != 0 && (tb_active || nc_active || eb_active || global_dismiss) {
         let msg = wparam.0 as u32;
         let mouse = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
         let injected = (mouse.flags & LLMHF_INJECTED) != 0;
@@ -575,11 +658,16 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 let over_nc =
                     nc_active && guard.nc.hwnd != 0 && rect_contains(guard.nc.rect, mouse.pt);
                 let was_over_nc = WAS_OVER_NC.swap(over_nc, Ordering::AcqRel);
-                if over_tb || over_nc {
+                let over_eb = eb_active
+                    && guard.explorer_bar.bridge_hwnd != 0
+                    && rect_contains(guard.explorer_bar.bridge_rect, mouse.pt);
+                let was_over_eb = WAS_OVER_EXPLORER_BAR.swap(over_eb, Ordering::AcqRel);
+                if over_tb || over_nc || over_eb {
                     let now = unsafe { GetTickCount64() };
                     let last = LAST_REFRESH_REQ_MS.load(Ordering::Relaxed);
                     if ((!was_over_tb && over_tb)
                         || (!was_over_nc && over_nc)
+                        || (!was_over_eb && over_eb)
                         || now.saturating_sub(last) >= HOVER_REFRESH_THROTTLE_MS)
                         && LAST_REFRESH_REQ_MS
                             .compare_exchange(last, now, Ordering::AcqRel, Ordering::Relaxed)
@@ -588,6 +676,9 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                     {
                         if over_nc {
                             NC_REFRESH_PENDING.store(true, Ordering::Release);
+                        }
+                        if over_eb {
+                            EXPLORER_BAR_REFRESH_PENDING.store(true, Ordering::Release);
                         }
                         let _ = tx.try_send(());
                     }
@@ -605,6 +696,7 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
             if !ctrl_bypass_active()
                 && let Some(click) = (tb_active.then(|| classify_taskbar_click(mouse.pt)).flatten())
                     .or_else(|| nc_active.then(|| classify_notification_click(mouse.pt)).flatten())
+                    .or_else(|| eb_active.then(|| classify_explorer_bar_click(mouse.pt)).flatten())
             {
                 if let Ok(mut pending) = pending_lock().try_lock() {
                     *pending = Some(click);
@@ -621,6 +713,7 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                     y: click.y,
                     tpm_align: click.tpm_align,
                     notification: click.notification,
+                    explorer_bar: click.explorer_bar,
                 };
                 if let Some(tx) = EVENT_TX.get() {
                     let _ = tx.try_send(event);
@@ -652,6 +745,18 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                     }
                 }
             }
+            if eb_active {
+                let clicked_eb = snapshot_lock().try_lock().ok().is_some_and(|g| {
+                    g.explorer_bar.bridge_hwnd != 0
+                        && rect_contains(g.explorer_bar.bridge_rect, mouse.pt)
+                });
+                if clicked_eb {
+                    EXPLORER_BAR_REFRESH_PENDING.store(true, Ordering::Release);
+                    if let Some(tx) = UIA_WAKE_TX.get() {
+                        let _ = tx.try_send(());
+                    }
+                }
+            }
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -673,6 +778,7 @@ fn classify_taskbar_click(pt: POINT) -> Option<PendingClick> {
                 y,
                 tpm_align,
                 notification: None,
+                explorer_bar: None,
             })
         } else if let Some(sd) = tb.show_desktop_rect
             && rect_contains(sd, pt)
@@ -684,6 +790,7 @@ fn classify_taskbar_click(pt: POINT) -> Option<PendingClick> {
                 y,
                 tpm_align,
                 notification: None,
+                explorer_bar: None,
             })
         } else if fresh
             && let Some(clock) = tb.clock_rect
@@ -696,6 +803,7 @@ fn classify_taskbar_click(pt: POINT) -> Option<PendingClick> {
                 y,
                 tpm_align,
                 notification: None,
+                explorer_bar: None,
             })
         } else if fresh
             && let Some(net) = tb.network_rect
@@ -708,6 +816,7 @@ fn classify_taskbar_click(pt: POINT) -> Option<PendingClick> {
                 y,
                 tpm_align,
                 notification: None,
+                explorer_bar: None,
             })
         } else if fresh
             && let Some(sound) = tb.sound_rect
@@ -720,6 +829,7 @@ fn classify_taskbar_click(pt: POINT) -> Option<PendingClick> {
                 y,
                 tpm_align,
                 notification: None,
+                explorer_bar: None,
             })
         } else if fresh && !tb.occupied.iter().any(|r| rect_contains(*r, pt)) {
             let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
@@ -729,6 +839,7 @@ fn classify_taskbar_click(pt: POINT) -> Option<PendingClick> {
                 y,
                 tpm_align,
                 notification: None,
+                explorer_bar: None,
             })
         } else {
             None
@@ -816,6 +927,7 @@ fn classify_notification_click(pt: POINT) -> Option<PendingClick> {
             y: pt.y,
             tpm_align: TPM_ALIGN_RIGHT,
             notification,
+            explorer_bar: None,
         });
     }
     let hit_hwnd = unsafe { WindowFromPoint(pt) };
@@ -827,6 +939,92 @@ fn classify_notification_click(pt: POINT) -> Option<PendingClick> {
         if let Some(tx) = UIA_WAKE_TX.get() {
             let _ = tx.try_send(());
         }
+    }
+    None
+}
+
+fn rects_overlap(a: RECT, b: RECT) -> bool {
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+}
+
+fn hit_test_explorer_bar(
+    eb: &ExplorerBarSnapshot,
+    pt: POINT,
+) -> Option<(TaskbarMenuKind, ExplorerBarTarget)> {
+    if eb.cabinet_hwnd == 0 || !rect_contains(eb.bridge_rect, pt) {
+        return None;
+    }
+    let tab_count = eb.tabs.len();
+    for (idx, tab) in eb.tabs.iter().enumerate() {
+        if rect_contains(tab.rect, pt) {
+            return Some((
+                TaskbarMenuKind::ExplorerTab,
+                ExplorerBarTarget {
+                    cabinet_hwnd: eb.cabinet_hwnd,
+                    tab_index: idx,
+                    tab_count,
+                    tab_selected: tab.is_selected,
+                },
+            ));
+        }
+    }
+    if !eb.address_editing
+        && let Some(addr) = eb.address_bar_rect
+        && rect_contains(addr, pt)
+    {
+        return Some((
+            TaskbarMenuKind::ExplorerAddressBar,
+            ExplorerBarTarget {
+                cabinet_hwnd: eb.cabinet_hwnd,
+                tab_index: 0,
+                tab_count,
+                tab_selected: false,
+            },
+        ));
+    }
+    None
+}
+
+fn classify_explorer_bar_click(pt: POINT) -> Option<PendingClick> {
+    let hit = unsafe { WindowFromPoint(pt) };
+    if hit.is_invalid() {
+        return None;
+    }
+    if window_class_name(hit) != "Microsoft.UI.Content.DesktopChildSiteBridge" {
+        return None;
+    }
+    let root = unsafe { GetAncestor(hit, GA_ROOT) };
+    if root.is_invalid() || window_class_name(root) != "CabinetWClass" {
+        return None;
+    }
+    let cab_hwnd = root.0 as isize;
+    LAST_CABINET_HWND.store(cab_hwnd, Ordering::Release);
+
+    let now = unsafe { GetTickCount64() };
+    let matched = {
+        let guard = snapshot_lock().try_lock().ok()?;
+        let eb = &guard.explorer_bar;
+        if eb.cabinet_hwnd == cab_hwnd
+            && now.saturating_sub(eb.updated_ms) <= EXPLORER_BAR_SNAPSHOT_MAX_AGE_MS
+        {
+            hit_test_explorer_bar(eb, pt)
+        } else {
+            None
+        }
+    };
+    if let Some((kind, target)) = matched {
+        return Some(PendingClick {
+            kind,
+            x: pt.x,
+            y: pt.y,
+            tpm_align: 0,
+            notification: None,
+            explorer_bar: Some(target),
+        });
+    }
+    EXPLORER_BAR_REFRESH_PENDING.store(true, Ordering::Release);
+    if let Some(tx) = UIA_WAKE_TX.get() {
+        let _ = tx.try_send(());
     }
     None
 }
@@ -938,17 +1136,22 @@ fn uia_loop(rx: std::sync::mpsc::Receiver<()>) {
             }
         }
     }
+    if EXPLORER_BAR_ACTIVE.load(Ordering::Acquire) {
+        let _ = refresh_explorer_bar_snapshot(automation.as_ref());
+    }
 
     while rx.recv().is_ok() {
         while rx.try_recv().is_ok() {}
         let tb_active = HOOK_ACTIVE.load(Ordering::Acquire);
         let nc_active = NC_HOOK_ACTIVE.load(Ordering::Acquire);
-        if !tb_active && !nc_active {
+        let eb_active = EXPLORER_BAR_ACTIVE.load(Ordering::Acquire);
+        if !tb_active && !nc_active && !eb_active {
             continue;
         }
         let nc_only = NC_REFRESH_PENDING.swap(false, Ordering::AcqRel);
-        if nc_only {
-            if nc_active {
+        let eb_only = EXPLORER_BAR_REFRESH_PENDING.swap(false, Ordering::AcqRel);
+        if nc_only || eb_only {
+            if nc_only && nc_active {
                 if NC_SETTLE_REFRESH.swap(false, Ordering::AcqRel) {
                     std::thread::sleep(std::time::Duration::from_millis(260));
                 }
@@ -963,6 +1166,9 @@ fn uia_loop(rx: std::sync::mpsc::Receiver<()>) {
                         }
                     }
                 }
+            }
+            if eb_only && eb_active {
+                let _ = refresh_explorer_bar_snapshot(automation.as_ref());
             }
             if tb_active && WAS_OVER_TASKBAR.load(Ordering::Acquire) {
                 let _ = refresh_snapshot(automation.as_ref());
@@ -1190,6 +1396,122 @@ fn refresh_nc_snapshot(automation: Option<&IUIAutomation>) -> bool {
     settled
 }
 
+fn refresh_explorer_bar_snapshot(automation: Option<&IUIAutomation>) -> bool {
+    let Some(uia) = automation else {
+        return false;
+    };
+    let mut cab_raw = LAST_CABINET_HWND.load(Ordering::Acquire);
+    if cab_raw == 0 || window_class_name(HWND(cab_raw as *mut _)) != "CabinetWClass" {
+        let fg = unsafe { GetForegroundWindow() };
+        if !fg.is_invalid() && window_class_name(fg) == "CabinetWClass" {
+            cab_raw = fg.0 as isize;
+            LAST_CABINET_HWND.store(cab_raw, Ordering::Release);
+        } else {
+            let cls = wide_null("CabinetWClass");
+            if let Ok(found) = unsafe { FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) }
+                && !found.is_invalid()
+            {
+                cab_raw = found.0 as isize;
+                LAST_CABINET_HWND.store(cab_raw, Ordering::Release);
+            } else {
+                return false;
+            }
+        }
+    }
+    let cab_hwnd = HWND(cab_raw as *mut _);
+    if !unsafe { IsWindowVisible(cab_hwnd) }.as_bool() {
+        return false;
+    }
+    let bridge_cls = wide_null("Microsoft.UI.Content.DesktopChildSiteBridge");
+    let Ok(bridge_hwnd) = (unsafe {
+        FindWindowExW(
+            Some(cab_hwnd),
+            None,
+            PCWSTR(bridge_cls.as_ptr()),
+            PCWSTR::null(),
+        )
+    }) else {
+        return false;
+    };
+    if bridge_hwnd.is_invalid() {
+        return false;
+    }
+    let mut bridge_rect = RECT::default();
+    if unsafe { GetWindowRect(bridge_hwnd, &raw mut bridge_rect) }.is_err() {
+        return false;
+    }
+
+    let Ok(root) = (unsafe { uia.ElementFromHandle(bridge_hwnd) }) else {
+        return false;
+    };
+    let Ok(cond) = (unsafe { uia.CreateTrueCondition() }) else {
+        return false;
+    };
+    let Ok(arr) = (unsafe { root.FindAll(TreeScope_Descendants, &cond) }) else {
+        return false;
+    };
+    let Ok(len) = (unsafe { arr.Length() }) else {
+        return false;
+    };
+
+    let mut tabs = Vec::new();
+    let mut bc_rect: Option<RECT> = None;
+    let mut edit_rects = Vec::new();
+
+    for i in 0..len {
+        let Ok(el) = (unsafe { arr.GetElement(i) }) else {
+            continue;
+        };
+        let Ok(ctrl) = (unsafe { el.CurrentControlType() }) else {
+            continue;
+        };
+        if ctrl == UIA_TabItemControlTypeId {
+            if let Some(rect) = el_visible_rect(&el) {
+                let is_selected = unsafe {
+                    el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                        UIA_SelectionItemPatternId,
+                    )
+                }
+                .and_then(|p| unsafe { p.CurrentIsSelected() })
+                .is_ok_and(|b| b.as_bool());
+                tabs.push(ExplorerTabInfo { rect, is_selected });
+            }
+        } else if ctrl == UIA_EditControlTypeId {
+            if let Some(rect) = el_visible_rect(&el) {
+                edit_rects.push(rect);
+            }
+        } else if bc_rect.is_none()
+            && let Ok(auto_id) = unsafe { el.CurrentAutomationId() }
+            && auto_id.display().to_string() == "PART_BreadcrumbBar"
+        {
+            bc_rect = el_visible_rect(&el);
+        }
+    }
+
+    tabs.sort_by_key(|t| t.rect.left);
+    let (address_bar_rect, address_editing) = if let Some(bc) = bc_rect {
+        let addr = edit_rects.into_iter().find(|r| rects_overlap(*r, bc)).or(Some(bc));
+        (addr, false)
+    } else {
+        (None, true)
+    };
+
+    let now = unsafe { GetTickCount64() };
+    let ready = !tabs.is_empty() || address_bar_rect.is_some();
+    if let Ok(mut guard) = snapshot_lock().lock() {
+        guard.explorer_bar = ExplorerBarSnapshot {
+            updated_ms: now,
+            cabinet_hwnd: cab_raw,
+            bridge_hwnd: bridge_hwnd.0 as isize,
+            bridge_rect,
+            tabs,
+            address_bar_rect,
+            address_editing,
+        };
+    }
+    ready
+}
+
 fn refresh_snapshot(automation: Option<&IUIAutomation>) -> bool {
     let Some(uia) = automation else {
         return false;
@@ -1311,18 +1633,22 @@ fn plain_item(id: u32, raw_label: &str) -> MenuEntry {
     }
 }
 
-fn icon_item(id: u32, raw_label: &str, icon: &str) -> MenuEntry {
+fn icon_item_state(id: u32, raw_label: &str, icon: Option<&str>, disabled: bool) -> MenuEntry {
     let (label, shortcut, mnemonic) = parse_menu_label(raw_label);
     MenuEntry::Item {
         id,
         label,
         shortcut,
-        disabled: false,
+        disabled,
         checked: false,
         radio: false,
-        icon: Some(MenuIcon::Named(icon.into())),
+        icon: icon.map(|name| MenuIcon::Named(name.into())),
         mnemonic,
     }
+}
+
+fn icon_item(id: u32, raw_label: &str, icon: &str) -> MenuEntry {
+    icon_item_state(id, raw_label, Some(icon), false)
 }
 
 fn is_terminal_installed() -> bool {
@@ -1393,9 +1719,11 @@ pub fn build_menu_request(
     y: i32,
     tpm_align: u32,
     notification: Option<&NotificationTarget>,
+    explorer_bar: Option<&ExplorerBarTarget>,
 ) -> MenuRequest {
     let s = crate::i18n::active_language().strings();
     let app = notification.map(|n| n.app_name.as_str()).unwrap_or("");
+    let eb = explorer_bar;
     match kind {
         TaskbarMenuKind::WinX => build_winx_request(x, y, tpm_align),
         TaskbarMenuKind::Taskbar => build_taskbar_request(x, y, tpm_align),
@@ -1475,6 +1803,41 @@ pub fn build_menu_request(
                 s.notif_go_to_settings,
                 "settings",
             )],
+        ),
+        TaskbarMenuKind::ExplorerTab => {
+            let (tab_index, tab_count) = eb.map_or((0, 1), |t| (t.tab_index, t.tab_count));
+            simple_menu_request(
+                x,
+                y,
+                tpm_align,
+                vec![
+                    icon_item_state(
+                        CMD_TAB_CLOSE,
+                        &format!("{}\tCtrl+W", s.tab_close),
+                        Some("x"),
+                        false,
+                    ),
+                    icon_item_state(CMD_TAB_CLOSE_OTHERS, s.tab_close_others, None, tab_count <= 1),
+                    icon_item_state(
+                        CMD_TAB_CLOSE_RIGHT,
+                        s.tab_close_right,
+                        None,
+                        tab_index + 1 >= tab_count,
+                    ),
+                    icon_item_state(CMD_TAB_DUPLICATE, s.tab_duplicate, Some("copy"), false),
+                ],
+            )
+        }
+        TaskbarMenuKind::ExplorerAddressBar => simple_menu_request(
+            x,
+            y,
+            tpm_align,
+            vec![
+                plain_item(CMD_ADDR_COPY, s.addr_copy),
+                plain_item(CMD_ADDR_COPY_TEXT, s.addr_copy_text),
+                plain_item(CMD_ADDR_EDIT, s.addr_edit),
+                plain_item(CMD_ADDR_DELETE_HISTORY, s.addr_delete_history),
+            ],
         ),
     }
 }
@@ -1717,10 +2080,395 @@ fn invoke_notification_flyout_item(target: &NotificationTarget, menu_item_auto_i
     }
 }
 
+fn send_key_combo(cabinet_hwnd: isize, modifier: VIRTUAL_KEY, key: VIRTUAL_KEY) {
+    let hwnd = HWND(cabinet_hwnd as *mut _);
+    if !hwnd.is_invalid() && unsafe { GetForegroundWindow() } != hwnd {
+        let _ = unsafe { SetForegroundWindow(hwnd) };
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let make = |vk, flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let inputs = [
+        make(modifier, Default::default()),
+        make(key, Default::default()),
+        make(key, KEYEVENTF_KEYUP),
+        make(modifier, KEYEVENTF_KEYUP),
+    ];
+    let _ = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+}
+
+fn collect_explorer_tabs(
+    uia: &IUIAutomation,
+    cab_hwnd: HWND,
+) -> Vec<(i32, IUIAutomationElement)> {
+    let bridge_cls = wide_null("Microsoft.UI.Content.DesktopChildSiteBridge");
+    let Ok(bridge_hwnd) = (unsafe {
+        FindWindowExW(
+            Some(cab_hwnd),
+            None,
+            PCWSTR(bridge_cls.as_ptr()),
+            PCWSTR::null(),
+        )
+    }) else {
+        return Vec::new();
+    };
+    if bridge_hwnd.is_invalid() {
+        return Vec::new();
+    }
+    let Ok(bridge) = (unsafe { uia.ElementFromHandle(bridge_hwnd) }) else {
+        return Vec::new();
+    };
+    let Ok(tab_cond) = (unsafe {
+        uia.CreatePropertyCondition(
+            UIA_ControlTypePropertyId,
+            &VARIANT::from(UIA_TabItemControlTypeId.0),
+        )
+    }) else {
+        return Vec::new();
+    };
+    let Ok(arr) = (unsafe { bridge.FindAll(TreeScope_Descendants, &tab_cond) }) else {
+        return Vec::new();
+    };
+    let Ok(len) = (unsafe { arr.Length() }) else {
+        return Vec::new();
+    };
+    let mut tabs = Vec::with_capacity(len as usize);
+    for i in 0..len {
+        let Ok(el) = (unsafe { arr.GetElement(i) }) else {
+            continue;
+        };
+        if let Some(rect) = el_visible_rect(&el) {
+            tabs.push((rect.left, el));
+        }
+    }
+    tabs.sort_by_key(|(left, _)| *left);
+    tabs
+}
+
+fn wake_explorer_bar_refresh() {
+    EXPLORER_BAR_REFRESH_PENDING.store(true, Ordering::Release);
+    if let Some(tx) = UIA_WAKE_TX.get() {
+        let _ = tx.try_send(());
+    }
+}
+
+enum TabCloseMode {
+    One,
+    Others,
+    ToRight,
+}
+
+fn close_explorer_tabs(target: &ExplorerBarTarget, mode: TabCloseMode) {
+    let cab_hwnd = HWND(target.cabinet_hwnd as *mut _);
+    if cab_hwnd.is_invalid() || !unsafe { IsWindowVisible(cab_hwnd) }.as_bool() {
+        return;
+    }
+    let Ok(uia): Result<IUIAutomation, _> =
+        (unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) })
+    else {
+        return;
+    };
+    let tabs = collect_explorer_tabs(&uia, cab_hwnd);
+    if tabs.is_empty() {
+        return;
+    }
+    // Iterate right-to-left so closing a tab never shifts earlier indices.
+    for (idx, (_, tab)) in tabs.into_iter().enumerate().rev() {
+        let should_close = match mode {
+            TabCloseMode::One => idx == target.tab_index,
+            TabCloseMode::Others => idx != target.tab_index,
+            TabCloseMode::ToRight => idx > target.tab_index,
+        };
+        if should_close && let Some(btn) = find_by_auto_id(&uia, &tab, "CloseButton") {
+            let _ = invoke_element(&btn);
+        }
+    }
+    wake_explorer_bar_refresh();
+}
+
+struct ShellTabEntry {
+    view_hwnd: isize,
+    tab_hwnd: isize,
+    browser: IWebBrowser2,
+    display_name: String,
+    fs_path: Option<String>,
+    parsing_name: Option<String>,
+}
+
+fn find_tab_ancestor(mut hwnd: HWND) -> isize {
+    for _ in 0..8 {
+        if hwnd.is_invalid() {
+            return 0;
+        }
+        if window_class_name(hwnd) == "ShellTabWindowClass" {
+            return hwnd.0 as isize;
+        }
+        hwnd = unsafe { GetParent(hwnd) }.unwrap_or_default();
+    }
+    0
+}
+
+fn active_tab_shell_hwnd(cab_hwnd: HWND) -> isize {
+    let cls = wide_null("ShellTabWindowClass");
+    unsafe { FindWindowExW(Some(cab_hwnd), None, PCWSTR(cls.as_ptr()), PCWSTR::null()) }
+        .ok()
+        .map_or(0, |h| h.0 as isize)
+}
+
+fn shell_item_display_name(item: &IShellItem, form: windows::Win32::UI::Shell::SIGDN) -> Option<String> {
+    let pwstr = unsafe { item.GetDisplayName(form) }.ok()?;
+    let s = unsafe { pwstr.to_string() }.ok();
+    unsafe { CoTaskMemFree(Some(pwstr.0.cast())) };
+    s.filter(|s| !s.is_empty())
+}
+
+fn collect_cabinet_shell_tabs(sw: &IShellWindows, cab_hwnd: HWND) -> Vec<ShellTabEntry> {
+    let mut tabs = Vec::new();
+    let Ok(count) = (unsafe { sw.Count() }) else {
+        return tabs;
+    };
+    for i in 0..count {
+        let Ok(disp) = (unsafe { sw.Item(&VARIANT::from(i)) }) else {
+            continue;
+        };
+        let Ok(browser) = disp.cast::<IWebBrowser2>() else {
+            continue;
+        };
+        let Ok(sp) = disp.cast::<IServiceProvider>() else {
+            continue;
+        };
+        let Ok(sb) = (unsafe { sp.QueryService::<IShellBrowser>(&SID_STopLevelBrowser) }) else {
+            continue;
+        };
+        let Ok(shell_view) = (unsafe { sb.QueryActiveShellView() }) else {
+            continue;
+        };
+        let Ok(view_hwnd) = (unsafe { shell_view.GetWindow() }) else {
+            continue;
+        };
+        if unsafe { GetAncestor(view_hwnd, GA_ROOT) } != cab_hwnd {
+            continue;
+        }
+        let tab_hwnd = find_tab_ancestor(view_hwnd);
+        let (mut display_name, mut fs_path, mut parsing_name) = (String::new(), None, None);
+        if let Ok(fv) = shell_view.cast::<IFolderView2>()
+            && let Ok(pf) = unsafe { fv.GetFolder::<IPersistFolder2>() }
+            && let Ok(pidl) = unsafe { pf.GetCurFolder() }
+            && !pidl.is_null()
+        {
+            let item: Result<IShellItem, _> = unsafe { SHCreateItemFromIDList(pidl) };
+            unsafe { CoTaskMemFree(Some(pidl.cast())) };
+            if let Ok(item) = item {
+                fs_path = shell_item_display_name(&item, SIGDN_FILESYSPATH);
+                parsing_name = shell_item_display_name(&item, SIGDN_DESKTOPABSOLUTEPARSING);
+                display_name = shell_item_display_name(&item, SIGDN_NORMALDISPLAY).unwrap_or_default();
+            }
+        }
+        tabs.push(ShellTabEntry {
+            view_hwnd: view_hwnd.0 as isize,
+            tab_hwnd,
+            browser,
+            display_name,
+            fs_path,
+            parsing_name,
+        });
+    }
+    tabs
+}
+
+fn find_matching_shell_tab<'a>(
+    shell_tabs: &'a [ShellTabEntry],
+    active_tab_hwnd: isize,
+    tab_selected: bool,
+    tab_name: &str,
+) -> Option<&'a ShellTabEntry> {
+    if tab_selected
+        && active_tab_hwnd != 0
+        && let Some(t) = shell_tabs.iter().find(|t| t.tab_hwnd == active_tab_hwnd)
+    {
+        return Some(t);
+    }
+    if !tab_name.is_empty()
+        && let Some(t) = shell_tabs.iter().find(|t| t.display_name == tab_name)
+    {
+        return Some(t);
+    }
+    shell_tabs.iter().find(|t| t.tab_hwnd == active_tab_hwnd).or_else(|| shell_tabs.first())
+}
+
+fn navigation_target_for_tab(entry: &ShellTabEntry) -> Option<String> {
+    if let Some(fs) = &entry.fs_path {
+        return Some(fs.clone());
+    }
+    let parsing = entry.parsing_name.as_deref()?;
+    if parsing.starts_with("::{") {
+        Some(format!("shell:{parsing}"))
+    } else {
+        Some(parsing.to_string())
+    }
+}
+
+/// Duplicates the target Explorer tab via `AddButton` + `IWebBrowser2::Navigate2` (no popup menu,
+/// no `Shift+F10`, no cursor movement, no flash above the tab bar).
+fn duplicate_explorer_tab(target: &ExplorerBarTarget) {
+    let cab_hwnd = HWND(target.cabinet_hwnd as *mut _);
+    if cab_hwnd.is_invalid() || !unsafe { IsWindowVisible(cab_hwnd) }.as_bool() {
+        return;
+    }
+    let Ok(sw): Result<IShellWindows, _> =
+        (unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_ALL) })
+    else {
+        return;
+    };
+    let Ok(uia): Result<IUIAutomation, _> =
+        (unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) })
+    else {
+        return;
+    };
+    let bridge_cls = wide_null("Microsoft.UI.Content.DesktopChildSiteBridge");
+    let Ok(bridge_hwnd) = (unsafe {
+        FindWindowExW(
+            Some(cab_hwnd),
+            None,
+            PCWSTR(bridge_cls.as_ptr()),
+            PCWSTR::null(),
+        )
+    }) else {
+        return;
+    };
+    if bridge_hwnd.is_invalid() {
+        return;
+    }
+    let Ok(bridge) = (unsafe { uia.ElementFromHandle(bridge_hwnd) }) else {
+        return;
+    };
+    let Some(add_btn) = find_by_auto_id(&uia, &bridge, "AddButton") else {
+        return;
+    };
+
+    let tab_name = collect_explorer_tabs(&uia, cab_hwnd)
+        .get(target.tab_index)
+        .map(|(_, el)| el_name(el))
+        .unwrap_or_default();
+    let before = collect_cabinet_shell_tabs(&sw, cab_hwnd);
+    let active_hwnd = active_tab_shell_hwnd(cab_hwnd);
+    let Some(src) = find_matching_shell_tab(&before, active_hwnd, target.tab_selected, &tab_name)
+    else {
+        return;
+    };
+    let Some(nav_target) = navigation_target_for_tab(src) else {
+        return;
+    };
+    let existing_views: Vec<isize> = before.iter().map(|t| t.view_hwnd).collect();
+
+    if !invoke_element(&add_btn) {
+        return;
+    }
+    let dest = VARIANT::from(BSTR::from(nav_target));
+    let empty = VARIANT::default();
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        let now = collect_cabinet_shell_tabs(&sw, cab_hwnd);
+        if let Some(new_tab) = now.into_iter().find(|t| !existing_views.contains(&t.view_hwnd)) {
+            let _ = unsafe {
+                new_tab.browser.Navigate2(
+                    &raw const dest,
+                    Some(&raw const empty),
+                    Some(&raw const empty),
+                    Some(&raw const empty),
+                    Some(&raw const empty),
+                )
+            };
+            break;
+        }
+    }
+    wake_explorer_bar_refresh();
+}
+
+/// Reads the active tab's folder path (and whether it is a real filesystem path) from `IShellWindows`.
+fn active_explorer_tab_address(cabinet_hwnd: isize) -> Option<(String, bool)> {
+    let cab_hwnd = HWND(cabinet_hwnd as *mut _);
+    if cab_hwnd.is_invalid() {
+        return None;
+    }
+    let sw: IShellWindows = unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_ALL) }.ok()?;
+    let tabs = collect_cabinet_shell_tabs(&sw, cab_hwnd);
+    let active_hwnd = active_tab_shell_hwnd(cab_hwnd);
+    let entry = find_matching_shell_tab(&tabs, active_hwnd, true, "")?;
+    if let Some(fs) = &entry.fs_path {
+        Some((fs.clone(), true))
+    } else if !entry.display_name.is_empty() {
+        Some((entry.display_name.clone(), false))
+    } else {
+        None
+    }
+}
+
+fn set_clipboard_address(path: &str, as_file_drop: bool) {
+    if !as_file_drop {
+        crate::shell_menu::set_clipboard_text(path);
+        return;
+    }
+    let wide = wide_null(path);
+    let text_bytes = wide.len() * size_of::<u16>();
+    let mut drop_wide = wide.clone();
+    drop_wide.push(0); // double-null terminator for DROPFILES
+    let drop_bytes = size_of::<DROPFILES>() + drop_wide.len() * size_of::<u16>();
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return;
+        }
+        let _ = EmptyClipboard();
+        if let Ok(hdrop) = GlobalAlloc(GMEM_MOVEABLE, drop_bytes) {
+            let ptr = GlobalLock(hdrop);
+            if !ptr.is_null() {
+                let header = DROPFILES {
+                    pFiles: size_of::<DROPFILES>() as u32,
+                    fWide: BOOL(1),
+                    ..Default::default()
+                };
+                std::ptr::write_unaligned(ptr.cast::<DROPFILES>(), header);
+                std::ptr::copy_nonoverlapping(
+                    drop_wide.as_ptr(),
+                    ptr.cast::<u8>().add(size_of::<DROPFILES>()).cast::<u16>(),
+                    drop_wide.len(),
+                );
+                let _ = GlobalUnlock(hdrop);
+                let _ = SetClipboardData(u32::from(CF_HDROP.0), Some(HANDLE(hdrop.0)));
+            }
+        }
+        if let Ok(htext) = GlobalAlloc(GMEM_MOVEABLE, text_bytes) {
+            let ptr = GlobalLock(htext);
+            if !ptr.is_null() {
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr.cast::<u16>(), wide.len());
+                let _ = GlobalUnlock(htext);
+                let _ = SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(htext.0)));
+            }
+        }
+        let _ = CloseClipboard();
+    }
+}
+
+fn delete_explorer_typed_paths() {
+    let subkey = wide_null(r"Software\Microsoft\Windows\CurrentVersion\Explorer\TypedPaths");
+    let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr())) };
+}
+
 pub fn execute_menu_command(
     kind: TaskbarMenuKind,
     id: u32,
     notification: Option<&NotificationTarget>,
+    explorer_bar: Option<&ExplorerBarTarget>,
 ) {
     if id == 0 {
         return;
@@ -1784,6 +2532,39 @@ pub fn execute_menu_command(
             "explorer.exe",
             Some("shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}"),
         ),
+        (TaskbarMenuKind::ExplorerTab, cmd) => {
+            if let Some(target) = explorer_bar {
+                match cmd {
+                    CMD_TAB_CLOSE => close_explorer_tabs(target, TabCloseMode::One),
+                    CMD_TAB_CLOSE_OTHERS => close_explorer_tabs(target, TabCloseMode::Others),
+                    CMD_TAB_CLOSE_RIGHT => close_explorer_tabs(target, TabCloseMode::ToRight),
+                    CMD_TAB_DUPLICATE => duplicate_explorer_tab(target),
+                    _ => {}
+                }
+            }
+        }
+        (TaskbarMenuKind::ExplorerAddressBar, cmd) => {
+            if let Some(target) = explorer_bar {
+                match cmd {
+                    CMD_ADDR_COPY => {
+                        if let Some((path, is_fs)) = active_explorer_tab_address(target.cabinet_hwnd)
+                        {
+                            set_clipboard_address(&path, is_fs);
+                        }
+                    }
+                    CMD_ADDR_COPY_TEXT => {
+                        if let Some((path, _)) = active_explorer_tab_address(target.cabinet_hwnd) {
+                            set_clipboard_address(&path, false);
+                        }
+                    }
+                    CMD_ADDR_EDIT => {
+                        send_key_combo(target.cabinet_hwnd, VK_MENU, VIRTUAL_KEY(b'D' as u16));
+                    }
+                    CMD_ADDR_DELETE_HISTORY => delete_explorer_typed_paths(),
+                    _ => {}
+                }
+            }
+        }
         _ => {}
     }
 
@@ -1819,11 +2600,86 @@ mod tests {
             TaskbarMenuKind::Sound,
             TaskbarMenuKind::ShowDesktop,
         ] {
-            let req = build_menu_request(kind, 3300, 1386, TPM_ALIGN_BOTTOM, None);
+            let req = build_menu_request(kind, 3300, 1386, TPM_ALIGN_BOTTOM, None, None);
             assert!(!req.is_shell_menu);
             assert_eq!(req.tpm_align, TPM_ALIGN_BOTTOM);
             assert_eq!(req.items.len(), 2);
         }
+    }
+
+    #[test]
+    fn explorer_bar_menus_build_expected_items_and_hit_test() {
+        let eb = ExplorerBarSnapshot {
+            updated_ms: 100,
+            cabinet_hwnd: 99,
+            bridge_hwnd: 100,
+            bridge_rect: RECT {
+                left: 100,
+                top: 200,
+                right: 1200,
+                bottom: 334,
+            },
+            tabs: vec![
+                ExplorerTabInfo {
+                    rect: RECT {
+                        left: 110,
+                        top: 206,
+                        right: 350,
+                        bottom: 238,
+                    },
+                    is_selected: true,
+                },
+                ExplorerTabInfo {
+                    rect: RECT {
+                        left: 354,
+                        top: 206,
+                        right: 594,
+                        bottom: 238,
+                    },
+                    is_selected: false,
+                },
+            ],
+            address_bar_rect: Some(RECT {
+                left: 300,
+                top: 246,
+                right: 900,
+                bottom: 278,
+            }),
+            address_editing: false,
+        };
+
+        // First tab -> Close other tabs enabled, Close tabs to the right enabled.
+        let (k1, t1) = hit_test_explorer_bar(&eb, POINT { x: 200, y: 220 }).unwrap();
+        assert_eq!(k1, TaskbarMenuKind::ExplorerTab);
+        assert_eq!(t1.tab_index, 0);
+        assert!(t1.tab_selected);
+        let r1 = build_menu_request(k1, 200, 220, 0, None, Some(&t1));
+        assert!(!r1.is_shell_menu);
+        assert_eq!(r1.items.len(), 4);
+        assert!(matches!(&r1.items[0], MenuEntry::Item { shortcut: Some(sc), disabled: false, .. } if sc == "Ctrl+W"));
+        assert!(matches!(&r1.items[1], MenuEntry::Item { disabled: false, .. }));
+        assert!(matches!(&r1.items[2], MenuEntry::Item { disabled: false, .. }));
+
+        // Last tab -> Close tabs to the right disabled.
+        let (k2, t2) = hit_test_explorer_bar(&eb, POINT { x: 400, y: 220 }).unwrap();
+        let r2 = build_menu_request(k2, 400, 220, 0, None, Some(&t2));
+        assert!(!t2.tab_selected);
+        assert!(matches!(&r2.items[1], MenuEntry::Item { disabled: false, .. }));
+        assert!(matches!(&r2.items[2], MenuEntry::Item { disabled: true, .. }));
+
+        // Address bar -> 4 plain iconless items.
+        let (ka, ta) = hit_test_explorer_bar(&eb, POINT { x: 500, y: 260 }).unwrap();
+        assert_eq!(ka, TaskbarMenuKind::ExplorerAddressBar);
+        let ra = build_menu_request(ka, 500, 260, 0, None, Some(&ta));
+        assert_eq!(ra.items.len(), 4);
+        assert!(ra.items.iter().all(|e| matches!(e, MenuEntry::Item { icon: None, .. })));
+
+        // Address bar in edit mode -> pass through to Windows.
+        let editing = ExplorerBarSnapshot {
+            address_editing: true,
+            ..eb
+        };
+        assert!(hit_test_explorer_bar(&editing, POINT { x: 500, y: 260 }).is_none());
     }
 
     #[test]
@@ -1890,7 +2746,7 @@ mod tests {
         let (kind, target) = hit_test_notification(&nc, POINT { x: 3200, y: 330 }).unwrap();
         assert_eq!(kind, TaskbarMenuKind::NotificationItem);
         assert_eq!(target.as_ref().unwrap().app_name, "Security and Maintenance");
-        let req = build_menu_request(kind, 3200, 330, TPM_ALIGN_RIGHT, target.as_ref());
+        let req = build_menu_request(kind, 3200, 330, TPM_ALIGN_RIGHT, target.as_ref(), None);
         assert_eq!(req.items.len(), 2);
         assert_eq!(req.tpm_align, TPM_ALIGN_RIGHT);
         assert!(matches!(
@@ -1901,7 +2757,7 @@ mod tests {
         // Group header hit -> 3 items
         let (gkind, gtarget) = hit_test_notification(&nc, POINT { x: 3200, y: 260 }).unwrap();
         assert_eq!(gkind, TaskbarMenuKind::NotificationGroup);
-        let greq = build_menu_request(gkind, 3200, 260, TPM_ALIGN_RIGHT, gtarget.as_ref());
+        let greq = build_menu_request(gkind, 3200, 260, TPM_ALIGN_RIGHT, gtarget.as_ref(), None);
         assert_eq!(greq.items.len(), 3);
         assert!(matches!(
             &greq.items[2],
@@ -1912,7 +2768,7 @@ mod tests {
         let (ekind, etarget) = hit_test_notification(&nc, POINT { x: 3200, y: 700 }).unwrap();
         assert_eq!(ekind, TaskbarMenuKind::NotificationCenter);
         assert!(etarget.is_none());
-        let ereq = build_menu_request(ekind, 3200, 700, TPM_ALIGN_RIGHT, None);
+        let ereq = build_menu_request(ekind, 3200, 700, TPM_ALIGN_RIGHT, None, None);
         assert_eq!(ereq.items.len(), 1);
 
         // Excluded button & calendar -> None

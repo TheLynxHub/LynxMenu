@@ -1702,7 +1702,7 @@ fn copy_paths_to_clipboard(target: &ExplorerTarget) {
     set_clipboard_text(&text);
 }
 
-fn set_clipboard_text(text: &str) {
+pub(crate) fn set_clipboard_text(text: &str) {
     let wide = wide_null(text);
     let bytes = wide.len() * size_of::<u16>();
     unsafe {

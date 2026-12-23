@@ -483,6 +483,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) enabled: bool,
     pub(crate) taskbar_menus: bool,
     pub(crate) notification_center_menus: bool,
+    pub(crate) explorer_bar_menus: bool,
     pub(crate) edit_box_menus: bool,
     pub(crate) language_pref: i18n::LanguagePreference,
     pub(crate) language: i18n::Language,
@@ -579,6 +580,7 @@ impl LynxMenuApp {
         let enabled = registry::is_enabled();
         let taskbar_menus = config.taskbar_menus;
         let notification_center_menus = config.notification_center_menus;
+        let explorer_bar_menus = config.explorer_bar_menus;
         let edit_box_menus = config.edit_box_menus;
         let language_pref = config.language;
         let language = language_pref.resolve();
@@ -668,6 +670,7 @@ impl LynxMenuApp {
         let taskbar_rx = taskbar_menu::start(
             installed && enabled && taskbar_menus,
             installed && enabled && notification_center_menus,
+            installed && enabled && explorer_bar_menus,
         );
 
         let initial_profile = config.active_menu_profile();
@@ -1078,6 +1081,7 @@ impl LynxMenuApp {
             enabled,
             taskbar_menus,
             notification_center_menus,
+            explorer_bar_menus,
             edit_box_menus,
             language_pref,
             language,
@@ -1604,7 +1608,7 @@ impl LynxMenuApp {
         let Some(handle) = self.popup_window.clone() else {
             return;
         };
-        let (kind, notification, request) = match event {
+        let (kind, notification, explorer_bar, request) = match event {
             taskbar_menu::TaskbarEvent::Dismiss => {
                 popup_menu::dismiss_popup(&handle, cx);
                 return;
@@ -1615,6 +1619,7 @@ impl LynxMenuApp {
                 y,
                 tpm_align,
                 notification,
+                explorer_bar,
             } => {
                 let req = taskbar_menu::build_menu_request(
                     kind,
@@ -1622,8 +1627,9 @@ impl LynxMenuApp {
                     y,
                     tpm_align,
                     notification.as_ref(),
+                    explorer_bar.as_ref(),
                 );
-                (kind, notification, req)
+                (kind, notification, explorer_bar, req)
             }
         };
 
@@ -1637,6 +1643,8 @@ impl LynxMenuApp {
             taskbar_menu::TaskbarMenuKind::NotificationItem => "notification_item",
             taskbar_menu::TaskbarMenuKind::NotificationGroup => "notification_group",
             taskbar_menu::TaskbarMenuKind::NotificationCenter => "notification_center",
+            taskbar_menu::TaskbarMenuKind::ExplorerTab => "explorer_tab",
+            taskbar_menu::TaskbarMenuKind::ExplorerAddressBar => "explorer_address_bar",
         };
         let (ui_reply_tx, ui_reply_rx) = mpsc::sync_channel::<u32>(1);
         popup_menu::show_menu_popup(&handle, 0, menu_context, request, None, ui_reply_tx, cx);
@@ -1644,7 +1652,12 @@ impl LynxMenuApp {
         cx.background_executor()
             .spawn(async move {
                 let selected = ui_reply_rx.recv().unwrap_or(0);
-                taskbar_menu::execute_menu_command(kind, selected, notification.as_ref());
+                taskbar_menu::execute_menu_command(
+                    kind,
+                    selected,
+                    notification.as_ref(),
+                    explorer_bar.as_ref(),
+                );
             })
             .detach();
     }
@@ -1758,6 +1771,9 @@ impl LynxMenuApp {
             taskbar_menu::set_notification_center_active(
                 self.installed && next && self.notification_center_menus,
             );
+            taskbar_menu::set_explorer_bar_active(
+                self.installed && next && self.explorer_bar_menus,
+            );
             self.tray.update_status(self.installed, next);
             self.diagnostics = registry::collect_diagnostics();
             if next {
@@ -1780,6 +1796,14 @@ impl LynxMenuApp {
         self.config.notification_center_menus = next;
         let _ = self.config.save();
         taskbar_menu::set_notification_center_active(self.installed && self.enabled && next);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_explorer_bar_menus(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.explorer_bar_menus = next;
+        self.config.explorer_bar_menus = next;
+        let _ = self.config.save();
+        taskbar_menu::set_explorer_bar_active(self.installed && self.enabled && next);
         cx.notify();
     }
 
@@ -2434,6 +2458,7 @@ impl LynxMenuApp {
         self.edit_button_mode = self.config.edit_button_mode;
         self.taskbar_menus = self.config.taskbar_menus;
         self.notification_center_menus = self.config.notification_center_menus;
+        self.explorer_bar_menus = self.config.explorer_bar_menus;
         self.edit_box_menus = self.config.edit_box_menus;
         self.start_in_tray = self.config.start_in_tray;
         self.close_to_tray = self.config.close_to_tray;
@@ -2445,6 +2470,9 @@ impl LynxMenuApp {
         taskbar_menu::set_active(self.installed && self.enabled && self.taskbar_menus);
         taskbar_menu::set_notification_center_active(
             self.installed && self.enabled && self.notification_center_menus,
+        );
+        taskbar_menu::set_explorer_bar_active(
+            self.installed && self.enabled && self.explorer_bar_menus,
         );
         if let Some(handle) = self.popup_window.as_ref() {
             popup_menu::set_menu_theme(handle, self.menu_theme, cx);
@@ -2505,6 +2533,7 @@ impl LynxMenuApp {
                 self.hook_error = None;
                 taskbar_menu::set_active(self.taskbar_menus);
                 taskbar_menu::set_notification_center_active(self.notification_center_menus);
+                taskbar_menu::set_explorer_bar_active(self.explorer_bar_menus);
                 self.tray.update_status(true, true);
                 explorer_attach::poke();
                 self.diagnostics = registry::collect_diagnostics();
@@ -2534,6 +2563,7 @@ impl LynxMenuApp {
                 self.hook_error = None;
                 taskbar_menu::set_active(false);
                 taskbar_menu::set_notification_center_active(false);
+                taskbar_menu::set_explorer_bar_active(false);
                 self.tray.update_status(false, false);
                 self.diagnostics = registry::collect_diagnostics();
                 if let Some(window) = window {

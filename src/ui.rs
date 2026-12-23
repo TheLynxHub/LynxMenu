@@ -577,6 +577,19 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
                     rtl,
                 )
                 .into_any_element(),
+                setting_row(
+                    s.replace_explorer_bar_menu_title,
+                    s.replace_explorer_bar_menu_desc,
+                    HeroSwitch::new("explorer-bar-menus")
+                        .checked(app.explorer_bar_menus)
+                        .disabled(!active)
+                        .on_change(cx.listener(|this, next, _, cx| {
+                            this.toggle_explorer_bar_menus(*next, cx);
+                        })),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
             ],
             theme,
             rtl,
