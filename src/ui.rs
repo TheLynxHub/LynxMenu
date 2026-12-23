@@ -1797,6 +1797,93 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         );
     }
 
+    let mut util_rows = vec![
+        setting_row(
+            s.extra_utils_title,
+            s.extra_utils_desc,
+            HeroSwitch::new("extra-quick-utilities")
+                .checked(app.extra_features.quick_utilities)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_extra_quick_utilities(*next, cx);
+                })),
+            theme,
+            rtl,
+        )
+        .into_any_element(),
+    ];
+    if app.extra_features.quick_utilities {
+        util_rows.push(
+            setting_row(
+                s.extra_util_change_ext_title,
+                s.extra_util_change_ext_desc,
+                HeroSwitch::new("extra-util-change-ext")
+                    .checked(app.extra_features.util_change_ext)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_util_change_ext(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        util_rows.push(
+            setting_row(
+                s.extra_util_new_templates_title,
+                s.extra_util_new_templates_desc,
+                HeroSwitch::new("extra-util-new-templates")
+                    .checked(app.extra_features.util_new_templates)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_util_new_templates(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        util_rows.push(
+            setting_row(
+                s.extra_util_folder_options_title,
+                s.extra_util_folder_options_desc,
+                HeroSwitch::new("extra-util-folder-options")
+                    .checked(app.extra_features.util_folder_options)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_util_folder_options(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        util_rows.push(
+            setting_row(
+                s.extra_util_take_ownership_title,
+                s.extra_util_take_ownership_desc,
+                HeroSwitch::new("extra-util-take-ownership")
+                    .checked(app.extra_features.util_take_ownership)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_util_take_ownership(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        util_rows.push(
+            setting_row(
+                s.extra_util_reg_dll_title,
+                s.extra_util_reg_dll_desc,
+                HeroSwitch::new("extra-util-reg-dll")
+                    .checked(app.extra_features.util_reg_dll)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_util_reg_dll(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+    }
+
     v_flex()
         .w_full()
         .gap_6()
@@ -1824,6 +1911,13 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         .child(settings_card(
             s.card_extra_attr,
             attr_rows,
+            theme,
+            rtl,
+            app.window_opacity,
+        ))
+        .child(settings_card(
+            s.card_extra_utils,
+            util_rows,
             theme,
             rtl,
             app.window_opacity,

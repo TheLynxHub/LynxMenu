@@ -50,7 +50,7 @@ use windows::Win32::UI::Shell::{
     SHGDN_FORPARSING, SHGDN_INFOLDER, SHGDNF, SHGetSetSettings, SHParseDisplayName, SHQUERYRBINFO,
     SHQueryRecycleBinW, SHELLSTATEA, SID_STopLevelBrowser, SIGDN_DESKTOPABSOLUTEPARSING,
     SIGDN_FILESYSPATH, SLGP_RAWPATH, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN,
-    SHCNE_ATTRIBUTES, SHCNE_UPDATEITEM, SHCNF_PATHW, SHChangeNotify,
+    SHCNE_ATTRIBUTES, SHCNE_RENAMEITEM, SHCNE_UPDATEITEM, SHCNF_PATHW, SHChangeNotify,
     SSF_AUTOCHECKSELECT, SSF_MASK, SSF_SHOWALLOBJECTS, SSF_SHOWEXTENSIONS, SSF_SHOWSUPERHIDDEN,
     StrRetToBufW, SVGIO_ALLVIEW, SVGIO_SELECTION, SVSI_DESELECT, SVSI_DESELECTOTHERS, SVSI_EDIT,
     SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT, SVUIA_ACTIVATE_FOCUS, SWC_DESKTOP, SWFO_NEEDDISPATCH,
@@ -153,6 +153,19 @@ pub const CMD_ATTR_COPY_MODIFIED: u32 = 94;
 pub const CMD_ATTR_COPY_ACCESSED: u32 = 95;
 pub const CMD_ATTR_COPY_SIZE: u32 = 96;
 
+// Quick utilities (opt-in via Extra features).
+pub const CMD_CHANGE_EXT: u32 = 97;
+pub const CMD_TAKE_OWNERSHIP: u32 = 98;
+pub const CMD_REG_DLL: u32 = 99;
+pub const CMD_UNREG_DLL: u32 = 100;
+pub const CMD_FOLDER_OPTIONS: u32 = 101;
+pub const CMD_CUSTOMIZE_FOLDER: u32 = 102;
+pub const CMD_NEW_DATED_FOLDER: u32 = 103;
+pub const CMD_NEW_BLANK_TXT: u32 = 104;
+pub const CMD_NEW_BLANK_JSON: u32 = 105;
+pub const CMD_NEW_BLANK_XML: u32 = 106;
+pub const CMD_NEW_BLANK_HTML: u32 = 107;
+
 pub const CMD_NEW_TYPE_BASE: u32 = 0x2000;
 pub const CMD_NEW_TYPE_END: u32 = 0x2FFF;
 
@@ -183,6 +196,7 @@ const FCIDM_SHVIEW_COPY: usize = 0x7019;
 const FCIDM_SHVIEW_PASTE: usize = 0x701A;
 const FCIDM_SHVIEW_UNDO: usize = 0x701B;
 const FCIDM_SHVIEW_REFRESH: usize = 0x7103;
+const CMD_WIN_CUSTOMIZE_FOLDER: usize = 28722;
 
 // Standard Windows Shell property keys (FMTID_Storage = {B725F130-47EF-101A-A5F1-02608C9EEBAC}).
 const FMTID_STORAGE: GUID = GUID::from_u128(0xb725f130_47ef_101a_a5f1_02608c9eebac);
@@ -221,6 +235,67 @@ static EXTRA_COPY_PATH_DEFAULT: AtomicU8 = AtomicU8::new(0);
 static EXTRA_COPY_PATH_DEV_FORMATS: AtomicBool = AtomicBool::new(false);
 static EXTRA_QUICK_SELECT: AtomicU8 = AtomicU8::new(0);
 static EXTRA_FILE_ATTRS: AtomicU8 = AtomicU8::new(0);
+static EXTRA_QUICK_UTILS: AtomicU8 = AtomicU8::new(0);
+
+const UTIL_ENABLED: u8 = 1 << 0;
+const UTIL_CHANGE_EXT: u8 = 1 << 1;
+const UTIL_NEW_TEMPLATES: u8 = 1 << 2;
+const UTIL_FOLDER_OPTIONS: u8 = 1 << 3;
+const UTIL_TAKE_OWNERSHIP: u8 = 1 << 4;
+const UTIL_REG_DLL: u8 = 1 << 5;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct QuickUtilOptions {
+    enabled: bool,
+    change_ext: bool,
+    new_templates: bool,
+    folder_options: bool,
+    take_ownership: bool,
+    reg_dll: bool,
+}
+
+impl QuickUtilOptions {
+    fn from_bits(bits: u8) -> Self {
+        Self {
+            enabled: (bits & UTIL_ENABLED) != 0,
+            change_ext: (bits & UTIL_CHANGE_EXT) != 0,
+            new_templates: (bits & UTIL_NEW_TEMPLATES) != 0,
+            folder_options: (bits & UTIL_FOLDER_OPTIONS) != 0,
+            take_ownership: (bits & UTIL_TAKE_OWNERSHIP) != 0,
+            reg_dll: (bits & UTIL_REG_DLL) != 0,
+        }
+    }
+}
+
+pub fn set_extra_quick_utils(
+    enabled: bool,
+    change_ext: bool,
+    new_templates: bool,
+    folder_options: bool,
+    take_ownership: bool,
+    reg_dll: bool,
+) {
+    let mut bits = 0u8;
+    if enabled {
+        bits |= UTIL_ENABLED;
+    }
+    if change_ext {
+        bits |= UTIL_CHANGE_EXT;
+    }
+    if new_templates {
+        bits |= UTIL_NEW_TEMPLATES;
+    }
+    if folder_options {
+        bits |= UTIL_FOLDER_OPTIONS;
+    }
+    if take_ownership {
+        bits |= UTIL_TAKE_OWNERSHIP;
+    }
+    if reg_dll {
+        bits |= UTIL_REG_DLL;
+    }
+    EXTRA_QUICK_UTILS.store(bits, Ordering::Release);
+}
 
 const FILE_ATTRS_ENABLED: u8 = 1 << 0;
 const FILE_ATTRS_DATES: u8 = 1 << 1;
@@ -1123,7 +1198,8 @@ fn build_menu_with_hoisted_mode(
         // Prefer Explorer's native IContextMenu "New" submenu once hydrated so creating a folder
         // or file happens immediately with native placement and inline rename (plus PowerToys New+);
         // show the cached ShellNew list instantly at t = 0 ms so hovering "New" never blocks.
-        let new_children = match hoisted.and_then(|h| h.new_children.as_ref()) {
+        let util_opts = QuickUtilOptions::from_bits(EXTRA_QUICK_UTILS.load(Ordering::Acquire));
+        let mut new_children = match hoisted.and_then(|h| h.new_children.as_ref()) {
             Some(children)
                 if !children.is_empty()
                     && !matches!(children.as_slice(), [MenuEntry::Item { id: 0, disabled: true, .. }]) =>
@@ -1135,6 +1211,10 @@ fn build_menu_with_hoisted_mode(
                 crate::shell_new::build_submenu_children(&direct_new)
             }
         };
+        if util_opts.enabled && util_opts.new_templates {
+            let direct_new = crate::shell_new::cached_or_refresh();
+            append_quick_new_templates(&mut new_children, &direct_new.types);
+        }
 
         let undo_entry = match hoisted.and_then(|h| h.undo_item.as_ref()) {
             Some((id, lbl, mnemonic)) => MenuEntry::Item {
@@ -1201,6 +1281,22 @@ fn build_menu_with_hoisted_mode(
                 item(CMD_PERSONALIZE, "&Personalize", None, false, "paintbrush"),
             ]);
         } else {
+            if util_opts.enabled && util_opts.folder_options {
+                entries.push(item(
+                    CMD_FOLDER_OPTIONS,
+                    s.menu_util_folder_options,
+                    None,
+                    false,
+                    "settings",
+                ));
+                entries.push(item(
+                    CMD_CUSTOMIZE_FOLDER,
+                    s.menu_util_customize_folder,
+                    None,
+                    false,
+                    "sliders-horizontal",
+                ));
+            }
             entries.push(item(
                 CMD_PROPERTIES,
                 "P&roperties",
@@ -1481,6 +1577,8 @@ fn build_menu_with_hoisted_mode(
         );
         let attr_opts = FileAttrOptions::from_bits(EXTRA_FILE_ATTRS.load(Ordering::Acquire));
         append_file_attrs_submenu(&mut entries, &target.selected, attr_opts);
+        let util_opts = QuickUtilOptions::from_bits(EXTRA_QUICK_UTILS.load(Ordering::Acquire));
+        append_quick_util_item_entries(&mut entries, &target.selected, util_opts);
     }
 
     entries.push(item(
@@ -1915,6 +2013,22 @@ pub fn execute_action(
             copy_file_timestamp(target, id);
         }
         CMD_ATTR_COPY_SIZE => copy_selected_size(target),
+        CMD_NEW_DATED_FOLDER => {
+            if let Some(created) = crate::shell_new::create_dated_folder(&target.folder) {
+                backend.select_and_rename(target.clone(), created);
+            } else {
+                send_explorer_cmd(target, FCIDM_SHVIEW_REFRESH);
+            }
+        }
+        CMD_NEW_BLANK_TXT => create_quick_blank_file(target, backend, ".txt"),
+        CMD_NEW_BLANK_JSON => create_quick_blank_file(target, backend, ".json"),
+        CMD_NEW_BLANK_XML => create_quick_blank_file(target, backend, ".xml"),
+        CMD_NEW_BLANK_HTML => create_quick_blank_file(target, backend, ".html"),
+        CMD_FOLDER_OPTIONS => open_folder_options(),
+        CMD_CUSTOMIZE_FOLDER => send_explorer_cmd(target, CMD_WIN_CUSTOMIZE_FOLDER),
+        CMD_TAKE_OWNERSHIP => take_ownership_elevated(&target.selected),
+        CMD_REG_DLL => regsvr32_elevated(&target.selected, false),
+        CMD_UNREG_DLL => regsvr32_elevated(&target.selected, true),
         _ => {}
     }
 }
@@ -3146,6 +3260,253 @@ fn copy_selected_size(target: &ExplorerTarget) {
     let summary = inspect_file_attrs(&target.selected);
     if summary.file_count > 0 {
         set_clipboard_text(&format_size_clipboard(summary.total_file_bytes));
+    }
+}
+
+fn create_quick_blank_file(target: &ExplorerTarget, backend: &ShellBackend, ext: &str) {
+    let stem = format!("New {}", ext.trim_start_matches('.').to_uppercase());
+    if let Some(created) = crate::shell_new::create_blank_file(&target.folder, &stem, ext) {
+        backend.select_and_rename(target.clone(), created);
+    } else {
+        send_explorer_cmd(target, FCIDM_SHVIEW_REFRESH);
+    }
+}
+
+pub fn append_quick_new_templates_if_enabled(children: &mut Vec<MenuEntry>) {
+    let opts = QuickUtilOptions::from_bits(EXTRA_QUICK_UTILS.load(Ordering::Acquire));
+    if !opts.enabled || !opts.new_templates {
+        return;
+    }
+    if children
+        .iter()
+        .any(|e| matches!(e, MenuEntry::Item { id: CMD_NEW_DATED_FOLDER, .. }))
+    {
+        return;
+    }
+    let direct_new = crate::shell_new::cached_or_refresh();
+    append_quick_new_templates(children, &direct_new.types);
+}
+
+fn append_quick_new_templates(children: &mut Vec<MenuEntry>, existing: &[crate::shell_new::NewType]) {
+    let s = crate::i18n::active_language().strings();
+    let has_ext = |ext: &str| existing.iter().any(|t| t.ext.eq_ignore_ascii_case(ext));
+    let mut extras = vec![item(
+        CMD_NEW_DATED_FOLDER,
+        s.menu_util_dated_folder,
+        Some(&crate::shell_new::today_ymd()),
+        false,
+        "folder-plus",
+    )];
+    for (id, ext, label) in [
+        (CMD_NEW_BLANK_TXT, ".txt", s.menu_util_new_txt),
+        (CMD_NEW_BLANK_JSON, ".json", s.menu_util_new_json),
+        (CMD_NEW_BLANK_XML, ".xml", s.menu_util_new_xml),
+        (CMD_NEW_BLANK_HTML, ".html", s.menu_util_new_html),
+    ] {
+        if !has_ext(ext) {
+            extras.push(item(id, label, Some(ext), false, "file-text"));
+        }
+    }
+    if !extras.is_empty() {
+        children.push(MenuEntry::Separator);
+        children.extend(extras);
+    }
+}
+
+fn is_com_library_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("dll") || e.eq_ignore_ascii_case("ocx"))
+}
+
+fn all_com_libraries(paths: &[PathBuf]) -> bool {
+    !paths.is_empty()
+        && paths
+            .iter()
+            .take(MAX_ATTR_INSPECT)
+            .all(|p| is_com_library_path(p) && p.is_file())
+}
+
+fn append_quick_util_item_entries(
+    entries: &mut Vec<MenuEntry>,
+    selected: &[PathBuf],
+    opts: QuickUtilOptions,
+) {
+    if !opts.enabled || selected.is_empty() || selected.iter().any(|p| p.parent().is_none()) {
+        return;
+    }
+    let s = crate::i18n::active_language().strings();
+    if opts.change_ext && selected.iter().take(MAX_ATTR_INSPECT).any(|p| p.is_file()) {
+        entries.push(item(
+            CMD_CHANGE_EXT,
+            s.menu_util_change_ext,
+            None,
+            false,
+            "pencil",
+        ));
+    }
+    if opts.reg_dll && all_com_libraries(selected) {
+        entries.push(item(
+            CMD_REG_DLL,
+            s.menu_util_reg_dll,
+            None,
+            false,
+            "settings",
+        ));
+        entries.push(item(
+            CMD_UNREG_DLL,
+            s.menu_util_unreg_dll,
+            None,
+            false,
+            "ban",
+        ));
+    }
+    if opts.take_ownership {
+        entries.push(item(
+            CMD_TAKE_OWNERSHIP,
+            s.menu_util_take_ownership,
+            None,
+            false,
+            "important",
+        ));
+    }
+}
+
+pub fn validate_extension_input(raw: &str) -> Result<String, ()> {
+    let trimmed = raw.trim().trim_start_matches('.');
+    if trimmed
+        .chars()
+        .any(|c| matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control())
+    {
+        return Err(());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn target_path_with_extension(path: &Path, clean_ext: &str) -> Option<PathBuf> {
+    let _ = path.file_name()?;
+    let stem = path.file_stem()?.to_string_lossy();
+    let new_name = if clean_ext.is_empty() {
+        stem.into_owned()
+    } else {
+        format!("{stem}.{clean_ext}")
+    };
+    let next = path.with_file_name(new_name);
+    (next != path).then_some(next)
+}
+
+pub fn change_extension_paths(paths: &[PathBuf], clean_ext: &str) -> Vec<(PathBuf, PathBuf)> {
+    let mut renamed = Vec::new();
+    for path in paths {
+        if !path.is_file() {
+            continue;
+        }
+        let Some(next) = target_path_with_extension(path, clean_ext) else {
+            continue;
+        };
+        // Never overwrite an existing file when changing extensions.
+        if next.exists() {
+            continue;
+        }
+        if std::fs::rename(path, &next).is_ok() {
+            renamed.push((path.clone(), next));
+        }
+    }
+    renamed
+}
+
+pub fn change_selected_extension(target: &ExplorerTarget, clean_ext: &str) {
+    let renamed = change_extension_paths(&target.selected, clean_ext);
+    if renamed.is_empty() {
+        return;
+    }
+    if renamed.len() <= MAX_ATTR_INSPECT {
+        for (old_path, new_path) in &renamed {
+            let old_w = wide_null(&old_path.to_string_lossy());
+            let new_w = wide_null(&new_path.to_string_lossy());
+            unsafe {
+                SHChangeNotify(
+                    SHCNE_RENAMEITEM,
+                    SHCNF_PATHW,
+                    Some(old_w.as_ptr().cast()),
+                    Some(new_w.as_ptr().cast()),
+                );
+            }
+        }
+    } else {
+        send_explorer_cmd(target, FCIDM_SHVIEW_REFRESH);
+    }
+}
+
+fn open_folder_options() {
+    let _ = std::process::Command::new("rundll32.exe")
+        .arg("shell32.dll,Options_RunDLL")
+        .arg("0")
+        .spawn();
+}
+
+fn shell_exec_runas(program: PCWSTR, args: &str) {
+    let args_w = wide_null(args);
+    with_com_sta(|| unsafe {
+        let _ = ShellExecuteW(
+            None,
+            w!("runas"),
+            program,
+            PCWSTR(args_w.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    });
+}
+
+fn build_take_ownership_args(paths: &[PathBuf]) -> Option<String> {
+    let mut cmds = Vec::new();
+    for path in paths {
+        if path.parent().is_none() {
+            continue;
+        }
+        let escaped = path.to_string_lossy().replace('"', "");
+        if path.is_dir() {
+            cmds.push(format!(
+                "takeown /f \"{escaped}\" /a /r /d y && icacls \"{escaped}\" /grant *S-1-5-32-544:F /t /c"
+            ));
+        } else {
+            cmds.push(format!(
+                "takeown /f \"{escaped}\" /a && icacls \"{escaped}\" /grant *S-1-5-32-544:F /c"
+            ));
+        }
+    }
+    if cmds.is_empty() {
+        return None;
+    }
+    Some(format!("/c \"({}) || pause\"", cmds.join(" & ")))
+}
+
+fn take_ownership_elevated(paths: &[PathBuf]) {
+    if let Some(args) = build_take_ownership_args(paths) {
+        shell_exec_runas(w!("cmd.exe"), &args);
+    }
+}
+
+fn build_regsvr32_args(paths: &[PathBuf], unregister: bool) -> Option<String> {
+    let quoted: Vec<String> = paths
+        .iter()
+        .filter(|p| is_com_library_path(p))
+        .map(|p| format!("\"{}\"", p.to_string_lossy().replace('"', "")))
+        .collect();
+    if quoted.is_empty() {
+        return None;
+    }
+    if unregister {
+        Some(format!("/u {}", quoted.join(" ")))
+    } else {
+        Some(quoted.join(" "))
+    }
+}
+
+fn regsvr32_elevated(paths: &[PathBuf], unregister: bool) {
+    if let Some(args) = build_regsvr32_args(paths, unregister) {
+        shell_exec_runas(w!("regsvr32.exe"), &args);
     }
 }
 
@@ -5704,6 +6065,75 @@ mod tests {
         assert_eq!(toggle_file_attribute_paths(&[file_a.clone()], FILE_ATTRIBUTE_HIDDEN.0), 1);
         assert_eq!(touch_modified_paths(&[file_a.clone(), temp_dir.clone()]), 2);
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn quick_utilities_validation_rename_and_args() {
+        assert_eq!(validate_extension_input(" .JSON "), Ok("JSON".into()));
+        assert_eq!(validate_extension_input(""), Ok(String::new()));
+        assert!(validate_extension_input("a/b").is_err());
+        assert!(validate_extension_input("a*b").is_err());
+
+        assert_eq!(
+            target_path_with_extension(Path::new(r"C:\tmp\note.txt"), "md"),
+            Some(PathBuf::from(r"C:\tmp\note.md"))
+        );
+        assert_eq!(
+            target_path_with_extension(Path::new(r"C:\tmp\note.txt"), ""),
+            Some(PathBuf::from(r"C:\tmp\note"))
+        );
+        assert_eq!(
+            target_path_with_extension(Path::new(r"C:\tmp\note.txt"), "txt"),
+            None
+        );
+
+        let tmp = std::env::temp_dir().join(format!("lynxmenu_util_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let f1 = tmp.join("alpha.txt");
+        let f2 = tmp.join("beta.txt");
+        let conflict = tmp.join("beta.md");
+        std::fs::write(&f1, b"1").unwrap();
+        std::fs::write(&f2, b"2").unwrap();
+        std::fs::write(&conflict, b"keep").unwrap();
+
+        let moved = change_extension_paths(&[f1.clone(), f2.clone(), tmp.clone()], "md");
+        assert_eq!(moved.len(), 1);
+        assert!(tmp.join("alpha.md").is_file());
+        assert!(f2.is_file());
+        assert_eq!(std::fs::read(&conflict).unwrap(), b"keep");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let dlls = vec![PathBuf::from(r"C:\x\foo.DLL"), PathBuf::from(r"C:\x\bar.ocx")];
+        assert!(is_com_library_path(&dlls[0]));
+        assert!(is_com_library_path(&dlls[1]));
+        assert!(!is_com_library_path(Path::new(r"C:\x\bar.txt")));
+        assert_eq!(
+            build_regsvr32_args(&dlls, false).as_deref(),
+            Some("\"C:\\x\\foo.DLL\" \"C:\\x\\bar.ocx\"")
+        );
+        assert_eq!(
+            build_regsvr32_args(&dlls, true).as_deref(),
+            Some("/u \"C:\\x\\foo.DLL\" \"C:\\x\\bar.ocx\"")
+        );
+        assert!(build_take_ownership_args(&[PathBuf::from(r"C:\")]).is_none());
+        let own = build_take_ownership_args(&[PathBuf::from(r"C:\tmp\locked.txt")]).unwrap();
+        assert!(own.contains("takeown /f \"C:\\tmp\\locked.txt\" /a"));
+        assert!(own.contains("*S-1-5-32-544:F"));
+
+        let mut rows = vec![item(CMD_NEW_FOLDER, "Folder", None, false, "folder-plus")];
+        let existing = vec![crate::shell_new::NewType {
+            ext: ".txt".into(),
+            label: "Text Document".into(),
+            item_name: None,
+            fill: crate::shell_new::NewFill::Empty,
+            icon: None,
+        }];
+        append_quick_new_templates(&mut rows, &existing);
+        assert!(rows.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_NEW_DATED_FOLDER, .. })));
+        assert!(!rows.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_NEW_BLANK_TXT, .. })));
+        assert!(rows.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_NEW_BLANK_JSON, .. })));
     }
 
     #[test]

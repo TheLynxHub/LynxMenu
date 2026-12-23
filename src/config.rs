@@ -612,6 +612,12 @@ pub struct ExtraFeatures {
     pub file_attributes_dates: bool,
     pub file_attributes_touch: bool,
     pub file_attributes_size: bool,
+    pub quick_utilities: bool,
+    pub util_change_ext: bool,
+    pub util_new_templates: bool,
+    pub util_folder_options: bool,
+    pub util_take_ownership: bool,
+    pub util_reg_dll: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1551,6 +1557,12 @@ mod tests {
                 file_attributes_dates: true,
                 file_attributes_touch: true,
                 file_attributes_size: true,
+                quick_utilities: true,
+                util_change_ext: true,
+                util_new_templates: true,
+                util_folder_options: true,
+                util_take_ownership: true,
+                util_reg_dll: true,
             },
             auto_startup: false,
             start_in_tray: false,

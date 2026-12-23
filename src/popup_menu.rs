@@ -1914,7 +1914,7 @@ fn row_logical_y(
     y
 }
 
-fn monitor_bounds_and_scale(anchor_x: i32, anchor_y: i32) -> (RECT, RECT, f32) {
+pub(crate) fn monitor_bounds_and_scale(anchor_x: i32, anchor_y: i32) -> (RECT, RECT, f32) {
     let pt = POINT {
         x: anchor_x,
         y: anchor_y,
@@ -3280,7 +3280,8 @@ impl PopupCoordinator {
         if self.lazy_submenus.contains("new") {
             let direct_new = crate::shell_new::cached_or_refresh();
             if !direct_new.types.is_empty() {
-                let children = crate::shell_new::build_submenu_children(&direct_new);
+                let mut children = crate::shell_new::build_submenu_children(&direct_new);
+                crate::shell_menu::append_quick_new_templates_if_enabled(&mut children);
                 for entry in &mut raw_items {
                     if let MenuEntry::Submenu { label, children: existing, .. } = entry
                         && crate::shell_menu::normalize_label(label) == "new"
@@ -3746,6 +3747,10 @@ impl PopupCoordinator {
         clear_lazy: bool,
         cx: &mut Context<Self>,
     ) {
+        let mut children = children;
+        if norm_label == "new" && !children.is_empty() {
+            crate::shell_menu::append_quick_new_templates_if_enabled(&mut children);
+        }
         if clear_lazy {
             self.lazy_submenus.remove(norm_label);
             self.lazy_requested.remove(norm_label);

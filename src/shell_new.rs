@@ -158,6 +158,33 @@ pub fn create_new_folder(parent: &Path) -> Option<PathBuf> {
     Some(path)
 }
 
+/// Returns today's local date formatted as `YYYY-MM-DD`.
+pub fn today_ymd() -> String {
+    let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay)
+}
+
+/// Creates a new folder named after today's local date (`YYYY-MM-DD`, `YYYY-MM-DD (2)`, ...).
+pub fn create_dated_folder(parent: &Path) -> Option<PathBuf> {
+    let path = unique_path(parent, &today_ymd(), "");
+    std::fs::create_dir(&path).ok()?;
+    notify_shell_created(&path, true);
+    Some(path)
+}
+
+/// Creates a blank file with a unique name inside `parent` (e.g. `New file.json`).
+pub fn create_blank_file(parent: &Path, stem: &str, ext: &str) -> Option<PathBuf> {
+    let dot_ext = if ext.starts_with('.') {
+        ext.to_string()
+    } else {
+        format!(".{ext}")
+    };
+    let path = unique_path(parent, &sanitize_filename(stem), &dot_ext);
+    std::fs::File::create_new(&path).ok()?;
+    notify_shell_created(&path, false);
+    Some(path)
+}
+
 /// Creates a new shortcut via Windows' shortcut wizard in `parent`.
 pub fn create_new_shortcut(parent: &Path) -> Option<PathBuf> {
     let list = cached_or_refresh();

@@ -2,6 +2,7 @@
 
 mod config;
 mod explorer_attach;
+mod ext_prompt;
 mod fonts;
 mod heroui;
 mod i18n;
@@ -1548,9 +1549,14 @@ impl LynxMenuApp {
 
             // Execute immediately on the background thread once the user clicks, avoiding
             // an extra GPUI main-thread round-trip before dispatching the shell action.
-            cx.background_executor()
+            let prompt_target = cx
+                .background_executor()
                 .spawn(async move {
                     let selected = ui_reply_rx.recv().unwrap_or(0);
+                    if selected == shell_menu::CMD_CHANGE_EXT {
+                        backend_exec.release_extensions(seq);
+                        return Some(target);
+                    }
                     shell_menu::execute_action(
                         selected,
                         seq,
@@ -1558,8 +1564,12 @@ impl LynxMenuApp {
                         &cached_labels,
                         &backend_exec,
                     );
+                    None
                 })
                 .await;
+            if let Some(target) = prompt_target {
+                cx.update(|cx| ext_prompt::open(target, x, y, cx));
+            }
         })
         .detach();
     }
@@ -2003,6 +2013,65 @@ impl LynxMenuApp {
         self.config.extra_features.file_attributes_size = next;
         let _ = self.config.save();
         self.sync_extra_file_attrs();
+        cx.notify();
+    }
+
+    fn sync_extra_quick_utils(&self) {
+        shell_menu::set_extra_quick_utils(
+            self.extra_features.quick_utilities,
+            self.extra_features.util_change_ext,
+            self.extra_features.util_new_templates,
+            self.extra_features.util_folder_options,
+            self.extra_features.util_take_ownership,
+            self.extra_features.util_reg_dll,
+        );
+    }
+
+    pub(crate) fn toggle_extra_quick_utilities(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.quick_utilities = next;
+        self.config.extra_features.quick_utilities = next;
+        let _ = self.config.save();
+        self.sync_extra_quick_utils();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_util_change_ext(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.util_change_ext = next;
+        self.config.extra_features.util_change_ext = next;
+        let _ = self.config.save();
+        self.sync_extra_quick_utils();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_util_new_templates(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.util_new_templates = next;
+        self.config.extra_features.util_new_templates = next;
+        let _ = self.config.save();
+        self.sync_extra_quick_utils();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_util_folder_options(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.util_folder_options = next;
+        self.config.extra_features.util_folder_options = next;
+        let _ = self.config.save();
+        self.sync_extra_quick_utils();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_util_take_ownership(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.util_take_ownership = next;
+        self.config.extra_features.util_take_ownership = next;
+        let _ = self.config.save();
+        self.sync_extra_quick_utils();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_util_reg_dll(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.util_reg_dll = next;
+        self.config.extra_features.util_reg_dll = next;
+        let _ = self.config.save();
+        self.sync_extra_quick_utils();
         cx.notify();
     }
 
@@ -2655,6 +2724,7 @@ impl LynxMenuApp {
         self.sync_extra_view_toggles();
         self.sync_extra_quick_select();
         self.sync_extra_file_attrs();
+        self.sync_extra_quick_utils();
         shell_menu::set_extra_copy_path(
             self.extra_features.copy_path_submenu,
             self.extra_features.copy_path_default,
@@ -2960,6 +3030,14 @@ fn main() {
         cfg.extra_features.file_attributes_dates,
         cfg.extra_features.file_attributes_touch,
         cfg.extra_features.file_attributes_size,
+    );
+    shell_menu::set_extra_quick_utils(
+        cfg.extra_features.quick_utilities,
+        cfg.extra_features.util_change_ext,
+        cfg.extra_features.util_new_templates,
+        cfg.extra_features.util_folder_options,
+        cfg.extra_features.util_take_ownership,
+        cfg.extra_features.util_reg_dll,
     );
     let start_in_tray = cfg.start_in_tray && !post_update_restart;
     let initial_theme = cfg.theme;
