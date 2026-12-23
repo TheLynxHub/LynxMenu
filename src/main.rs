@@ -3142,6 +3142,35 @@ impl Drop for SingleInstanceGuard {
     }
 }
 
+fn resolve_sentry_dsn(
+    runtime: Option<String>,
+    compile_time: Option<&'static str>,
+) -> Option<String> {
+    runtime
+        .filter(|s| !s.is_empty())
+        .or_else(|| compile_time.filter(|s| !s.is_empty()).map(str::to_owned))
+}
+
+fn init_sentry() -> sentry::ClientInitGuard {
+    let dsn = resolve_sentry_dsn(
+        std::env::var("SENTRY_DSN").ok(),
+        option_env!("SENTRY_DSN"),
+    );
+    let release = std::env::var("SENTRY_RELEASE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::borrow::Cow::Owned)
+        .or_else(|| sentry::release_name!());
+    let mut opts = sentry::ClientOptions::new()
+        .maybe_release(release)
+        .traces_sample_rate(if cfg!(debug_assertions) { 1.0 } else { 0.1 })
+        .auto_session_tracking(true);
+    if let Some(dsn) = dsn {
+        opts = opts.dsn(&dsn);
+    }
+    sentry::init(opts)
+}
+
 fn main() {
     if std::env::args_os()
         .nth(1)
@@ -3165,6 +3194,13 @@ fn main() {
         }
         return;
     };
+
+    let _sentry_guard = init_sentry();
+    let startup_tx = sentry::start_transaction(sentry::TransactionContext::new(
+        "app.startup",
+        "app.lifecycle",
+    ));
+    sentry::configure_scope(|scope| scope.set_span(Some(startup_tx.clone().into())));
 
     // Clean up any downloaded setup files and unlocked `.old.<pid>` DLLs from prior updates.
     updater::cleanup_temp_updates();
@@ -3236,6 +3272,9 @@ fn main() {
     i18n::set_active_language(initial_lang);
     let pipe_rx = pipe_server::start();
 
+    sentry::logger_info!("LynxMenu started");
+    startup_tx.finish();
+
     gpui_kit::application()
         .with_assets(icons::IconAssets)
         .run(move |cx| {
@@ -3301,7 +3340,21 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::SingleInstanceGuard;
+    use super::{SingleInstanceGuard, resolve_sentry_dsn};
+
+    #[test]
+    fn resolve_sentry_dsn_prefers_non_empty_runtime_then_compile_time() {
+        assert_eq!(
+            resolve_sentry_dsn(Some("https://rt@example.com/1".into()), Some("https://ct@example.com/2")),
+            Some("https://rt@example.com/1".into())
+        );
+        assert_eq!(
+            resolve_sentry_dsn(Some(String::new()), Some("https://ct@example.com/2")),
+            Some("https://ct@example.com/2".into())
+        );
+        assert_eq!(resolve_sentry_dsn(None, Some("")), None);
+        assert_eq!(resolve_sentry_dsn(None, None), None);
+    }
 
     #[test]
     fn single_instance_guard_blocks_duplicate_until_dropped() {

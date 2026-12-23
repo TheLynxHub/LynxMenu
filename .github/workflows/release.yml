@@ -43,6 +43,8 @@ jobs:
 
       - name: Build & package installer
         shell: pwsh
+        env:
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
         run: .\scripts\package-installer.ps1
 
       - name: Run release tests
@@ -68,6 +70,23 @@ jobs:
           }
           Get-Content "$setup.sha256"
           Get-Content "$portable.sha256"
+
+      - name: Upload debug symbols to Sentry
+        shell: pwsh
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not $env:SENTRY_AUTH_TOKEN) {
+            Write-Host "::warning::SENTRY_AUTH_TOKEN secret is not set; skipping Sentry debug symbol upload."
+            exit 0
+          }
+          irm https://cli.sentry.dev/install.ps1 | iex
+          $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
+          sentry debug-files upload lynxhub/lynxmenu target\release\lynx_menu.pdb target\release\lynx-menu.exe --include-sources
+          if ($LASTEXITCODE -ne 0) {
+            throw "Sentry debug symbol upload failed"
+          }
 
       - name: Create or update draft GitHub release
         shell: pwsh
