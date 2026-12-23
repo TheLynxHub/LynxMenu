@@ -434,11 +434,13 @@ impl MenuProfile {
         }
     }
     /// Returns the attached separator placement for `label`, if any.
+    #[cfg(test)]
     pub fn separator_for(&self, label: &str) -> Option<SeparatorPlacement> {
         separator_for_map(&self.item_separators, label)
     }
 
     /// Sets or clears an item-attached separator for `label`. Returns `true` if changed.
+    #[cfg(test)]
     pub fn set_item_separator(
         &mut self,
         label: &str,
