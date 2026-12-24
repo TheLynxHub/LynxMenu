@@ -13,6 +13,7 @@ mod mui;
 mod pipe_server;
 mod popup_menu;
 mod registry;
+mod shell_go_to;
 mod shell_host;
 mod shell_menu;
 mod shell_menu_cache;
@@ -30,6 +31,7 @@ use std::sync::{Arc, mpsc};
 
 use gpui_kit::component::{
     ActiveTheme as _, Theme, ThemeMode, TitleBar, WindowExt as _,
+    input::InputState,
     notification::Notification,
     slider::{SliderEvent, SliderState},
 };
@@ -488,6 +490,15 @@ pub(crate) struct LynxMenuApp {
     pub(crate) explorer_bar_menus: bool,
     pub(crate) edit_box_menus: bool,
     pub(crate) extra_features: config::ExtraFeatures,
+    pub(crate) go_to_builtins_expanded: bool,
+    pub(crate) go_to_adding_link: bool,
+    pub(crate) go_to_link_path_input: Entity<InputState>,
+    pub(crate) go_to_link_label_input: Entity<InputState>,
+    pub(crate) go_to_link_group_input: Entity<InputState>,
+    pub(crate) go_to_editing_idx: Option<usize>,
+    pub(crate) go_to_edit_label_input: Entity<InputState>,
+    pub(crate) go_to_edit_group_input: Entity<InputState>,
+    pub(crate) go_to_picking_item: bool,
     pub(crate) language_pref: i18n::LanguagePreference,
     pub(crate) language: i18n::Language,
     pub(crate) rtl_layout: bool,
@@ -585,7 +596,7 @@ impl LynxMenuApp {
         let notification_center_menus = config.notification_center_menus;
         let explorer_bar_menus = config.explorer_bar_menus;
         let edit_box_menus = config.edit_box_menus;
-        let extra_features = config.extra_features;
+        let extra_features = config.extra_features.clone();
         let language_pref = config.language;
         let language = language_pref.resolve();
         let rtl_layout = config.rtl_layout;
@@ -927,6 +938,12 @@ impl LynxMenuApp {
             },
         );
 
+        let go_to_link_path_input = cx.new(|cx| InputState::new(window, cx));
+        let go_to_link_label_input = cx.new(|cx| InputState::new(window, cx));
+        let go_to_link_group_input = cx.new(|cx| InputState::new(window, cx));
+        let go_to_edit_label_input = cx.new(|cx| InputState::new(window, cx));
+        let go_to_edit_group_input = cx.new(|cx| InputState::new(window, cx));
+
         let window_opacity_slider = cx.new(|_| {
             SliderState::new()
                 .min(0.0)
@@ -1092,6 +1109,15 @@ impl LynxMenuApp {
             explorer_bar_menus,
             edit_box_menus,
             extra_features,
+            go_to_builtins_expanded: false,
+            go_to_adding_link: false,
+            go_to_link_path_input,
+            go_to_link_label_input,
+            go_to_link_group_input,
+            go_to_editing_idx: None,
+            go_to_edit_label_input,
+            go_to_edit_group_input,
+            go_to_picking_item: false,
             language_pref,
             language,
             rtl_layout,
@@ -1553,13 +1579,35 @@ impl LynxMenuApp {
 
             // Execute immediately on the background thread once the user clicks, avoiding
             // an extra GPUI main-thread round-trip before dispatching the shell action.
-            let prompt_target = cx
+            enum InstantFollowUp {
+                ChangeExt(shell_menu::ExplorerTarget),
+                GoToAddCurrent(std::path::PathBuf),
+                GoToPinToggle(std::path::PathBuf),
+                GoToManage,
+            }
+            let follow_up = cx
                 .background_executor()
                 .spawn(async move {
                     let selected = ui_reply_rx.recv().unwrap_or(0);
                     if selected == shell_menu::CMD_CHANGE_EXT {
                         backend_exec.release_extensions(seq);
-                        return Some(target);
+                        return Some(InstantFollowUp::ChangeExt(target));
+                    }
+                    if selected == shell_menu::CMD_GOTO_ADD_CURRENT {
+                        backend_exec.release_extensions(seq);
+                        return Some(InstantFollowUp::GoToAddCurrent(target.folder));
+                    }
+                    if selected == shell_menu::CMD_GOTO_PIN_TOGGLE {
+                        backend_exec.release_extensions(seq);
+                        return target
+                            .selected
+                            .first()
+                            .cloned()
+                            .map(InstantFollowUp::GoToPinToggle);
+                    }
+                    if selected == shell_menu::CMD_GOTO_MANAGE {
+                        backend_exec.release_extensions(seq);
+                        return Some(InstantFollowUp::GoToManage);
                     }
                     shell_menu::execute_action(
                         selected,
@@ -1571,8 +1619,33 @@ impl LynxMenuApp {
                     None
                 })
                 .await;
-            if let Some(target) = prompt_target {
-                cx.update(|cx| ext_prompt::open(target, x, y, cx));
+            if let Some(action) = follow_up {
+                match action {
+                    InstantFollowUp::ChangeExt(target) => {
+                        cx.update(|cx| ext_prompt::open(target, x, y, cx));
+                    }
+                    InstantFollowUp::GoToAddCurrent(folder) => {
+                        let _ = weak.update(cx, |app, cx| {
+                            app.add_or_toggle_go_to_path(&folder, false, cx);
+                        });
+                    }
+                    InstantFollowUp::GoToPinToggle(path) => {
+                        let _ = weak.update(cx, |app, cx| {
+                            app.add_or_toggle_go_to_path(&path, true, cx);
+                        });
+                    }
+                    InstantFollowUp::GoToManage => {
+                        let target_win = weak
+                            .update(cx, |app, cx| {
+                                app.reveal_go_to_settings(cx);
+                                (app.main_window, app.main_hwnd_raw)
+                            })
+                            .ok();
+                        if let Some((win, hwnd)) = target_win {
+                            cx.update(|cx| show_main_window(win, hwnd, cx));
+                        }
+                    }
+                }
             }
         })
         .detach();
@@ -1612,12 +1685,35 @@ impl LynxMenuApp {
             cx,
         );
 
-        cx.spawn(async move |_this, cx| {
-            let selected = cx
+        cx.spawn(async move |this, cx| {
+            let open_manage = cx
                 .background_executor()
-                .spawn(async move { ui_reply_rx.recv().unwrap_or(0) })
+                .spawn(async move {
+                    let selected = ui_reply_rx.recv().unwrap_or(0);
+                    if selected == shell_menu::CMD_GOTO_MANAGE {
+                        let _ = pipe_reply.send(0);
+                        return true;
+                    }
+                    if shell_menu::is_go_to_cmd(selected) {
+                        let _ = pipe_reply.send(0);
+                        shell_menu::execute_go_to_command(selected, None);
+                        return false;
+                    }
+                    let _ = pipe_reply.send(selected);
+                    false
+                })
                 .await;
-            let _ = pipe_reply.send(selected);
+            if open_manage {
+                let target_win = this
+                    .update(cx, |app, cx| {
+                        app.reveal_go_to_settings(cx);
+                        (app.main_window, app.main_hwnd_raw)
+                    })
+                    .ok();
+                if let Some((win, hwnd)) = target_win {
+                    cx.update(|cx| show_main_window(win, hwnd, cx));
+                }
+            }
         })
         .detach();
     }
@@ -1667,17 +1763,36 @@ impl LynxMenuApp {
         let (ui_reply_tx, ui_reply_rx) = mpsc::sync_channel::<u32>(1);
         popup_menu::show_menu_popup(&handle, 0, menu_context, request, None, ui_reply_tx, cx);
 
-        cx.background_executor()
-            .spawn(async move {
-                let selected = ui_reply_rx.recv().unwrap_or(0);
-                taskbar_menu::execute_menu_command(
-                    kind,
-                    selected,
-                    notification.as_ref(),
-                    explorer_bar.as_ref(),
-                );
-            })
-            .detach();
+        cx.spawn(async move |this, cx| {
+            let open_manage = cx
+                .background_executor()
+                .spawn(async move {
+                    let selected = ui_reply_rx.recv().unwrap_or(0);
+                    if selected == shell_menu::CMD_GOTO_MANAGE {
+                        return true;
+                    }
+                    taskbar_menu::execute_menu_command(
+                        kind,
+                        selected,
+                        notification.as_ref(),
+                        explorer_bar.as_ref(),
+                    );
+                    false
+                })
+                .await;
+            if open_manage {
+                let target_win = this
+                    .update(cx, |app, cx| {
+                        app.reveal_go_to_settings(cx);
+                        (app.main_window, app.main_hwnd_raw)
+                    })
+                    .ok();
+                if let Some((win, hwnd)) = target_win {
+                    cx.update(|cx| show_main_window(win, hwnd, cx));
+                }
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn set_theme_preference(
@@ -2088,16 +2203,13 @@ impl LynxMenuApp {
     }
 
     fn sync_extra_go_to(&self) {
-        shell_menu::set_extra_go_to(
-            self.extra_features.go_to,
-            self.extra_features.go_to_folders,
-            self.extra_features.go_to_settings,
-            self.extra_features.go_to_tools,
-            self.extra_features.go_to_explorer,
-            self.extra_features.go_to_desktop,
-            self.extra_features.go_to_taskbar,
-            self.extra_features.go_to_current_window,
-        );
+        shell_go_to::sync_config(&self.extra_features);
+    }
+
+    pub(crate) fn reveal_go_to_settings(&mut self, cx: &mut Context<Self>) {
+        self.active_page = ui::AppPage::ExtraFeatures;
+        self.window_visible = true;
+        cx.notify();
     }
 
     pub(crate) fn toggle_extra_go_to(&mut self, next: bool, cx: &mut Context<Self>) {
@@ -2108,20 +2220,351 @@ impl LynxMenuApp {
             if !self.extra_features.go_to_folders
                 && !self.extra_features.go_to_settings
                 && !self.extra_features.go_to_tools
+                && !self.extra_features.go_to_drives
+                && !self.extra_features.go_to_quick_access
+                && self.extra_features.go_to_custom_items.is_empty()
             {
                 self.extra_features.go_to_folders = true;
                 self.config.extra_features.go_to_folders = true;
                 self.extra_features.go_to_settings = true;
                 self.config.extra_features.go_to_settings = true;
+                self.extra_features.go_to_pin_action = true;
+                self.config.extra_features.go_to_pin_action = true;
+                self.extra_features.go_to_show_add_current = true;
+                self.config.extra_features.go_to_show_add_current = true;
+                self.extra_features.go_to_show_manage = true;
+                self.config.extra_features.go_to_show_manage = true;
             }
             if !self.extra_features.go_to_explorer
                 && !self.extra_features.go_to_desktop
                 && !self.extra_features.go_to_taskbar
+                && !self.extra_features.go_to_items
             {
                 self.extra_features.go_to_explorer = true;
                 self.config.extra_features.go_to_explorer = true;
             }
         }
+        let _ = self.config.save();
+        self.sync_extra_go_to();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_go_to_drives(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.go_to_drives = next;
+        self.config.extra_features.go_to_drives = next;
+        let _ = self.config.save();
+        self.sync_extra_go_to();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_go_to_quick_access(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.go_to_quick_access = next;
+        self.config.extra_features.go_to_quick_access = next;
+        let _ = self.config.save();
+        self.sync_extra_go_to();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_go_to_items(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.go_to_items = next;
+        self.config.extra_features.go_to_items = next;
+        let _ = self.config.save();
+        self.sync_extra_go_to();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_go_to_pin_action(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.go_to_pin_action = next;
+        self.config.extra_features.go_to_pin_action = next;
+        let _ = self.config.save();
+        self.sync_extra_go_to();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_go_to_show_add_current(
+        &mut self,
+        next: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.extra_features.go_to_show_add_current = next;
+        self.config.extra_features.go_to_show_add_current = next;
+        let _ = self.config.save();
+        self.sync_extra_go_to();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_go_to_show_manage(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.go_to_show_manage = next;
+        self.config.extra_features.go_to_show_manage = next;
+        let _ = self.config.save();
+        self.sync_extra_go_to();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_go_to_hide_missing(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.go_to_hide_missing = next;
+        self.config.extra_features.go_to_hide_missing = next;
+        let _ = self.config.save();
+        self.sync_extra_go_to();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_go_to_builtins_expanded(&mut self, cx: &mut Context<Self>) {
+        self.go_to_builtins_expanded = !self.go_to_builtins_expanded;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_go_to_hidden_builtin(&mut self, key: &str, cx: &mut Context<Self>) {
+        let norm = key.trim().to_ascii_lowercase();
+        if let Some(pos) = self
+            .extra_features
+            .go_to_hidden_builtins
+            .iter()
+            .position(|k| k.eq_ignore_ascii_case(&norm))
+        {
+            self.extra_features.go_to_hidden_builtins.remove(pos);
+        } else {
+            self.extra_features.go_to_hidden_builtins.push(norm);
+        }
+        self.config.extra_features.go_to_hidden_builtins =
+            self.extra_features.go_to_hidden_builtins.clone();
+        let _ = self.config.save();
+        self.sync_extra_go_to();
+        cx.notify();
+    }
+
+    pub(crate) fn add_or_toggle_go_to_path(
+        &mut self,
+        path: &std::path::Path,
+        toggle: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let path_str = path.to_string_lossy().into_owned();
+        if path_str.trim().is_empty() {
+            return;
+        }
+        let key = config::GoToCustomItem::normalized_key(&path_str);
+        if let Some(pos) = self
+            .extra_features
+            .go_to_custom_items
+            .iter()
+            .position(|c| config::GoToCustomItem::normalized_key(&c.path) == key)
+        {
+            if toggle {
+                self.extra_features.go_to_custom_items.remove(pos);
+                self.config.extra_features.go_to_custom_items =
+                    self.extra_features.go_to_custom_items.clone();
+                let _ = self.config.save();
+                self.sync_extra_go_to();
+                cx.notify();
+            }
+            return;
+        }
+        let kind = if path.is_dir() {
+            config::GoToCustomKind::Folder
+        } else {
+            config::GoToCustomKind::File
+        };
+        self.extra_features
+            .go_to_custom_items
+            .push(config::GoToCustomItem {
+                path: path_str,
+                label: String::new(),
+                group: String::new(),
+                kind,
+            });
+        self.config.extra_features.go_to_custom_items =
+            self.extra_features.go_to_custom_items.clone();
+        let _ = self.config.save();
+        self.sync_extra_go_to();
+        cx.notify();
+    }
+
+    pub(crate) fn pick_go_to_folder(&mut self, cx: &mut Context<Self>) {
+        if self.go_to_picking_item {
+            return;
+        }
+        self.go_to_picking_item = true;
+        let owner = self.main_hwnd_raw;
+        let title = self.language.strings().extra_go_to_pick_folder.to_string();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move { installer::ops::pick_folder_dialog(owner, &title, None) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.go_to_picking_item = false;
+                if let Some(dir) = picked {
+                    app.add_or_toggle_go_to_path(&dir, false, cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn pick_go_to_file(&mut self, cx: &mut Context<Self>) {
+        if self.go_to_picking_item {
+            return;
+        }
+        self.go_to_picking_item = true;
+        let owner = self.main_hwnd_raw;
+        let title = self.language.strings().extra_go_to_pick_file.to_string();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move { shell_go_to::pick_any_file_dialog(owner, &title) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.go_to_picking_item = false;
+                if let Some(file) = picked {
+                    app.add_or_toggle_go_to_path(&file, false, cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn toggle_go_to_add_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_to_adding_link = !self.go_to_adding_link;
+        if self.go_to_adding_link {
+            let s = self.language.strings();
+            self.go_to_editing_idx = None;
+            self.go_to_link_path_input.update(cx, |i, cx| {
+                i.set_value("", window, cx);
+                i.set_placeholder(s.extra_go_to_link_path_placeholder, window, cx);
+            });
+            self.go_to_link_label_input.update(cx, |i, cx| {
+                i.set_value("", window, cx);
+                i.set_placeholder(s.extra_go_to_label_placeholder, window, cx);
+            });
+            self.go_to_link_group_input.update(cx, |i, cx| {
+                i.set_value("", window, cx);
+                i.set_placeholder(s.extra_go_to_group_placeholder, window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn save_go_to_link(&mut self, cx: &mut Context<Self>) {
+        let path = self.go_to_link_path_input.read(cx).value().trim().to_string();
+        if path.is_empty() {
+            return;
+        }
+        let label = self.go_to_link_label_input.read(cx).value().trim().to_string();
+        let group = self.go_to_link_group_input.read(cx).value().trim().to_string();
+        let p = std::path::Path::new(&path);
+        let kind = if path.contains("://")
+            || path.starts_with("ms-settings:")
+            || path.starts_with("shell:")
+        {
+            config::GoToCustomKind::Link
+        } else if p.is_dir() {
+            config::GoToCustomKind::Folder
+        } else if p.is_file() {
+            config::GoToCustomKind::File
+        } else {
+            config::GoToCustomKind::Link
+        };
+        let key = config::GoToCustomItem::normalized_key(&path);
+        if !self
+            .extra_features
+            .go_to_custom_items
+            .iter()
+            .any(|c| config::GoToCustomItem::normalized_key(&c.path) == key)
+        {
+            self.extra_features
+                .go_to_custom_items
+                .push(config::GoToCustomItem {
+                    path,
+                    label,
+                    group,
+                    kind,
+                });
+            self.config.extra_features.go_to_custom_items =
+                self.extra_features.go_to_custom_items.clone();
+            let _ = self.config.save();
+            self.sync_extra_go_to();
+        }
+        self.go_to_adding_link = false;
+        cx.notify();
+    }
+
+    pub(crate) fn start_edit_go_to_item(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = self.extra_features.go_to_custom_items.get(idx).cloned() else {
+            return;
+        };
+        self.go_to_adding_link = false;
+        self.go_to_editing_idx = Some(idx);
+        let s = self.language.strings();
+        self.go_to_edit_label_input.update(cx, |i, cx| {
+            i.set_value(item.label, window, cx);
+            i.set_placeholder(s.extra_go_to_label_placeholder, window, cx);
+        });
+        self.go_to_edit_group_input.update(cx, |i, cx| {
+            i.set_value(item.group, window, cx);
+            i.set_placeholder(s.extra_go_to_group_placeholder, window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn save_edit_go_to_item(&mut self, cx: &mut Context<Self>) {
+        let Some(idx) = self.go_to_editing_idx.take() else {
+            return;
+        };
+        if let Some(entry) = self.extra_features.go_to_custom_items.get_mut(idx) {
+            entry.label = self.go_to_edit_label_input.read(cx).value().trim().to_string();
+            entry.group = self.go_to_edit_group_input.read(cx).value().trim().to_string();
+            self.config.extra_features.go_to_custom_items =
+                self.extra_features.go_to_custom_items.clone();
+            let _ = self.config.save();
+            self.sync_extra_go_to();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_edit_go_to_item(&mut self, cx: &mut Context<Self>) {
+        self.go_to_editing_idx = None;
+        cx.notify();
+    }
+
+    pub(crate) fn move_go_to_item(&mut self, idx: usize, delta: isize, cx: &mut Context<Self>) {
+        let len = self.extra_features.go_to_custom_items.len();
+        let target = idx as isize + delta;
+        if idx >= len || target < 0 || target as usize >= len {
+            return;
+        }
+        self.extra_features.go_to_custom_items.swap(idx, target as usize);
+        if self.go_to_editing_idx == Some(idx) {
+            self.go_to_editing_idx = Some(target as usize);
+        } else if self.go_to_editing_idx == Some(target as usize) {
+            self.go_to_editing_idx = Some(idx);
+        }
+        self.config.extra_features.go_to_custom_items =
+            self.extra_features.go_to_custom_items.clone();
+        let _ = self.config.save();
+        self.sync_extra_go_to();
+        cx.notify();
+    }
+
+    pub(crate) fn remove_go_to_item(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx >= self.extra_features.go_to_custom_items.len() {
+            return;
+        }
+        self.extra_features.go_to_custom_items.remove(idx);
+        self.go_to_editing_idx = None;
+        self.config.extra_features.go_to_custom_items =
+            self.extra_features.go_to_custom_items.clone();
         let _ = self.config.save();
         self.sync_extra_go_to();
         cx.notify();
@@ -2903,7 +3346,7 @@ impl LynxMenuApp {
         self.notification_center_menus = self.config.notification_center_menus;
         self.explorer_bar_menus = self.config.explorer_bar_menus;
         self.edit_box_menus = self.config.edit_box_menus;
-        self.extra_features = self.config.extra_features;
+        self.extra_features = self.config.extra_features.clone();
         self.sync_extra_view_toggles();
         self.sync_extra_quick_select();
         self.sync_extra_file_attrs();
@@ -3262,16 +3705,7 @@ fn main() {
         cfg.extra_features.util_take_ownership,
         cfg.extra_features.util_reg_dll,
     );
-    shell_menu::set_extra_go_to(
-        cfg.extra_features.go_to,
-        cfg.extra_features.go_to_folders,
-        cfg.extra_features.go_to_settings,
-        cfg.extra_features.go_to_tools,
-        cfg.extra_features.go_to_explorer,
-        cfg.extra_features.go_to_desktop,
-        cfg.extra_features.go_to_taskbar,
-        cfg.extra_features.go_to_current_window,
-    );
+    shell_go_to::sync_config(&cfg.extra_features);
     taskbar_menu::set_extra_taskbar_power(
         cfg.extra_features.taskbar_power_actions,
         cfg.extra_features.taskbar_window_actions,

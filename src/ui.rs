@@ -7,7 +7,7 @@ use gpui_kit::base::{
 };
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, Theme, TitleBar, WindowExt as _,
-    button::ButtonVariant, h_flex, notification::Notification, slider::SliderState,
+    button::ButtonVariant, h_flex, input::Input, notification::Notification, slider::SliderState,
     status_bar::StatusBar, tooltip::Tooltip, v_flex,
 };
 use gpui_kit::{
@@ -22,7 +22,7 @@ use crate::heroui::{
     HeroAlert, HeroButton, HeroCard, HeroCheckbox, HeroChip, HeroChipColor, HeroChipVariant,
     HeroColorPicker, HeroColorSwatchPicker, HeroDescriptionList, HeroKbd, HeroListBox,
     HeroListBoxItem, HeroListBoxSection, HeroMotion, HeroProgressBar, HeroProgressColor,
-    HeroScrollShadow, HeroSelect, HeroSeparator, HeroSlider, HeroSwatchSize, HeroSwitch,
+    HeroScrollShadow, HeroSelect, HeroSeparator, HeroSize, HeroSlider, HeroSwatchSize, HeroSwitch,
     HeroTabItem, HeroTabs, HeroTokens,
 };
 use crate::{
@@ -1929,6 +1929,34 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         );
         go_to_rows.push(
             setting_row(
+                s.extra_go_to_drives_title,
+                s.extra_go_to_drives_desc,
+                HeroSwitch::new("extra-go-to-drives")
+                    .checked(app.extra_features.go_to_drives)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_go_to_drives(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        go_to_rows.push(
+            setting_row(
+                s.extra_go_to_quick_access_title,
+                s.extra_go_to_quick_access_desc,
+                HeroSwitch::new("extra-go-to-quick-access")
+                    .checked(app.extra_features.go_to_quick_access)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_go_to_quick_access(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        go_to_rows.push(
+            setting_row(
                 s.extra_go_to_settings_title,
                 s.extra_go_to_settings_desc,
                 HeroSwitch::new("extra-go-to-settings")
@@ -1999,6 +2027,62 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         );
         go_to_rows.push(
             setting_row(
+                s.extra_go_to_items_title,
+                s.extra_go_to_items_desc,
+                HeroSwitch::new("extra-go-to-items")
+                    .checked(app.extra_features.go_to_items)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_go_to_items(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        go_to_rows.push(
+            setting_row(
+                s.extra_go_to_pin_action_title,
+                s.extra_go_to_pin_action_desc,
+                HeroSwitch::new("extra-go-to-pin-action")
+                    .checked(app.extra_features.go_to_pin_action)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_go_to_pin_action(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        go_to_rows.push(
+            setting_row(
+                s.extra_go_to_add_current_title,
+                s.extra_go_to_add_current_desc,
+                HeroSwitch::new("extra-go-to-show-add-current")
+                    .checked(app.extra_features.go_to_show_add_current)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_go_to_show_add_current(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        go_to_rows.push(
+            setting_row(
+                s.extra_go_to_show_manage_title,
+                s.extra_go_to_show_manage_desc,
+                HeroSwitch::new("extra-go-to-show-manage")
+                    .checked(app.extra_features.go_to_show_manage)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_go_to_show_manage(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        go_to_rows.push(
+            setting_row(
                 s.extra_go_to_current_window_title,
                 s.extra_go_to_current_window_desc,
                 HeroSwitch::new("extra-go-to-current-window")
@@ -2011,6 +2095,454 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
             )
             .into_any_element(),
         );
+        go_to_rows.push(
+            setting_row(
+                s.extra_go_to_hide_missing_title,
+                s.extra_go_to_hide_missing_desc,
+                HeroSwitch::new("extra-go-to-hide-missing")
+                    .checked(app.extra_features.go_to_hide_missing)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_go_to_hide_missing(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+
+        let hero = HeroTokens::for_theme(theme);
+        let missing_keys = crate::shell_go_to::missing_custom_keys();
+        let mut custom_list = v_flex().w_full().gap_2();
+
+        // Action bar: Add folder / Add file / Add link
+        custom_list = custom_list.child(
+            h_flex()
+                .flex_row_dir(cx)
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .flex_wrap()
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .gap_0p5()
+                        .when(rtl, |d| d.items_end())
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.foreground)
+                                .child(s.extra_go_to_custom_title),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(s.extra_go_to_custom_desc),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .flex_row_dir(cx)
+                        .gap_1p5()
+                        .flex_shrink_0()
+                        .child(
+                            HeroButton::new("go-to-add-folder")
+                                .outline()
+                                .with_size(HeroSize::Sm)
+                                .icon(IconName::FolderOpen)
+                                .label(s.extra_go_to_add_folder)
+                                .disabled(app.go_to_picking_item)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pick_go_to_folder(cx);
+                                })),
+                        )
+                        .child(
+                            HeroButton::new("go-to-add-file")
+                                .outline()
+                                .with_size(HeroSize::Sm)
+                                .icon(IconName::FileText)
+                                .label(s.extra_go_to_add_file)
+                                .disabled(app.go_to_picking_item)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pick_go_to_file(cx);
+                                })),
+                        )
+                        .child(
+                            HeroButton::new("go-to-add-link")
+                                .outline()
+                                .with_size(HeroSize::Sm)
+                                .icon(IconName::ExternalLink)
+                                .label(s.extra_go_to_add_link)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_go_to_add_link(window, cx);
+                                })),
+                        ),
+                ),
+        );
+
+        if app.go_to_adding_link {
+            custom_list = custom_list.child(
+                v_flex()
+                    .w_full()
+                    .gap_2()
+                    .p_3()
+                    .rounded(hero.radius.lg)
+                    .bg(hero.default.opacity(0.45))
+                    .border_1()
+                    .border_color(hero.border)
+                    .child(Input::new(&app.go_to_link_path_input).with_size(Size::Small))
+                    .child(
+                        h_flex()
+                            .flex_row_dir(cx)
+                            .w_full()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&app.go_to_link_label_input).with_size(Size::Small)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&app.go_to_link_group_input).with_size(Size::Small)),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_row_dir(cx)
+                            .justify_end()
+                            .gap_1p5()
+                            .child(
+                                HeroButton::new("go-to-link-cancel")
+                                    .ghost()
+                                    .with_size(HeroSize::Sm)
+                                    .label(s.extra_go_to_cancel)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_go_to_add_link(window, cx);
+                                    })),
+                            )
+                            .child(
+                                HeroButton::new("go-to-link-save")
+                                    .with_size(HeroSize::Sm)
+                                    .label(s.extra_go_to_save)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_go_to_link(cx);
+                                    })),
+                            ),
+                    ),
+            );
+        }
+
+        if app.extra_features.go_to_custom_items.is_empty() {
+            custom_list = custom_list.child(
+                div()
+                    .w_full()
+                    .py_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .when(rtl, |d| d.text_right())
+                    .child(s.extra_go_to_custom_empty),
+            );
+        } else {
+            let total = app.extra_features.go_to_custom_items.len();
+            for (idx, entry) in app.extra_features.go_to_custom_items.iter().enumerate() {
+                let key = crate::config::GoToCustomItem::normalized_key(&entry.path);
+                let is_missing = missing_keys.contains(&key);
+                let kind_icon = match entry.kind {
+                    crate::config::GoToCustomKind::Folder => IconName::Folder,
+                    crate::config::GoToCustomKind::File => IconName::FileText,
+                    crate::config::GoToCustomKind::Link => IconName::ExternalLink,
+                };
+                if app.go_to_editing_idx == Some(idx) {
+                    custom_list = custom_list.child(
+                        v_flex()
+                            .w_full()
+                            .gap_2()
+                            .p_2p5()
+                            .rounded(hero.radius.lg)
+                            .bg(hero.default.opacity(0.45))
+                            .border_1()
+                            .border_color(hero.border)
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .truncate()
+                                    .child(entry.path.clone()),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_row_dir(cx)
+                                    .w_full()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(Input::new(&app.go_to_edit_label_input).with_size(Size::Small)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(Input::new(&app.go_to_edit_group_input).with_size(Size::Small)),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_row_dir(cx)
+                                    .justify_end()
+                                    .gap_1p5()
+                                    .child(
+                                        HeroButton::new(("go-to-edit-cancel", idx))
+                                            .ghost()
+                                            .with_size(HeroSize::Sm)
+                                            .label(s.extra_go_to_cancel)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.cancel_edit_go_to_item(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        HeroButton::new(("go-to-edit-save", idx))
+                                            .with_size(HeroSize::Sm)
+                                            .label(s.extra_go_to_save)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.save_edit_go_to_item(cx);
+                                            })),
+                                    ),
+                            ),
+                    );
+                    continue;
+                }
+
+                let group_trim = entry.group.trim();
+                custom_list = custom_list.child(
+                    h_flex()
+                        .flex_row_dir(cx)
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded(hero.radius.lg)
+                        .bg(hero.default.opacity(0.32))
+                        .border_1()
+                        .border_color(hero.border)
+                        .child(
+                            h_flex()
+                                .flex_row_dir(cx)
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Icon::new(kind_icon)
+                                        .with_size(Size::Small)
+                                        .text_color(if is_missing {
+                                            hero.warning
+                                        } else {
+                                            theme.muted_foreground
+                                        })
+                                        .flex_shrink_0(),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .when(rtl, |d| d.items_end())
+                                        .child(
+                                            h_flex()
+                                                .flex_row_dir(cx)
+                                                .items_center()
+                                                .gap_1p5()
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(theme.foreground)
+                                                        .truncate()
+                                                        .child(entry.display_label()),
+                                                )
+                                                .when(!group_trim.is_empty(), |r| {
+                                                    r.child(
+                                                        HeroChip::new(group_trim.to_string())
+                                                            .with_size(HeroSize::Sm)
+                                                            .color(HeroChipColor::Accent)
+                                                            .variant(HeroChipVariant::Soft),
+                                                    )
+                                                })
+                                                .when(is_missing, |r| {
+                                                    r.child(
+                                                        HeroChip::new(s.extra_go_to_missing_badge)
+                                                            .with_size(HeroSize::Sm)
+                                                            .color(HeroChipColor::Warning)
+                                                            .variant(HeroChipVariant::Soft),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .truncate()
+                                                .child(entry.path.clone()),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_row_dir(cx)
+                                .items_center()
+                                .gap_0p5()
+                                .flex_shrink_0()
+                                .child(
+                                    HeroButton::new(("go-to-item-edit", idx))
+                                        .ghost()
+                                        .with_size(HeroSize::Sm)
+                                        .icon(IconName::SlidersHorizontal)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.start_edit_go_to_item(idx, window, cx);
+                                        })),
+                                )
+                                .child(
+                                    HeroButton::new(("go-to-item-up", idx))
+                                        .ghost()
+                                        .with_size(HeroSize::Sm)
+                                        .icon(IconName::ArrowUp)
+                                        .disabled(idx == 0)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.move_go_to_item(idx, -1, cx);
+                                        })),
+                                )
+                                .child(
+                                    HeroButton::new(("go-to-item-down", idx))
+                                        .ghost()
+                                        .with_size(HeroSize::Sm)
+                                        .icon(IconName::ArrowDown)
+                                        .disabled(idx + 1 >= total)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.move_go_to_item(idx, 1, cx);
+                                        })),
+                                )
+                                .child(
+                                    HeroButton::new(("go-to-item-remove", idx))
+                                        .ghost()
+                                        .with_size(HeroSize::Sm)
+                                        .icon(IconName::Trash)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.remove_go_to_item(idx, cx);
+                                        })),
+                                ),
+                        ),
+                );
+            }
+        }
+        go_to_rows.push(custom_list.into_any_element());
+
+        // Collapsible per-item built-in visibility picker
+        let hidden_count = app.extra_features.go_to_hidden_builtins.len();
+        let mut builtins_box = v_flex().w_full().gap_2p5().child(
+            h_flex()
+                .flex_row_dir(cx)
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .gap_0p5()
+                        .when(rtl, |d| d.items_end())
+                        .child(
+                            h_flex()
+                                .flex_row_dir(cx)
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.foreground)
+                                        .child(s.extra_go_to_builtins_title),
+                                )
+                                .when(hidden_count > 0, |r| {
+                                    r.child(
+                                        HeroChip::new(format!(
+                                            "{} {}",
+                                            hidden_count, s.extra_go_to_hidden_suffix
+                                        ))
+                                        .with_size(HeroSize::Sm)
+                                        .color(HeroChipColor::Default)
+                                        .variant(HeroChipVariant::Soft),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(s.extra_go_to_builtins_desc),
+                        ),
+                )
+                .child(
+                    HeroButton::new("go-to-builtins-toggle")
+                        .outline()
+                        .with_size(HeroSize::Sm)
+                        .label(if app.go_to_builtins_expanded {
+                            s.extra_go_to_builtins_hide
+                        } else {
+                            s.extra_go_to_builtins_customize
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_go_to_builtins_expanded(cx);
+                        })),
+                ),
+        );
+
+        if app.go_to_builtins_expanded {
+            let hidden = &app.extra_features.go_to_hidden_builtins;
+            let groups: &[(&'static str, &[crate::shell_go_to::BuiltinDef])] = &[
+                (s.extra_go_to_folders_title, crate::shell_go_to::BUILTIN_FOLDERS),
+                (s.extra_go_to_settings_title, crate::shell_go_to::BUILTIN_SETTINGS),
+                (s.extra_go_to_tools_title, crate::shell_go_to::BUILTIN_TOOLS),
+            ];
+            for (group_title, defs) in groups {
+                let mut grid = h_flex().flex_row_dir(cx).flex_wrap().gap_3().w_full();
+                for def in *defs {
+                    let key = def.key;
+                    let visible = !hidden.iter().any(|k| k.eq_ignore_ascii_case(key));
+                    grid = grid.child(
+                        HeroCheckbox::new(("go-to-builtin", def.id as usize))
+                            .checked(visible)
+                            .label((def.label)(s))
+                            .on_change(cx.listener(move |this, _, _, cx| {
+                                this.toggle_go_to_hidden_builtin(key, cx);
+                            })),
+                    );
+                }
+                builtins_box = builtins_box.child(
+                    v_flex()
+                        .w_full()
+                        .gap_1p5()
+                        .when(rtl, |d| d.items_end())
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.muted_foreground)
+                                .child(*group_title),
+                        )
+                        .child(grid),
+                );
+            }
+        }
+        go_to_rows.push(builtins_box.into_any_element());
     }
 
     let mut tb_power_rows = vec![

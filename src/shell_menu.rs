@@ -39,20 +39,17 @@ use windows::Win32::System::SystemServices::SFGAO_FOLDER;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 use windows::Win32::UI::Shell::{
     CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_NORMAL, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX,
-    CSIDL_DESKTOP, DSD_FORWARD, DSS_SLIDESHOW, DesktopWallpaper, FOLDERID_Desktop,
-    FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_Profile,
-    FOLDERID_Programs, FOLDERID_RoamingAppData, FOLDERID_Startup, FOLDERVIEWMODE, FVM_CONTENT,
+    CSIDL_DESKTOP, DSD_FORWARD, DSS_SLIDESHOW, DesktopWallpaper, FOLDERVIEWMODE, FVM_CONTENT,
     FVM_DETAILS, FVM_ICON, FVM_LIST, FVM_SMALLICON, FVM_TILE, FWF_AUTOARRANGE, FWF_NOICONS,
     FWF_SNAPTOGRID, GCS_VERBA, GCS_VERBW, IContextMenu, IContextMenu2, IContextMenu3,
     IDesktopWallpaper, IFolderView2, IPersistFolder2, IShellBrowser, IShellFolder, IShellItem,
-    IShellItemArray, IShellLinkW, IShellView, IShellWindows, IWebBrowser2, KF_FLAG_DEFAULT,
+    IShellItemArray, IShellLinkW, IShellView, IShellWindows, IWebBrowser2,
     SEE_MASK_UNICODE, SHBindToObject, SHBindToParent, SHCNE_ATTRIBUTES, SHCNE_RENAMEITEM,
     SHCNE_UPDATEITEM, SHCNF_PATHW, SHChangeNotify, SHCreateItemFromIDList, SHFILEINFOW,
     SHGFI_ICON, SHGFI_SMALLICON, SHGDN_FORPARSING, SHGDN_INFOLDER, SHGDNF, SHGetFileInfoW,
-    SHGetKnownFolderPath, SHGetSetSettings, SHParseDisplayName, SHQUERYRBINFO, SHQueryRecycleBinW,
+    SHGetSetSettings, SHParseDisplayName, SHQUERYRBINFO, SHQueryRecycleBinW,
     SHELLSTATEA, SID_STopLevelBrowser, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH,
     SLGP_RAWPATH, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN, SSF_AUTOCHECKSELECT, SSF_MASK,
     SSF_SHOWALLOBJECTS, SSF_SHOWEXTENSIONS, SSF_SHOWSUPERHIDDEN, SVGIO_ALLVIEW, SVGIO_SELECTION,
@@ -197,6 +194,14 @@ pub const CMD_GOTO_TOOL_CONTROL_PANEL: u32 = 128;
 pub const CMD_GOTO_TOOL_SERVICES: u32 = 129;
 pub const CMD_GOTO_TOOL_REGEDIT: u32 = 130;
 pub const CMD_GOTO_TOOL_DEVICE_MGR: u32 = 131;
+pub const CMD_GOTO_PICTURES: u32 = 132;
+pub const CMD_GOTO_VIDEOS: u32 = 133;
+pub const CMD_GOTO_MUSIC: u32 = 134;
+pub const CMD_GOTO_THIS_PC: u32 = 135;
+pub const CMD_GOTO_HOME: u32 = 136;
+pub const CMD_GOTO_ADD_CURRENT: u32 = 140;
+pub const CMD_GOTO_PIN_TOGGLE: u32 = 141;
+pub const CMD_GOTO_MANAGE: u32 = 142;
 
 pub const CMD_NEW_TYPE_BASE: u32 = 0x2000;
 pub const CMD_NEW_TYPE_END: u32 = 0x2FFF;
@@ -215,6 +220,13 @@ pub const CMD_COPY_RELATIVE_BASE: u32 = 0x5000;
 pub const CMD_COPY_RELATIVE_END: u32 = 0x50FF;
 pub const CMD_COPY_RELATIVE_PICK: u32 = 0x5100;
 pub const CMD_COPY_RELATIVE_HEADER: u32 = 0x5101;
+// Dynamic "Go to" custom pins, drives, and Explorer Quick Access folders.
+pub const CMD_GOTO_CUSTOM_BASE: u32 = 0x5200;
+pub const CMD_GOTO_CUSTOM_END: u32 = 0x52FF;
+pub const CMD_GOTO_DRIVE_BASE: u32 = 0x5300;
+pub const CMD_GOTO_DRIVE_END: u32 = 0x53FF;
+pub const CMD_GOTO_QA_BASE: u32 = 0x5400;
+pub const CMD_GOTO_QA_END: u32 = 0x54FF;
 const MAX_RELATIVE_ANCESTORS: usize = 10;
 const RELATIVE_PREVIEW_MAX_CHARS: usize = 34;
 
@@ -277,227 +289,16 @@ static EXTRA_COPY_RELATIVE_PATH: AtomicBool = AtomicBool::new(false);
 static EXTRA_QUICK_SELECT: AtomicU8 = AtomicU8::new(0);
 static EXTRA_FILE_ATTRS: AtomicU8 = AtomicU8::new(0);
 static EXTRA_QUICK_UTILS: AtomicU8 = AtomicU8::new(0);
-static EXTRA_GO_TO: AtomicU8 = AtomicU8::new(0);
-
-const GOTO_ENABLED: u8 = 1 << 0;
-const GOTO_FOLDERS: u8 = 1 << 1;
-const GOTO_SETTINGS: u8 = 1 << 2;
-const GOTO_TOOLS: u8 = 1 << 3;
-const GOTO_EXPLORER: u8 = 1 << 4;
-const GOTO_DESKTOP: u8 = 1 << 5;
-const GOTO_TASKBAR: u8 = 1 << 6;
-const GOTO_CURRENT_WINDOW: u8 = 1 << 7;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct GoToOptions {
-    enabled: bool,
-    folders: bool,
-    settings: bool,
-    tools: bool,
-    explorer: bool,
-    desktop: bool,
-    taskbar: bool,
-    current_window: bool,
-}
-
-impl GoToOptions {
-    fn from_bits(bits: u8) -> Self {
-        Self {
-            enabled: (bits & GOTO_ENABLED) != 0,
-            folders: (bits & GOTO_FOLDERS) != 0,
-            settings: (bits & GOTO_SETTINGS) != 0,
-            tools: (bits & GOTO_TOOLS) != 0,
-            explorer: (bits & GOTO_EXPLORER) != 0,
-            desktop: (bits & GOTO_DESKTOP) != 0,
-            taskbar: (bits & GOTO_TASKBAR) != 0,
-            current_window: (bits & GOTO_CURRENT_WINDOW) != 0,
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn set_extra_go_to(
-    enabled: bool,
-    folders: bool,
-    settings: bool,
-    tools: bool,
-    explorer: bool,
-    desktop: bool,
-    taskbar: bool,
-    current_window: bool,
-) {
-    let mut bits = 0u8;
-    if enabled {
-        bits |= GOTO_ENABLED;
-    }
-    if folders {
-        bits |= GOTO_FOLDERS;
-    }
-    if settings {
-        bits |= GOTO_SETTINGS;
-    }
-    if tools {
-        bits |= GOTO_TOOLS;
-    }
-    if explorer {
-        bits |= GOTO_EXPLORER;
-    }
-    if desktop {
-        bits |= GOTO_DESKTOP;
-    }
-    if taskbar {
-        bits |= GOTO_TASKBAR;
-    }
-    if current_window {
-        bits |= GOTO_CURRENT_WINDOW;
-    }
-    EXTRA_GO_TO.store(bits, Ordering::Release);
-}
 
 pub fn is_go_to_cmd(id: u32) -> bool {
-    matches!(id, CMD_GOTO_USER..=CMD_GOTO_TOOL_DEVICE_MGR)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GoToTarget {
-    KnownFolder(&'static GUID, &'static str),
-    TempDir,
-    ShellUri(&'static str),
-    External(&'static str),
-}
-
-fn go_to_target(id: u32) -> Option<GoToTarget> {
-    Some(match id {
-        CMD_GOTO_USER => GoToTarget::KnownFolder(&FOLDERID_Profile, "shell:Profile"),
-        CMD_GOTO_DOWNLOADS => GoToTarget::KnownFolder(&FOLDERID_Downloads, "shell:Downloads"),
-        CMD_GOTO_DESKTOP => GoToTarget::KnownFolder(&FOLDERID_Desktop, "shell:Desktop"),
-        CMD_GOTO_DOCUMENTS => GoToTarget::KnownFolder(&FOLDERID_Documents, "shell:Personal"),
-        CMD_GOTO_APPDATA => GoToTarget::KnownFolder(&FOLDERID_RoamingAppData, "shell:AppData"),
-        CMD_GOTO_LOCALAPPDATA => {
-            GoToTarget::KnownFolder(&FOLDERID_LocalAppData, "shell:Local AppData")
-        }
-        CMD_GOTO_TEMP => GoToTarget::TempDir,
-        CMD_GOTO_STARTUP => GoToTarget::KnownFolder(&FOLDERID_Startup, "shell:Startup"),
-        CMD_GOTO_PROGRAMS => GoToTarget::KnownFolder(&FOLDERID_Programs, "shell:Programs"),
-        CMD_GOTO_APPSFOLDER => GoToTarget::ShellUri("shell:AppsFolder"),
-        CMD_GOTO_SET_SYSTEM => GoToTarget::External("ms-settings:system"),
-        CMD_GOTO_SET_DISPLAY => GoToTarget::External("ms-settings:display"),
-        CMD_GOTO_SET_NETWORK => GoToTarget::External("ms-settings:network"),
-        CMD_GOTO_SET_BLUETOOTH => GoToTarget::External("ms-settings:bluetooth"),
-        CMD_GOTO_SET_APPS => GoToTarget::External("ms-settings:appsfeatures"),
-        CMD_GOTO_SET_PERSONALIZATION => GoToTarget::External("ms-settings:personalization"),
-        CMD_GOTO_SET_UPDATE => GoToTarget::External("ms-settings:windowsupdate"),
-        CMD_GOTO_SET_POWER => GoToTarget::External("ms-settings:powersleep"),
-        CMD_GOTO_SET_STORAGE => GoToTarget::External("ms-settings:storagesense"),
-        CMD_GOTO_TOOL_RECYCLE_BIN => GoToTarget::ShellUri("shell:RecycleBinFolder"),
-        CMD_GOTO_TOOL_CONTROL_PANEL => GoToTarget::External("control.exe"),
-        CMD_GOTO_TOOL_SERVICES => GoToTarget::External("services.msc"),
-        CMD_GOTO_TOOL_REGEDIT => GoToTarget::External("regedit.exe"),
-        CMD_GOTO_TOOL_DEVICE_MGR => GoToTarget::External("devmgmt.msc"),
-        _ => return None,
-    })
-}
-
-fn build_go_to_submenu_inner(opts: GoToOptions, for_taskbar: bool, is_desktop: bool) -> Option<MenuEntry> {
-    if !opts.enabled {
-        return None;
-    }
-    let surface_ok = if for_taskbar {
-        opts.taskbar
-    } else if is_desktop {
-        opts.desktop
-    } else {
-        opts.explorer
-    };
-    if !surface_ok {
-        return None;
-    }
-
-    let s = crate::i18n::active_language().strings();
-    let mut children = Vec::new();
-    if opts.folders {
-        children.extend([
-            item(CMD_GOTO_USER, s.menu_goto_user, None, false, "folder"),
-            item(CMD_GOTO_DOWNLOADS, s.menu_goto_downloads, None, false, "folder"),
-            item(CMD_GOTO_DESKTOP, s.menu_goto_desktop, None, false, "monitor"),
-            item(CMD_GOTO_DOCUMENTS, s.menu_goto_documents, None, false, "file-text"),
-            MenuEntry::Separator,
-            item(CMD_GOTO_APPDATA, s.menu_goto_appdata, None, false, "folder"),
-            item(CMD_GOTO_LOCALAPPDATA, s.menu_goto_localappdata, None, false, "folder"),
-            item(CMD_GOTO_TEMP, s.menu_goto_temp, None, false, "folder"),
-            item(CMD_GOTO_STARTUP, s.menu_goto_startup, None, false, "folder"),
-            item(CMD_GOTO_PROGRAMS, s.menu_goto_programs, None, false, "folder"),
-            item(CMD_GOTO_APPSFOLDER, s.menu_goto_appsfolder, None, false, "app-window"),
-        ]);
-    }
-    if opts.settings {
-        if !children.is_empty() {
-            children.push(MenuEntry::Separator);
-        }
-        children.push(MenuEntry::Submenu {
-            label: s.menu_goto_settings.into(),
-            disabled: false,
-            icon: Some(MenuIcon::Named("settings".into())),
-            mnemonic: None,
-            children: vec![
-                item(CMD_GOTO_SET_SYSTEM, s.menu_goto_set_system, None, false, "monitor"),
-                item(CMD_GOTO_SET_DISPLAY, s.menu_goto_set_display, None, false, "monitor-dot"),
-                item(CMD_GOTO_SET_NETWORK, s.menu_goto_set_network, None, false, "wifi"),
-                item(CMD_GOTO_SET_BLUETOOTH, s.menu_goto_set_bluetooth, None, false, "settings"),
-                item(CMD_GOTO_SET_APPS, s.menu_goto_set_apps, None, false, "app-window"),
-                item(CMD_GOTO_SET_PERSONALIZATION, s.menu_goto_set_personalization, None, false, "palette"),
-                item(CMD_GOTO_SET_UPDATE, s.menu_goto_set_update, None, false, "refresh-cw"),
-                item(CMD_GOTO_SET_POWER, s.menu_goto_set_power, None, false, "sliders-horizontal"),
-                item(CMD_GOTO_SET_STORAGE, s.menu_goto_set_storage, None, false, "hard-drive"),
-            ],
-        });
-    }
-    if opts.tools {
-        if !children.is_empty() && !opts.settings {
-            children.push(MenuEntry::Separator);
-        }
-        children.push(MenuEntry::Submenu {
-            label: s.menu_goto_tools.into(),
-            disabled: false,
-            icon: Some(MenuIcon::Named("wrench".into())),
-            mnemonic: None,
-            children: vec![
-                item(CMD_GOTO_TOOL_RECYCLE_BIN, s.menu_goto_tool_recycle_bin, None, false, "trash"),
-                item(CMD_GOTO_TOOL_CONTROL_PANEL, s.menu_goto_tool_control_panel, None, false, "sliders-horizontal"),
-                item(CMD_GOTO_TOOL_SERVICES, s.menu_goto_tool_services, None, false, "settings"),
-                item(CMD_GOTO_TOOL_REGEDIT, s.menu_goto_tool_regedit, None, false, "wrench"),
-                item(CMD_GOTO_TOOL_DEVICE_MGR, s.menu_goto_tool_device_mgr, None, false, "monitor"),
-            ],
-        });
-    }
-
-    let children = tidy_entries(children);
-    if children.is_empty() {
-        return None;
-    }
-
-    Some(MenuEntry::Submenu {
-        label: s.menu_goto.into(),
-        disabled: false,
-        icon: Some(MenuIcon::Named("folder-open".into())),
-        mnemonic: None,
-        children,
-    })
+    crate::shell_go_to::is_go_to_cmd(id)
 }
 
 pub fn build_go_to_submenu(for_taskbar: bool) -> Option<MenuEntry> {
-    let opts = GoToOptions::from_bits(EXTRA_GO_TO.load(Ordering::Acquire));
-    build_go_to_submenu_inner(opts, for_taskbar, false)
+    crate::shell_go_to::build_submenu(for_taskbar, false, false, None)
 }
 
-fn known_folder_path(folder_id: &GUID) -> Option<String> {
-    let pw = unsafe { SHGetKnownFolderPath(folder_id, KF_FLAG_DEFAULT, None) }.ok()?;
-    let path = unsafe { pw.to_string() }.ok();
-    unsafe { CoTaskMemFree(Some(pw.0.cast())) };
-    path.filter(|s| !s.is_empty())
-}
-
-fn navigate_explorer_tab(target_defview: isize, dest: &str) -> bool {
+pub(crate) fn navigate_explorer_tab(target_defview: isize, dest: &str) -> bool {
     if target_defview == 0 {
         return false;
     }
@@ -548,47 +349,7 @@ fn navigate_explorer_tab(target_defview: isize, dest: &str) -> bool {
 }
 
 pub fn execute_go_to_command(id: u32, target: Option<&ExplorerTarget>) {
-    let Some(spec) = go_to_target(id) else {
-        return;
-    };
-    let opts = GoToOptions::from_bits(EXTRA_GO_TO.load(Ordering::Acquire));
-    let shift_held = unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) } < 0;
-    let in_current = opts.current_window || shift_held;
-    let defview = target
-        .filter(|t| !t.is_desktop && t.defview_hwnd != 0)
-        .map(|t| t.defview_hwnd)
-        .unwrap_or(0);
-
-    match spec {
-        GoToTarget::KnownFolder(folder_id, fallback_uri) => {
-            if let Some(path) = known_folder_path(folder_id) {
-                if in_current && navigate_explorer_tab(defview, &path) {
-                    return;
-                }
-                shell_open_str(&path, None);
-            } else {
-                if in_current && navigate_explorer_tab(defview, fallback_uri) {
-                    return;
-                }
-                shell_open_str("explorer.exe", Some(fallback_uri));
-            }
-        }
-        GoToTarget::TempDir => {
-            let path = std::env::temp_dir();
-            let path_str = path.to_string_lossy();
-            if in_current && navigate_explorer_tab(defview, &path_str) {
-                return;
-            }
-            shell_open_str(&path_str, None);
-        }
-        GoToTarget::ShellUri(uri) => {
-            if in_current && navigate_explorer_tab(defview, uri) {
-                return;
-            }
-            shell_open_str("explorer.exe", Some(uri));
-        }
-        GoToTarget::External(cmd) => shell_open_str(cmd, None),
-    }
+    crate::shell_go_to::execute_command(id, target);
 }
 
 const UTIL_ENABLED: u8 = 1 << 0;
@@ -1117,7 +878,7 @@ fn view_item(
     }
 }
 
-fn item(
+pub(crate) fn item(
     id: u32,
     raw_label: &str,
     shortcut: Option<&str>,
@@ -1137,7 +898,7 @@ fn item(
     }
 }
 
-fn item_with_icon(
+pub(crate) fn item_with_icon(
     id: u32,
     raw_label: &str,
     shortcut: Option<&str>,
@@ -1640,8 +1401,12 @@ fn build_menu_with_hoisted_mode(
                 children: new_children,
             },
         ]);
-        let go_to_opts = GoToOptions::from_bits(EXTRA_GO_TO.load(Ordering::Acquire));
-        if let Some(go_to) = build_go_to_submenu_inner(go_to_opts, false, target.is_desktop) {
+        if let Some(go_to) = crate::shell_go_to::build_submenu(
+            false,
+            target.is_desktop,
+            false,
+            (!target.is_desktop).then_some(target.folder.as_path()),
+        ) {
             entries.push(go_to);
         }
         if EXTRA_COPY_RELATIVE_PATH.load(Ordering::Acquire)
@@ -1968,6 +1733,14 @@ fn build_menu_with_hoisted_mode(
         append_file_attrs_submenu(&mut entries, &target.selected, attr_opts);
         let util_opts = QuickUtilOptions::from_bits(EXTRA_QUICK_UTILS.load(Ordering::Acquire));
         append_quick_util_item_entries(&mut entries, &target.selected, util_opts);
+        if single && let Some(pin_entry) = crate::shell_go_to::build_pin_action_entry(&target.selected[0]) {
+            entries.push(pin_entry);
+        }
+        if let Some(go_to) =
+            crate::shell_go_to::build_submenu(false, target.is_desktop, true, Some(&target.folder))
+        {
+            entries.push(go_to);
+        }
     }
 
     entries.push(item(
@@ -2232,6 +2005,11 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
     }
     if !primary_view.is_empty() {
         items.extend(primary_view);
+        if has_bg_verb
+            && let Some(go_to) = crate::shell_go_to::build_submenu(false, false, false, None)
+        {
+            items.push(go_to);
+        }
         items.push(MenuEntry::Separator);
     }
     if !primary_misc.is_empty() {
@@ -2549,7 +2327,7 @@ fn send_defview_cmd(target: &ExplorerTarget, cmd: usize) {
     }
 }
 
-fn with_com_sta<T>(f: impl FnOnce() -> T) -> T {
+pub(crate) fn with_com_sta<T>(f: impl FnOnce() -> T) -> T {
     let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
     let out = f();
     if init.is_ok() {
@@ -2576,7 +2354,7 @@ fn shell_exec_verb(path: &Path, verb: PCWSTR) {
     });
 }
 
-fn shell_open_str(target: &str, args: Option<&str>) {
+pub(crate) fn shell_open_str(target: &str, args: Option<&str>) {
     let file_w = wide_null(target);
     let args_w = args.map(wide_null);
     let args_ptr = args_w
@@ -2594,7 +2372,7 @@ fn shell_open_str(target: &str, args: Option<&str>) {
     });
 }
 
-fn open_terminal_in(dir: &Path) {
+pub(crate) fn open_terminal_in(dir: &Path) {
     // Direct CreateProcessW avoids ShellExecuteW's file-association/COM overhead.
     if std::process::Command::new("wt.exe")
         .arg("-d")
@@ -7070,58 +6848,18 @@ mod tests {
     }
 
     #[test]
-    fn go_to_submenu_respects_surface_and_group_flags() {
-        assert!(build_go_to_submenu_inner(GoToOptions::default(), false, false).is_none());
+    fn go_to_command_id_ranges_cover_builtins_actions_and_dynamic_items() {
         assert!(is_go_to_cmd(CMD_GOTO_USER));
+        assert!(is_go_to_cmd(CMD_GOTO_HOME));
         assert!(is_go_to_cmd(CMD_GOTO_TOOL_DEVICE_MGR));
+        assert!(is_go_to_cmd(CMD_GOTO_ADD_CURRENT));
+        assert!(is_go_to_cmd(CMD_GOTO_PIN_TOGGLE));
+        assert!(is_go_to_cmd(CMD_GOTO_MANAGE));
+        assert!(is_go_to_cmd(CMD_GOTO_CUSTOM_BASE));
+        assert!(is_go_to_cmd(CMD_GOTO_DRIVE_BASE));
+        assert!(is_go_to_cmd(CMD_GOTO_QA_BASE));
         assert!(!is_go_to_cmd(CMD_NEW_BLANK_HTML));
-        assert!(!is_go_to_cmd(CMD_GOTO_TOOL_DEVICE_MGR + 1));
-
-        // Master on without surfaces/groups stays hidden.
-        let only_master = GoToOptions {
-            enabled: true,
-            ..GoToOptions::default()
-        };
-        assert!(build_go_to_submenu_inner(only_master, false, false).is_none());
-
-        // Explorer-only with folders + settings + tools builds nested Settings and Tools.
-        let explorer_all = GoToOptions {
-            enabled: true,
-            folders: true,
-            settings: true,
-            tools: true,
-            explorer: true,
-            desktop: false,
-            taskbar: false,
-            current_window: false,
-        };
-        assert!(build_go_to_submenu_inner(explorer_all, false, true).is_none());
-        assert!(build_go_to_submenu_inner(explorer_all, true, false).is_none());
-        let Some(MenuEntry::Submenu { children, .. }) =
-            build_go_to_submenu_inner(explorer_all, false, false)
-        else {
-            panic!("expected Go to submenu on explorer background");
-        };
-        assert!(children.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_GOTO_DOWNLOADS, .. })));
-        assert!(children.iter().any(|e| matches!(e, MenuEntry::Item { id: CMD_GOTO_APPSFOLDER, .. })));
-        assert!(children.iter().any(|e| matches!(e, MenuEntry::Submenu { children, .. } if children.iter().any(|c| matches!(c, MenuEntry::Item { id: CMD_GOTO_SET_SYSTEM, .. })))));
-        assert!(children.iter().any(|e| matches!(e, MenuEntry::Submenu { children, .. } if children.iter().any(|c| matches!(c, MenuEntry::Item { id: CMD_GOTO_TOOL_REGEDIT, .. })))));
-
-        // Taskbar-only with tools only builds only the Tools submenu.
-        let taskbar_tools = GoToOptions {
-            enabled: true,
-            tools: true,
-            taskbar: true,
-            ..GoToOptions::default()
-        };
-        assert!(build_go_to_submenu_inner(taskbar_tools, false, false).is_none());
-        let Some(MenuEntry::Submenu { children, .. }) =
-            build_go_to_submenu_inner(taskbar_tools, true, false)
-        else {
-            panic!("expected Go to submenu on taskbar");
-        };
-        assert_eq!(children.len(), 1);
-        assert!(matches!(children[0], MenuEntry::Submenu { .. }));
+        assert!(!is_go_to_cmd(CMD_GOTO_MANAGE + 1));
     }
 
     #[test]

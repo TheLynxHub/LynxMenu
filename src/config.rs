@@ -595,6 +595,64 @@ pub enum SelectMenuStyle {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoToCustomKind {
+    #[default]
+    Folder,
+    File,
+    Link,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GoToCustomItem {
+    pub path: String,
+    pub label: String,
+    pub group: String,
+    pub kind: GoToCustomKind,
+}
+
+impl GoToCustomItem {
+    pub fn display_label(&self) -> String {
+        let custom = self.label.trim();
+        if !custom.is_empty() {
+            return custom.to_string();
+        }
+        let raw = self.path.trim().trim_end_matches(['\\', '/']);
+        if raw.is_empty() {
+            return String::new();
+        }
+        if matches!(self.kind, GoToCustomKind::Link) {
+            return raw
+                .strip_prefix("https://")
+                .or_else(|| raw.strip_prefix("http://"))
+                .or_else(|| raw.strip_prefix("ms-settings:"))
+                .or_else(|| raw.strip_prefix("shell:"))
+                .unwrap_or(raw)
+                .to_string();
+        }
+        // Drive roots like "C:" after trimming trailing slash.
+        if raw.len() == 2 && raw.as_bytes()[1] == b':' {
+            return format!("{raw}\\");
+        }
+        Path::new(raw)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| raw.to_string())
+    }
+
+    pub fn normalized_key(path: &str) -> String {
+        let trimmed = path.trim();
+        if trimmed.len() == 3 && trimmed.as_bytes()[1] == b':' {
+            trimmed.to_ascii_lowercase()
+        } else {
+            trimmed.trim_end_matches(['\\', '/']).to_ascii_lowercase()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExtraFeatures {
     pub view_toggles: bool,
@@ -627,6 +685,15 @@ pub struct ExtraFeatures {
     pub go_to_desktop: bool,
     pub go_to_taskbar: bool,
     pub go_to_current_window: bool,
+    pub go_to_drives: bool,
+    pub go_to_quick_access: bool,
+    pub go_to_items: bool,
+    pub go_to_pin_action: bool,
+    pub go_to_show_add_current: bool,
+    pub go_to_show_manage: bool,
+    pub go_to_hide_missing: bool,
+    pub go_to_hidden_builtins: Vec<String>,
+    pub go_to_custom_items: Vec<GoToCustomItem>,
     pub taskbar_power_actions: bool,
     pub taskbar_window_actions: bool,
     pub taskbar_window_submenu: bool,
@@ -1587,6 +1654,20 @@ mod tests {
                 go_to_desktop: true,
                 go_to_taskbar: true,
                 go_to_current_window: true,
+                go_to_drives: true,
+                go_to_quick_access: true,
+                go_to_items: true,
+                go_to_pin_action: true,
+                go_to_show_add_current: true,
+                go_to_show_manage: true,
+                go_to_hide_missing: true,
+                go_to_hidden_builtins: vec!["startup".into()],
+                go_to_custom_items: vec![GoToCustomItem {
+                    path: r"C:\Projects".into(),
+                    label: "Projects".into(),
+                    group: "Work".into(),
+                    kind: GoToCustomKind::Folder,
+                }],
                 taskbar_power_actions: true,
                 taskbar_window_actions: true,
                 taskbar_window_submenu: true,
