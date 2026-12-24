@@ -896,6 +896,27 @@ pub fn set_edit_button_mode(
     });
 }
 
+/// Shows or hides the one-click update footer on root context menus (outside the tray menu).
+pub fn set_ready_update(handle: &PopupWindow, version: Option<String>, cx: &mut App) {
+    handle.update(cx, |coord, cx| {
+        if coord.ready_update_version != version {
+            coord.ready_update_version = version;
+            cx.notify();
+        }
+    });
+}
+
+/// Registers the callback invoked when the user clicks the one-click update footer row.
+pub fn set_install_update_callback(
+    handle: &PopupWindow,
+    cb: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) {
+    handle.update(cx, |coord, _| {
+        coord.on_install_update = Some(Rc::new(cb));
+    });
+}
+
 /// Registers the callback invoked whenever edit mode changes the active `MenuProfile`.
 pub fn set_profile_callback(
     handle: &PopupWindow,
@@ -1830,6 +1851,15 @@ fn edit_footer_height(compact: bool) -> f32 {
     }
 }
 
+fn update_footer_min_width(version: &str) -> f32 {
+    let s = crate::i18n::active_language().strings();
+    let label_chars = s.tray_update_ready.chars().count()
+        + version.chars().count()
+        + 4
+        + s.update_install_now_btn.chars().count();
+    (label_chars as f32 * 7.2 + 64.0).clamp(BASE_MENU_WIDTH, MAX_MENU_WIDTH)
+}
+
 fn edit_footer_total_height(
     show_footer: bool,
     creating_submenu: bool,
@@ -1850,6 +1880,14 @@ fn edit_footer_total_height(
     }
 }
 
+fn update_footer_total_height(show_update_footer: bool, metrics: MenuMetrics, compact: bool) -> f32 {
+    if show_update_footer {
+        metrics.sep_height + edit_footer_height(compact) + metrics.row_gap
+    } else {
+        0.0
+    }
+}
+
 fn edit_list_height(count: usize, metrics: MenuMetrics) -> f32 {
     if count == 0 {
         return EDIT_EMPTY_SUBMENU_HEIGHT;
@@ -1857,11 +1895,13 @@ fn edit_list_height(count: usize, metrics: MenuMetrics) -> f32 {
     count as f32 * metrics.row_height + count.saturating_sub(1) as f32 * metrics.row_gap
 }
 
+#[allow(clippy::too_many_arguments)]
 fn content_height_for_mode(
     top_actions: &[TopAction],
     entries: &[MenuEntry],
     metrics: MenuMetrics,
     show_footer: bool,
+    show_update_footer: bool,
     edit_mode: bool,
     creating_submenu: bool,
     compact: bool,
@@ -1888,7 +1928,8 @@ fn content_height_for_mode(
     } else {
         0.0
     };
-    let footer = edit_footer_total_height(show_footer, creating_submenu, metrics, compact);
+    let footer = edit_footer_total_height(show_footer, creating_submenu, metrics, compact)
+        + update_footer_total_height(show_update_footer, metrics, compact);
     bar + bar_gap + inner + footer + metrics.menu_pad_y * 2.0
 }
 
@@ -1904,6 +1945,7 @@ fn estimate_height_for_mode(
     max_height: f32,
     metrics: MenuMetrics,
     show_footer: bool,
+    show_update_footer: bool,
     edit_mode: bool,
     creating_submenu: bool,
     compact: bool,
@@ -1913,6 +1955,7 @@ fn estimate_height_for_mode(
         entries,
         metrics,
         show_footer,
+        show_update_footer,
         edit_mode,
         creating_submenu,
         compact,
@@ -1932,6 +1975,7 @@ fn estimate_height(
         entries,
         max_height,
         metrics,
+        false,
         false,
         false,
         false,
@@ -2951,6 +2995,8 @@ pub struct PopupCoordinator {
     accent_palette: Option<crate::registry::WindowsAccentPalette>,
     profile: crate::config::MenuProfile,
     edit_button_mode: crate::config::EditButtonMode,
+    ready_update_version: Option<String>,
+    on_install_update: Option<Rc<dyn Fn(&mut App)>>,
     on_profile_changed: Option<Rc<dyn Fn(crate::config::MenuProfile, &mut App)>>,
     on_fill_submenu: Option<Rc<dyn Fn(u64, String, &mut App)>>,
     lazy_submenus: std::collections::HashSet<String>,
@@ -3007,6 +3053,8 @@ impl PopupCoordinator {
             accent_palette: None,
             profile: crate::config::MenuProfile::default(),
             edit_button_mode: crate::config::EditButtonMode::HoldCtrl,
+            ready_update_version: None,
+            on_install_update: None,
             on_profile_changed: None,
             on_fill_submenu: None,
             lazy_submenus: std::collections::HashSet::new(),
@@ -3205,6 +3253,10 @@ impl PopupCoordinator {
             &menu_context,
             false,
         );
+        let ready_ver = self
+            .ready_update_version
+            .as_deref()
+            .filter(|_| menu_context != "lynx_tray");
         let logical_width = estimate_width(
             &top_actions,
             &ordered_items,
@@ -3214,7 +3266,8 @@ impl PopupCoordinator {
             false,
             self.quick_bar_icon_only,
             &self.profile.item_renames,
-        );
+        )
+        .max(ready_ver.map(update_footer_min_width).unwrap_or(0.0));
         let logical_height = estimate_height_for_mode(
             &top_actions,
             &ordered_items,
@@ -3222,6 +3275,7 @@ impl PopupCoordinator {
             metrics,
             self.edit_button_mode == crate::config::EditButtonMode::Always
                 && can_open_edit_mode(&raw_items, &raw_top_actions, &self.profile),
+            ready_ver.is_some(),
             false,
             false,
             self.compact,
@@ -3323,6 +3377,7 @@ impl PopupCoordinator {
         let edit_mode = self.edit_mode;
         let creating_submenu = self.creating_submenu;
         let is_dragging = self.drag_state.is_some();
+        let ready_update_version = self.ready_update_version.clone();
         let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
         let profile = self.profile.clone();
         let raw_top_actions = top_actions;
@@ -3418,6 +3473,9 @@ impl PopupCoordinator {
                 .and_then(entry_label)
                 .map(str::to_owned);
 
+            let ready_ver = ready_update_version
+                .as_deref()
+                .filter(|_| !edit_mode && menu_context != "lynx_tray");
             let new_w = (estimate_width(
                 &top_actions,
                 &items,
@@ -3427,7 +3485,9 @@ impl PopupCoordinator {
                 edit_mode,
                 quick_bar_icon_only,
                 &profile.item_renames,
-            ) * root.scale)
+            )
+            .max(ready_ver.map(update_footer_min_width).unwrap_or(0.0))
+                * root.scale)
                 .ceil() as i32;
             let new_h = (estimate_height_for_mode(
                 &top_actions,
@@ -3437,6 +3497,7 @@ impl PopupCoordinator {
                 edit_mode
                     || (edit_button_mode == crate::config::EditButtonMode::Always
                         && can_open_edit_mode(&root.raw_items, &root.raw_top_actions, &profile)),
+                ready_ver.is_some(),
                 edit_mode,
                 creating_submenu,
                 compact,
@@ -3524,6 +3585,7 @@ impl PopupCoordinator {
                             &children,
                             max_menu_height(parent_work, parent_scale),
                             metrics,
+                            false,
                             false,
                             edit_mode,
                             false,
@@ -3711,6 +3773,10 @@ impl PopupCoordinator {
                 false,
             );
             *menu_context = classic_ctx;
+            let ready_ver = self
+                .ready_update_version
+                .as_deref()
+                .filter(|_| menu_context != "lynx_tray");
             let w_px = (estimate_width(
                 &[],
                 &ordered_classic,
@@ -3720,7 +3786,9 @@ impl PopupCoordinator {
                 false,
                 *quick_bar_icon_only,
                 &self.profile.item_renames,
-            ) * scale)
+            )
+            .max(ready_ver.map(update_footer_min_width).unwrap_or(0.0))
+                * scale)
                 .ceil() as i32;
             let h_px = (estimate_height_for_mode(
                 &[],
@@ -3729,6 +3797,7 @@ impl PopupCoordinator {
                 metrics,
                 self.edit_button_mode == crate::config::EditButtonMode::Always
                     && can_open_edit_mode(&raw_classic, &[], &self.profile),
+                ready_ver.is_some(),
                 false,
                 false,
                 *compact,
@@ -3914,6 +3983,7 @@ impl PopupCoordinator {
                             &child.items,
                             max_menu_height(child.work, child.scale),
                             metrics,
+                            false,
                             false,
                             false,
                             false,
@@ -4261,6 +4331,7 @@ impl PopupCoordinator {
                 &children,
                 max_menu_height(parent_work, parent_scale),
                 metrics,
+                false,
                 false,
                 edit_mode,
                 false,
@@ -4759,6 +4830,7 @@ impl PopupCoordinator {
         let adapt_accent = self.adapt_accent;
         let accent_palette = self.accent_palette;
         let menu_opacity = self.menu_opacity;
+        let ready_update_version = self.ready_update_version.clone();
         let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
         let profile = self.profile.clone();
 
@@ -4846,6 +4918,9 @@ impl PopupCoordinator {
                                 &panel.raw_top_actions,
                                 &profile,
                             )));
+                let ready_ver = ready_update_version
+                    .as_deref()
+                    .filter(|_| is_root && !edit_mode && menu_context != "lynx_tray");
                 let new_w = (estimate_width(
                     &panel.top_actions,
                     &cur_items,
@@ -4855,7 +4930,9 @@ impl PopupCoordinator {
                     edit_mode,
                     quick_bar_icon_only,
                     &profile.item_renames,
-                ) * panel.scale)
+                )
+                .max(ready_ver.map(update_footer_min_width).unwrap_or(0.0))
+                    * panel.scale)
                     .ceil() as i32;
                 let new_h = (estimate_height_for_mode(
                     &panel.top_actions,
@@ -4863,6 +4940,7 @@ impl PopupCoordinator {
                     max_menu_height(panel.work, panel.scale),
                     metrics,
                     show_footer,
+                    ready_ver.is_some(),
                     edit_mode,
                     is_root && creating_submenu,
                     compact,
@@ -7185,6 +7263,7 @@ impl Render for MenuPanelView {
                 has_custom_layout: bool,
                 can_edit: bool,
                 hidden_top_keys: Vec<String>,
+                ready_update_version: Option<String>,
             },
         }
 
@@ -7199,7 +7278,12 @@ impl Render for MenuPanelView {
             });
             match &coord.mode {
                 SessionMode::Hidden => PanelSnapshot::Hidden,
-                SessionMode::Ready { flip, levels, .. } => match levels.get(level) {
+                SessionMode::Ready {
+                    menu_context,
+                    flip,
+                    levels,
+                    ..
+                } => match levels.get(level) {
                     Some(panel) => {
                         let panel_path = submenu_path_key(levels, level).unwrap_or_default();
                         let can_edit = level == 0
@@ -7212,6 +7296,11 @@ impl Render for MenuPanelView {
                             && (is_edit
                                 || (edit_button_mode == crate::config::EditButtonMode::Always
                                     && can_edit));
+                        let ready_update_version = (level == 0
+                            && !is_edit
+                            && menu_context != "lynx_tray")
+                            .then(|| coord.ready_update_version.clone())
+                            .flatten();
                         let hidden_top_keys = if is_edit && level == 0 {
                             panel
                                 .top_actions
@@ -7241,6 +7330,7 @@ impl Render for MenuPanelView {
                                 &panel.items,
                                 metrics,
                                 show_footer,
+                                ready_update_version.is_some(),
                                 is_edit,
                                 creating_submenu,
                                 compact,
@@ -7282,6 +7372,7 @@ impl Render for MenuPanelView {
                             has_custom_layout: coord.profile.has_layout_customizations(),
                             can_edit,
                             hidden_top_keys,
+                            ready_update_version,
                         }
                     }
                     None => PanelSnapshot::Hidden,
@@ -7370,6 +7461,7 @@ impl Render for MenuPanelView {
                 has_custom_layout,
                 can_edit,
                 hidden_top_keys,
+                ready_update_version,
                 ..
             } => {
                 let show_edit_footer = level == 0
@@ -9233,6 +9325,76 @@ impl Render for MenuPanelView {
                             .into_any_element()
                     };
                     list = list.child(footer);
+                }
+                if let Some(ver) = ready_update_version {
+                    let s = crate::i18n::active_language().strings();
+                    let fh = edit_footer_height(compact);
+                    let pill_bg = check_fg.opacity(if is_dark { 0.22 } else { 0.14 });
+                    let pill_fg = if is_dark { fg } else { check_fg };
+                    list = list.child(render_menu_separator(metrics, divider_bg, menu_theme));
+                    list = list.child(
+                        h_flex()
+                            .id("ready-update-btn")
+                            .mx(px(metrics.row_margin_x))
+                            .h(px(fh))
+                            .px(row_px)
+                            .gap(px(8.))
+                            .items_center()
+                            .justify_between()
+                            .rounded(px(metrics.item_radius.min(8.0)))
+                            .text_size(px(12.))
+                            .text_color(fg)
+                            .when(rtl, |this| this.flex_row_reverse())
+                            .hover(move |st| st.bg(hover_bg))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                let cb = this.coordinator.update(cx, |coord, cx| {
+                                    let cb = coord.on_install_update.clone();
+                                    coord.finish(0, cx);
+                                    cb
+                                });
+                                if let Some(cb) = cb {
+                                    cb(cx);
+                                }
+                            }))
+                            .child(
+                                h_flex()
+                                    .gap(px(8.))
+                                    .items_center()
+                                    .min_w_0()
+                                    .when(rtl, |this| this.flex_row_reverse())
+                                    .child(crate::icons::render_menu_icon(
+                                        crate::icons::MenuIconKind::RefreshCw,
+                                        icon_pack,
+                                        solar_icon_style,
+                                        px(13.),
+                                        check_fg,
+                                        solar_secondary_color,
+                                        cx,
+                                    ))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .font_medium()
+                                            .child(format!("{} (v{ver})", s.tray_update_ready)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .rounded(px(metrics.item_radius.min(6.0)))
+                                    .bg(pill_bg)
+                                    .px(px(7.))
+                                    .py(px(1.5))
+                                    .text_size(px(10.5))
+                                    .font_semibold()
+                                    .text_color(pill_fg)
+                                    .child(s.update_install_now_btn),
+                            ),
+                    );
                 }
                 list.into_any_element()
             }

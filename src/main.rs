@@ -580,6 +580,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) close_to_tray: bool,
     pub(crate) debug_logging: bool,
     pub(crate) auto_check_updates: bool,
+    pub(crate) auto_download_updates: bool,
     pub(crate) post_update_restart_prompt: bool,
     pub(crate) update_state: updater::UpdateState,
     pub(crate) diagnostics: registry::DiagnosticsSnapshot,
@@ -663,6 +664,7 @@ impl LynxMenuApp {
         let close_to_tray = config.close_to_tray;
         let debug_logging = config.debug_logging;
         let auto_check_updates = config.auto_check_updates;
+        let auto_download_updates = config.auto_download_updates;
         let theme_pref = config.theme;
         let menu_theme = config.menu_theme;
         let icon_pack = config.icon_pack;
@@ -795,9 +797,20 @@ impl LynxMenuApp {
                     },
                     cx,
                 );
+                let weak_install = weak_warm.clone();
+                popup_menu::set_install_update_callback(
+                    &handle,
+                    move |cx| {
+                        let _ = weak_install.update(cx, |app, cx| {
+                            app.install_ready_update(cx);
+                        });
+                    },
+                    cx,
+                );
                 popup_menu::sync_popup_theme(&handle, cx);
                 let _ = weak_warm.update(cx, |app, cx| {
                     app.popup_window = Some(handle);
+                    app.sync_popup_update_ready(cx);
                     cx.notify();
                 });
             },
@@ -1104,8 +1117,21 @@ impl LynxMenuApp {
                             {
                                 return;
                             }
+                            if app
+                                .update_state
+                                .ready_info()
+                                .is_some_and(|r| r.version == info.version)
+                            {
+                                return;
+                            }
                             if !app.update_state.is_busy() {
-                                app.update_state = updater::UpdateState::Available(info);
+                                let auto_dl =
+                                    app.auto_download_updates && info.can_auto_install();
+                                app.update_state = updater::UpdateState::Available(info.clone());
+                                app.sync_popup_update_ready(cx);
+                                if auto_dl {
+                                    app.start_update_download(info, false, cx);
+                                }
                                 cx.notify();
                             }
                         });
@@ -1215,6 +1241,7 @@ impl LynxMenuApp {
             close_to_tray,
             debug_logging,
             auto_check_updates,
+            auto_download_updates,
             post_update_restart_prompt,
             update_state: updater::initial_state(),
             diagnostics,
@@ -1488,6 +1515,13 @@ impl LynxMenuApp {
             mnemonic: None,
         };
 
+        let ready_ver = self
+            .update_state
+            .ready_info()
+            .filter(|info| {
+                self.config.skipped_update_version.as_deref() != Some(info.version.as_str())
+            })
+            .map(|info| info.version.clone());
         let available_ver = self
             .update_state
             .available_info()
@@ -1501,7 +1535,13 @@ impl LynxMenuApp {
             item(0, self.language.fmt_status_line(status), true),
             MenuEntry::Separator,
         ];
-        if let Some(ver) = available_ver {
+        if let Some(ver) = ready_ver {
+            items.push(item(
+                ID_UPDATE_AVAILABLE,
+                format!("{} (v{ver}) — {}", s.tray_update_ready, s.update_install_now_btn),
+                false,
+            ));
+        } else if let Some(ver) = available_ver {
             items.push(item(
                 ID_UPDATE_AVAILABLE,
                 format!("{} (v{ver})", s.tray_update_available),
@@ -1547,13 +1587,17 @@ impl LynxMenuApp {
                 ID_TOGGLE if app.installed => app.toggle_enabled(!app.enabled, cx),
                 ID_RESTART => app.restart_explorer(None, cx),
                 ID_UPDATE_AVAILABLE => {
-                    app.window_visible = true;
-                    app.active_page = ui::AppPage::Integration;
-                    app.diagnostics = registry::collect_diagnostics();
-                    app.sync_blocked_extension_rows();
-                    app.sync_profiling_state();
-                    cx.notify();
-                    show_main_window(app.main_window, app.main_hwnd_raw, cx);
+                    if app.update_state.ready_info().is_some() {
+                        app.install_ready_update(cx);
+                    } else {
+                        app.window_visible = true;
+                        app.active_page = ui::AppPage::Integration;
+                        app.diagnostics = registry::collect_diagnostics();
+                        app.sync_blocked_extension_rows();
+                        app.sync_profiling_state();
+                        cx.notify();
+                        show_main_window(app.main_window, app.main_hwnd_raw, cx);
+                    }
                 }
                 ID_CHECK_UPDATES => {
                     app.window_visible = true;
@@ -3109,6 +3153,19 @@ impl LynxMenuApp {
         }
     }
 
+    pub(crate) fn sync_popup_update_ready(&self, cx: &mut App) {
+        if let Some(handle) = self.popup_window.as_ref() {
+            let ready_ver = self
+                .update_state
+                .ready_info()
+                .filter(|info| {
+                    self.config.skipped_update_version.as_deref() != Some(info.version.as_str())
+                })
+                .map(|info| info.version.clone());
+            popup_menu::set_ready_update(handle, ready_ver, cx);
+        }
+    }
+
     pub(crate) fn toggle_auto_check_updates(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.auto_check_updates = enabled;
         self.config.auto_check_updates = enabled;
@@ -3118,12 +3175,36 @@ impl LynxMenuApp {
         cx.notify();
     }
 
+    pub(crate) fn toggle_auto_download_updates(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.auto_download_updates = enabled;
+        self.config.auto_download_updates = enabled;
+        if let Err(err) = self.config.save() {
+            self.hook_error = Some(err);
+        }
+        if enabled
+            && let updater::UpdateState::Available(info) = &self.update_state
+            && info.can_auto_install()
+        {
+            self.start_update_download(info.clone(), false, cx);
+            return;
+        }
+        cx.notify();
+    }
+
     pub(crate) fn skip_update_version(&mut self, version: String, cx: &mut Context<Self>) {
+        if self
+            .update_state
+            .ready_info()
+            .is_some_and(|info| info.version == version)
+        {
+            updater::cleanup_temp_updates();
+        }
         self.config.skipped_update_version = Some(version);
         if let Err(err) = self.config.save() {
             self.hook_error = Some(err);
         }
         self.update_state = updater::UpdateState::Idle;
+        self.sync_popup_update_ready(cx);
         cx.notify();
     }
 
@@ -3135,7 +3216,16 @@ impl LynxMenuApp {
         if self.update_state.is_busy() {
             return;
         }
+        let already_ready = match &self.update_state {
+            updater::UpdateState::ReadyToInstall {
+                info,
+                installer_path,
+                sha256,
+            } => Some((info.clone(), installer_path.clone(), sha256.clone())),
+            _ => None,
+        };
         self.update_state = updater::UpdateState::Checking;
+        self.sync_popup_update_ready(cx);
         cx.notify();
 
         let main_window = self.main_window;
@@ -3153,7 +3243,21 @@ impl LynxMenuApp {
                             let _ = app.config.save();
                         }
                         let ver = info.version.clone();
-                        app.update_state = updater::UpdateState::Available(info);
+                        let keep_ready = already_ready.filter(|(r, path, _)| {
+                            r.version == info.version && path.exists()
+                        });
+                        let start_bg_dl = if let Some((_, installer_path, sha256)) = keep_ready {
+                            app.update_state = updater::UpdateState::ReadyToInstall {
+                                info: info.clone(),
+                                installer_path,
+                                sha256,
+                            };
+                            false
+                        } else {
+                            app.update_state = updater::UpdateState::Available(info.clone());
+                            app.auto_download_updates && info.can_auto_install()
+                        };
+                        app.sync_popup_update_ready(cx);
                         if manual {
                             let _ = main_window.update(cx, |_, window, cx| {
                                 window.push_notification(
@@ -3166,9 +3270,17 @@ impl LynxMenuApp {
                                 );
                             });
                         }
+                        app._update_action_task = None;
+                        if start_bg_dl {
+                            app.start_update_download(info, false, cx);
+                        }
+                        cx.notify();
+                        return;
                     }
                     Ok(None) => {
+                        updater::cleanup_temp_updates();
                         app.update_state = updater::UpdateState::UpToDate;
+                        app.sync_popup_update_ready(cx);
                         if manual {
                             let _ = main_window.update(cx, |_, window, cx| {
                                 window.push_notification(
@@ -3184,6 +3296,7 @@ impl LynxMenuApp {
                             message: err,
                             release_url: Some(updater::RELEASES_PAGE_URL.to_string()),
                         };
+                        app.sync_popup_update_ready(cx);
                     }
                 }
                 app._update_action_task = None;
@@ -3193,9 +3306,62 @@ impl LynxMenuApp {
         self._update_action_task = Some(task);
     }
 
+    pub(crate) fn install_ready_update(&mut self, cx: &mut Context<Self>) {
+        let updater::UpdateState::ReadyToInstall {
+            info,
+            installer_path,
+            sha256,
+        } = self.update_state.clone()
+        else {
+            return;
+        };
+        let auto_startup = self.auto_startup;
+        let path_bg = installer_path.clone();
+        let sha_bg = sha256.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let launch_res = cx
+                .background_executor()
+                .spawn(async move {
+                    if !updater::verify_ready_installer(&path_bg, &sha_bg) {
+                        return Ok(false);
+                    }
+                    updater::launch_silent_update(&path_bg, auto_startup).map(|()| true)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match launch_res {
+                Ok(true) => app.quit_app(cx),
+                Ok(false) => {
+                    // File was deleted or altered since auto-download; re-download cleanly.
+                    app.update_state = updater::UpdateState::Available(info.clone());
+                    app.sync_popup_update_ready(cx);
+                    app.start_update_download(info, true, cx);
+                }
+                Err(err) => {
+                    app.update_state = updater::UpdateState::Error {
+                        message: err,
+                        release_url: Some(info.html_url.clone()),
+                    };
+                    app.sync_popup_update_ready(cx);
+                    app._update_action_task = None;
+                    cx.notify();
+                }
+            });
+        });
+        self._update_action_task = Some(task);
+    }
+
     pub(crate) fn download_and_install_update(
         &mut self,
         info: updater::ReleaseInfo,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_update_download(info, true, cx);
+    }
+
+    fn start_update_download(
+        &mut self,
+        info: updater::ReleaseInfo,
+        install_when_ready: bool,
         cx: &mut Context<Self>,
     ) {
         if matches!(
@@ -3207,7 +3373,7 @@ impl LynxMenuApp {
         enum DownloadMsg {
             Progress(u64, Option<u64>),
             Verifying,
-            Done(Result<(), String>),
+            Done(Result<(std::path::PathBuf, String), String>),
         }
 
         let (tx, rx) = async_channel::unbounded::<DownloadMsg>();
@@ -3219,6 +3385,7 @@ impl LynxMenuApp {
             downloaded: 0,
             total: info.setup_size,
         };
+        self.sync_popup_update_ready(cx);
         cx.notify();
 
         let _ = std::thread::Builder::new()
@@ -3258,7 +3425,12 @@ impl LynxMenuApp {
                         let _ = tx_ver.send_blocking(DownloadMsg::Verifying);
                     },
                 )
-                .and_then(|path| updater::launch_silent_update(&path, auto_startup));
+                .and_then(|(path, sha256)| {
+                    if install_when_ready {
+                        updater::launch_silent_update(&path, auto_startup)?;
+                    }
+                    Ok((path, sha256))
+                });
                 let _ = tx.send_blocking(DownloadMsg::Done(res));
             });
 
@@ -3278,15 +3450,32 @@ impl LynxMenuApp {
                         app.update_state = updater::UpdateState::Verifying { info: info.clone() };
                         cx.notify();
                     }
-                    DownloadMsg::Done(Ok(())) => {
-                        app.quit_app(cx);
+                    DownloadMsg::Done(Ok((installer_path, sha256))) => {
+                        app._update_action_task = None;
+                        if install_when_ready {
+                            app.quit_app(cx);
+                        } else {
+                            app.update_state = updater::UpdateState::ReadyToInstall {
+                                info: info.clone(),
+                                installer_path,
+                                sha256,
+                            };
+                            app.sync_popup_update_ready(cx);
+                            cx.notify();
+                        }
                     }
                     DownloadMsg::Done(Err(err)) => {
-                        app.update_state = updater::UpdateState::Error {
-                            message: err,
-                            release_url: Some(release_url.clone()),
-                        };
                         app._update_action_task = None;
+                        if install_when_ready {
+                            app.update_state = updater::UpdateState::Error {
+                                message: err,
+                                release_url: Some(release_url.clone()),
+                            };
+                        } else {
+                            // Keep background auto-download failures quiet; user can retry manually.
+                            app.update_state = updater::UpdateState::Available(info.clone());
+                        }
+                        app.sync_popup_update_ready(cx);
                         cx.notify();
                     }
                 });
@@ -3456,6 +3645,7 @@ impl LynxMenuApp {
             .store(self.config.close_to_tray, Ordering::Release);
         self.debug_logging = self.config.debug_logging;
         self.auto_check_updates = self.config.auto_check_updates;
+        self.auto_download_updates = self.config.auto_download_updates;
         self.tray.update_status(self.installed, self.enabled);
         taskbar_menu::set_active(self.installed && self.enabled && self.taskbar_menus);
         taskbar_menu::set_notification_center_active(

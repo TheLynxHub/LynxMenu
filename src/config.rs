@@ -751,6 +751,8 @@ pub struct Config {
     pub debug_logging: bool,
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
+    #[serde(default = "default_true")]
+    pub auto_download_updates: bool,
     #[serde(default)]
     pub skipped_update_version: Option<String>,
     #[serde(default)]
@@ -793,6 +795,7 @@ impl Default for Config {
             close_to_tray: true,
             debug_logging: false,
             auto_check_updates: true,
+            auto_download_updates: true,
             skipped_update_version: None,
             settings_window_size: None,
             active_profile: "default".to_string(),
@@ -957,6 +960,7 @@ impl Config {
         self.close_to_tray = defaults.close_to_tray;
         self.debug_logging = defaults.debug_logging;
         self.auto_check_updates = defaults.auto_check_updates;
+        self.auto_download_updates = defaults.auto_download_updates;
         self.skipped_update_version = defaults.skipped_update_version;
         self.save()
     }

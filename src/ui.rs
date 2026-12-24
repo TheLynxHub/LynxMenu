@@ -314,9 +314,55 @@ fn render_main_pane(
         })
         .read(cx)
         .clone();
+    let ready_update_banner = (page != AppPage::Integration)
+        .then(|| {
+            app.update_state
+                .ready_info()
+                .filter(|info| {
+                    app.config.skipped_update_version.as_deref() != Some(info.version.as_str())
+                })
+                .map(|info| info.version.clone())
+        })
+        .flatten();
     let theme = cx.theme();
     let hero = HeroTokens::for_theme(theme);
     let pane_bg = window_surface_bg(theme, app.window_opacity, 0.84);
+    let card_alpha = card_surface_alpha(theme, app.window_opacity);
+    let ready_banner_el = ready_update_banner.map(|ver| {
+        HeroAlert::accent(
+            "settings-update-ready-banner",
+            format!("v{} → v{ver} · {}", updater::APP_VERSION, s.update_ready_desc),
+        )
+        .title(s.update_ready_title)
+        .icon(IconName::Download)
+        .surface_opacity(card_alpha)
+        .action(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .when(rtl, |r| r.flex_row_reverse())
+                .child(
+                    HeroButton::new("banner-view-update")
+                        .ghost()
+                        .sm()
+                        .label(s.update_release_notes_title)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.select_page(AppPage::Integration, cx);
+                        })),
+                )
+                .child(
+                    HeroButton::new("banner-install-update")
+                        .primary()
+                        .sm()
+                        .icon(IconName::RefreshCw)
+                        .label(s.update_install_now_btn)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.install_ready_update(cx);
+                        })),
+                ),
+        )
+        .into_any_element()
+    });
     v_flex()
         .flex_1()
         .min_w_0()
@@ -383,6 +429,7 @@ fn render_main_pane(
                                 .px_6()
                                 .py_5()
                                 .gap_6()
+                                .when_some(ready_banner_el, |col, banner| col.child(banner))
                                 .child(page_body);
                             if !reduce_motion {
                                 page_container
@@ -3080,6 +3127,7 @@ fn render_updates_card(
         updater::UpdateState::Available(_) => s.update_status_available.to_string(),
         updater::UpdateState::Downloading { .. } => s.update_status_downloading.to_string(),
         updater::UpdateState::Verifying { .. } => s.update_status_verifying.to_string(),
+        updater::UpdateState::ReadyToInstall { .. } => s.update_status_ready.to_string(),
         updater::UpdateState::Error { .. } => s.update_error_title.to_string(),
     };
 
@@ -3108,10 +3156,10 @@ fn render_updates_card(
     ];
 
     if let Some(info) = app.update_state.available_info().cloned() {
-        let can_auto_install = info.setup_url.is_some()
-            && (info.sha256.is_some() || info.sha256_url.is_some());
+        let can_auto_install = info.can_auto_install();
         let is_downloading = matches!(app.update_state, updater::UpdateState::Downloading { .. });
         let is_verifying = matches!(app.update_state, updater::UpdateState::Verifying { .. });
+        let is_ready = matches!(app.update_state, updater::UpdateState::ReadyToInstall { .. });
         let mut meta_parts = Vec::new();
         if let Some(date) = &info.published_date {
             meta_parts.push(date.clone());
@@ -3168,6 +3216,12 @@ fn render_updates_card(
                     .color(HeroProgressColor::Success)
                     .label(s.update_status_verifying)
                     .sm()
+                    .into_any_element(),
+            ),
+            updater::UpdateState::ReadyToInstall { .. } => Some(
+                HeroAlert::success("update-ready-card-alert", s.update_ready_desc)
+                    .title(s.update_ready_title)
+                    .surface_opacity(card_surface_alpha(theme, app.window_opacity))
                     .into_any_element(),
             ),
             _ => None,
@@ -3293,20 +3347,32 @@ fn render_updates_card(
                         .flex_wrap()
                         .gap_2()
                         .when(rtl, |r| r.flex_row_reverse())
-                        .when(can_auto_install, |r| {
+                        .when(can_auto_install || is_ready, |r| {
                             r.child(
                                 HeroButton::new("download-install-update")
                                     .primary()
                                     .sm()
-                                    .icon(IconName::Download)
+                                    .icon(if is_ready {
+                                        IconName::RefreshCw
+                                    } else {
+                                        IconName::Download
+                                    })
                                     .loading(is_downloading || is_verifying)
                                     .disabled(is_downloading || is_verifying)
-                                    .label(s.update_download_install_btn)
+                                    .label(if is_ready {
+                                        s.update_install_now_btn
+                                    } else {
+                                        s.update_download_install_btn
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.download_and_install_update(
-                                            info_install.clone(),
-                                            cx,
-                                        );
+                                        if is_ready {
+                                            this.install_ready_update(cx);
+                                        } else {
+                                            this.download_and_install_update(
+                                                info_install.clone(),
+                                                cx,
+                                            );
+                                        }
                                     })),
                             )
                         })
@@ -3400,6 +3466,21 @@ fn render_updates_card(
                 .checked(app.auto_check_updates)
                 .on_change(cx.listener(|this, next, _, cx| {
                     this.toggle_auto_check_updates(*next, cx);
+                })),
+            theme,
+            rtl,
+        )
+        .into_any_element(),
+    );
+
+    rows.push(
+        setting_row(
+            s.update_auto_download_title,
+            s.update_auto_download_desc,
+            HeroSwitch::new("auto-download-updates")
+                .checked(app.auto_download_updates)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_auto_download_updates(*next, cx);
                 })),
             theme,
             rtl,

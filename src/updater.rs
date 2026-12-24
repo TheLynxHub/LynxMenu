@@ -70,6 +70,13 @@ pub struct ReleaseInfo {
     pub sha256_url: Option<String>,
 }
 
+impl ReleaseInfo {
+    /// Returns `true` when this release ships a setup installer and a SHA-256 checksum source.
+    pub fn can_auto_install(&self) -> bool {
+        self.setup_url.is_some() && (self.sha256.is_some() || self.sha256_url.is_some())
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub enum UpdateState {
     #[default]
@@ -85,6 +92,11 @@ pub enum UpdateState {
     Verifying {
         info: ReleaseInfo,
     },
+    ReadyToInstall {
+        info: ReleaseInfo,
+        installer_path: PathBuf,
+        sha256: String,
+    },
     Error {
         message: String,
         release_url: Option<String>,
@@ -96,7 +108,15 @@ impl UpdateState {
         match self {
             Self::Available(info)
             | Self::Downloading { info, .. }
-            | Self::Verifying { info } => Some(info),
+            | Self::Verifying { info }
+            | Self::ReadyToInstall { info, .. } => Some(info),
+            _ => None,
+        }
+    }
+
+    pub fn ready_info(&self) -> Option<&ReleaseInfo> {
+        match self {
+            Self::ReadyToInstall { info, .. } => Some(info),
             _ => None,
         }
     }
@@ -1055,12 +1075,12 @@ fn resolve_expected_sha256(info: &ReleaseInfo) -> Result<String, String> {
 }
 
 /// Streams the release setup installer to `%TEMP%\LynxMenu-Update\`, verifies its SHA-256 digest,
-/// and returns the verified local installer path. Blocks installation if checksum is missing/invalid.
+/// and returns the verified local installer path and digest. Blocks installation if checksum is missing/invalid.
 pub fn download_and_verify_installer(
     info: &ReleaseInfo,
     mut on_progress: impl FnMut(u64, Option<u64>),
     on_verifying: impl FnOnce(),
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, String), String> {
     let setup_url = info.setup_url.as_deref().ok_or_else(|| {
         format!(
             "Release v{} does not attach {}.",
@@ -1142,7 +1162,14 @@ pub fn download_and_verify_installer(
     let _ = std::fs::remove_file(&final_path);
     std::fs::rename(&part_path, &final_path)
         .map_err(|e| format!("Failed to finalize verified installer: {e}"))?;
-    Ok(final_path)
+    Ok((final_path, actual_sha256))
+}
+
+/// Confirms a previously downloaded installer still exists and matches its verified SHA-256.
+pub fn verify_ready_installer(path: &Path, expected_sha256: &str) -> bool {
+    path.exists()
+        && sha256_file(path)
+            .is_ok_and(|actual| actual.eq_ignore_ascii_case(expected_sha256))
 }
 
 /// Returns `%TEMP%\LynxMenu-Update`.
@@ -1621,6 +1648,11 @@ pub fn initial_state() -> UpdateState {
                 total: Some(14_680_064),
             },
             "verifying" => UpdateState::Verifying { info },
+            "ready" => UpdateState::ReadyToInstall {
+                info,
+                installer_path: temp_update_dir().join("LynxMenu-0.2.0-Setup.exe"),
+                sha256: "0".repeat(64),
+            },
             "error" => UpdateState::Error {
                 message: "SHA-256 verification failed. The downloaded file was deleted for safety."
                     .to_string(),
@@ -1939,5 +1971,33 @@ This release switches from `LowDB` to **SQLite**.
         assert_eq!(cat.source.len(), 2);
         assert!(matches!(&cat.source[0], ReleaseEntry::Bullet { depth: 0, content } if content.text.starts_with("Full Changes:")));
         assert!(matches!(&cat.source[1], ReleaseEntry::Bullet { depth: 0, content } if content.text.starts_with("Source Point:")));
+    }
+
+    #[test]
+    fn ready_installer_verification_and_auto_install_flag() {
+        let mut info = ReleaseInfo {
+            version: "0.2.0".to_string(),
+            tag_name: "v0.2.0".to_string(),
+            html_url: RELEASES_PAGE_URL.to_string(),
+            published_date: None,
+            body: String::new(),
+            setup_url: None,
+            setup_size: None,
+            sha256: None,
+            sha256_url: None,
+        };
+        assert!(!info.can_auto_install());
+        info.setup_url = Some("https://example.com/setup.exe".to_string());
+        assert!(!info.can_auto_install());
+        info.sha256 = Some("0".repeat(64));
+        assert!(info.can_auto_install());
+
+        let tmp = std::env::temp_dir().join(format!("lynxmenu-ready-test-{}.bin", std::process::id()));
+        std::fs::write(&tmp, b"abc").unwrap();
+        let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(verify_ready_installer(&tmp, expected));
+        assert!(!verify_ready_installer(&tmp, &"0".repeat(64)));
+        std::fs::remove_file(&tmp).unwrap();
+        assert!(!verify_ready_installer(&tmp, expected));
     }
 }
