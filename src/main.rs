@@ -1043,11 +1043,15 @@ impl LynxMenuApp {
 
         let active_page = if post_update_restart_prompt {
             let s = language.strings();
-            window.push_notification(
-                Notification::warning(s.update_restart_explorer_desc)
-                    .title(s.update_restart_explorer_title),
-                cx,
-            );
+            // `gpui_kit::open_window` attaches `base::Root` (and its `WindowState`) after this
+            // constructor returns, so pushing synchronously panics before the window opens.
+            window.defer(cx, move |window, cx| {
+                window.push_notification(
+                    Notification::warning(s.update_restart_explorer_desc)
+                        .title(s.update_restart_explorer_title),
+                    cx,
+                );
+            });
             ui::AppPage::Integration
         } else {
             ui::AppPage::General
