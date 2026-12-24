@@ -1912,6 +1912,112 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         );
     }
 
+    let mut folder_size_rows = vec![
+        setting_row(
+            s.extra_folder_size_title,
+            s.extra_folder_size_desc,
+            HeroSwitch::new("extra-folder-size")
+                .checked(app.extra_features.folder_size)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_extra_folder_size(*next, cx);
+                })),
+            theme,
+            rtl,
+        )
+        .into_any_element(),
+    ];
+    if app.extra_features.folder_size {
+        folder_size_rows.push(
+            setting_row(
+                s.extra_select_style_title,
+                s.extra_folder_size_style_desc,
+                HeroTabs::new("extra-folder-size-style")
+                    .compact(true)
+                    .child(
+                        HeroTabItem::new("folder-size-style-submenu", s.select_style_submenu)
+                            .selected(
+                                app.extra_features.folder_size_style
+                                    == crate::config::SelectMenuStyle::Submenu,
+                            ),
+                    )
+                    .child(
+                        HeroTabItem::new("folder-size-style-inline", s.select_style_inline)
+                            .selected(
+                                app.extra_features.folder_size_style
+                                    == crate::config::SelectMenuStyle::Inline,
+                            ),
+                    )
+                    .on_select(cx.listener(|this, idx, _, cx| {
+                        let style = match idx {
+                            0 => crate::config::SelectMenuStyle::Submenu,
+                            1 => crate::config::SelectMenuStyle::Inline,
+                            _ => return,
+                        };
+                        this.set_extra_folder_size_style(style, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        folder_size_rows.push(
+            setting_row(
+                s.extra_folder_size_show_size_title,
+                "",
+                HeroSwitch::new("extra-folder-size-show-size")
+                    .checked(app.extra_features.folder_size_show_size)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_folder_size_show_size(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        folder_size_rows.push(
+            setting_row(
+                s.extra_folder_size_show_files_title,
+                "",
+                HeroSwitch::new("extra-folder-size-show-files")
+                    .checked(app.extra_features.folder_size_show_files)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_folder_size_show_files(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        folder_size_rows.push(
+            setting_row(
+                s.extra_folder_size_show_folders_title,
+                "",
+                HeroSwitch::new("extra-folder-size-show-folders")
+                    .checked(app.extra_features.folder_size_show_folders)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_folder_size_show_folders(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        folder_size_rows.push(
+            setting_row(
+                s.extra_folder_size_show_items_title,
+                "",
+                HeroSwitch::new("extra-folder-size-show-items")
+                    .checked(app.extra_features.folder_size_show_items)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_folder_size_show_items(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+    }
+
     let mut util_rows = vec![
         setting_row(
             s.extra_utils_title,
@@ -2792,6 +2898,13 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         .child(settings_card(
             s.card_extra_attr,
             attr_rows,
+            theme,
+            rtl,
+            app.window_opacity,
+        ))
+        .child(settings_card(
+            s.card_extra_folder_size,
+            folder_size_rows,
             theme,
             rtl,
             app.window_opacity,
@@ -4000,12 +4113,14 @@ fn setting_row_owned(
                         .text_color(hero.foreground)
                         .child(title),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(hero.muted)
-                        .child(description),
-                ),
+                .when(!description.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(hero.muted)
+                            .child(description),
+                    )
+                }),
         )
         .child(h_flex().flex_shrink_0().items_center().child(control))
 }

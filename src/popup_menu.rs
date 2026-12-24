@@ -616,6 +616,18 @@ pub fn apply_lazy_submenu(
     });
 }
 
+/// Replaces inline folder-size placeholder rows in the active root menu in-place.
+pub fn apply_folder_size_inline(
+    handle: &PopupWindow,
+    seq: u64,
+    entries: Vec<MenuEntry>,
+    cx: &mut App,
+) {
+    handle.update(cx, |coord, cx| {
+        coord.apply_folder_size_inline(seq, entries, cx);
+    });
+}
+
 /// Replaces the `Send to` (and optional `Compress to › ZIP file`) submenu once parallel discovery answers.
 pub fn apply_send_to_update(
     handle: &PopupWindow,
@@ -3215,6 +3227,9 @@ impl PopupCoordinator {
     }
 
     fn cancel_pending_reply(&mut self) {
+        if let SessionMode::Ready { seq, .. } = &self.mode {
+            crate::shell_menu::cancel_folder_size_scan(*seq);
+        }
         if let Some(reply) = self.reply.take() {
             let _ = reply.send(0);
         }
@@ -3326,6 +3341,11 @@ impl PopupCoordinator {
         let top_images = build_top_images(&mut self.icon_cache, &top_actions, cx);
         let images = build_level_images(&mut self.icon_cache, &ordered_items, cx);
 
+        self.lazy_submenus.clear();
+        self.lazy_requested.clear();
+        if let Some(norm) = crate::shell_menu::folder_size_lazy_label_in(&raw_items) {
+            self.lazy_submenus.insert(norm);
+        }
         self.edit_mode = false;
         self.ctrl_held = false;
         self.creating_submenu = false;
@@ -3384,8 +3404,35 @@ impl PopupCoordinator {
         lazy_submenus: Vec<String>,
         cx: &mut Context<Self>,
     ) {
+        let local_lazy_norm = crate::shell_menu::folder_size_lazy_label_in(&items);
+        let local_lazy_requested = local_lazy_norm
+            .as_deref()
+            .is_some_and(|n| self.lazy_requested.contains(n));
+        let local_lazy_children = if local_lazy_requested
+            && let Some(norm) = local_lazy_norm.as_deref()
+            && let SessionMode::Ready {
+                seq: current_seq,
+                levels,
+                ..
+            } = &self.mode
+            && *current_seq == seq
+            && let Some(root) = levels.first()
+        {
+            find_submenu_children_with_path(&root.raw_items, "", norm)
+                .map(|(_, c)| c.to_vec())
+                .filter(|c| !is_placeholder_only(c))
+        } else {
+            None
+        };
         self.lazy_submenus = lazy_submenus.into_iter().collect();
         self.lazy_requested.clear();
+        if let Some(norm) = local_lazy_norm.clone() {
+            if local_lazy_requested {
+                self.lazy_requested.insert(norm);
+            } else {
+                self.lazy_submenus.insert(norm);
+            }
+        }
         let next_ver_child = self.next_panel_version();
         let scroll_y = self.panel_scroll_y(0);
         let mut reposition_level0: Option<(i32, i32, i32, i32, f32)> = None;
@@ -3407,6 +3454,38 @@ impl PopupCoordinator {
         let raw_top_actions = top_actions;
         let top_actions = visible_top_actions(&raw_top_actions, &profile, edit_mode);
         let mut raw_items = items;
+        if let (Some(norm), Some(children)) = (local_lazy_norm.as_deref(), local_lazy_children.as_deref()) {
+            replace_placeholder_submenu_children(&mut raw_items, norm, children);
+        }
+        // Preserve already-resolved inline Folder size rows when shell hydration arrives.
+        if let SessionMode::Ready {
+            seq: current_seq,
+            levels,
+            ..
+        } = &self.mode
+            && *current_seq == seq
+            && let Some(root) = levels.first()
+        {
+            for existing in &root.raw_items {
+                if let MenuEntry::Item {
+                    id,
+                    disabled: false,
+                    ..
+                } = existing
+                    && (crate::shell_menu::CMD_FOLDER_SIZE_BYTES
+                        ..=crate::shell_menu::CMD_FOLDER_SIZE_ITEMS)
+                        .contains(id)
+                {
+                    for incoming in &mut raw_items {
+                        if let MenuEntry::Item { id: inc_id, .. } = incoming
+                            && *inc_id == *id
+                        {
+                            *incoming = existing.clone();
+                        }
+                    }
+                }
+            }
+        }
         // `--shell-host` skips scanning ShellNew (`is_host() == true`), so keep cached
         // file types visible inside `New ›` while Explorer's native submenu loads lazily.
         if self.lazy_submenus.contains("new") {
@@ -4001,6 +4080,99 @@ impl PopupCoordinator {
         }
         if let Some((lvl, x, y, w, h, scale)) = updated_open_child {
             self.queue_show_panel(lvl, x, y, w, h, scale, false, cx);
+        }
+    }
+
+    fn apply_folder_size_inline(
+        &mut self,
+        seq: u64,
+        updates: Vec<MenuEntry>,
+        cx: &mut Context<Self>,
+    ) {
+        if updates.is_empty() {
+            return;
+        }
+        fn replace_matching_items(target: &mut [MenuEntry], updates: &[MenuEntry]) -> bool {
+            let mut changed = false;
+            for entry in target.iter_mut() {
+                if let MenuEntry::Item { id, .. } = entry
+                    && let Some(next) = updates.iter().find(|u| {
+                        matches!(u, MenuEntry::Item { id: uid, .. } if uid == id)
+                    })
+                    && entry != next
+                {
+                    *entry = next.clone();
+                    changed = true;
+                }
+            }
+            changed
+        }
+        let next_ver = self.next_panel_version();
+        let menu_theme = self.menu_theme;
+        let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
+        let edit_mode = self.edit_mode;
+        let quick_bar_icon_only = self.quick_bar_icon_only;
+        let rebuild_for_layout = self.profile.has_layout_customizations() && self.drag_state.is_none();
+        let updated_raw;
+        let mut reposition_root: Option<(i32, i32, i32, i32, f32)> = None;
+        let mut changed = false;
+        {
+            let Self {
+                mode,
+                icon_cache,
+                profile,
+                ..
+            } = self;
+            let SessionMode::Ready {
+                seq: current_seq,
+                levels,
+                anchor,
+                ..
+            } = mode
+            else {
+                return;
+            };
+            if *current_seq != seq {
+                return;
+            }
+            let Some(root) = levels.first_mut() else {
+                return;
+            };
+            updated_raw = replace_matching_items(&mut root.raw_items, &updates);
+            if !rebuild_for_layout {
+                changed = replace_matching_items(&mut root.items, &updates) || updated_raw;
+                if changed {
+                    root.images = build_level_images(icon_cache, &root.items, cx);
+                    root.version = next_ver;
+                    let w = (estimate_width(
+                        &root.top_actions,
+                        &root.items,
+                        true,
+                        show_keycaps,
+                        menu_theme,
+                        edit_mode,
+                        quick_bar_icon_only,
+                        &profile.item_renames,
+                    ) * root.scale)
+                        .ceil() as i32;
+                    if w > root.rect.2 {
+                        let (rx, ry, _) =
+                            place_rect(anchor.0, anchor.1, w, root.rect.3, root.work, 0, None);
+                        root.rect = (rx, ry, w, root.rect.3);
+                        reposition_root = Some((rx, ry, w, root.rect.3, root.scale));
+                    }
+                }
+            }
+        }
+        if rebuild_for_layout && updated_raw {
+            self.rebuild_levels_from_raw(cx);
+            return;
+        }
+        if changed {
+            cx.notify();
+        }
+        if let Some((x, y, w, h, scale)) = reposition_root {
+            self.queue_show_panel(0, x, y, w, h, scale, false, cx);
         }
     }
 

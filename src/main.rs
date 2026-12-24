@@ -790,9 +790,14 @@ impl LynxMenuApp {
                     },
                     cx,
                 );
+                let weak_fill = weak_warm.clone();
                 popup_menu::set_fill_submenu_callback(
                     &handle,
-                    move |seq, norm_label, _| {
+                    move |seq, norm_label, cx| {
+                        if shell_menu::is_folder_size_submenu_label(&norm_label) {
+                            Self::spawn_folder_size_scan(seq, Some(norm_label), weak_fill.clone(), cx);
+                            return;
+                        }
                         backend_fill.fill_submenu(seq, norm_label);
                     },
                     cx,
@@ -1648,6 +1653,7 @@ impl LynxMenuApp {
             };
 
             let menu = shell_menu::build_instant_menu(&target, can_paste);
+            shell_menu::begin_folder_size_session(seq, &target);
             let cached_labels = menu.cached_labels;
             let (ui_reply_tx, ui_reply_rx) = mpsc::sync_channel::<u32>(1);
 
@@ -1681,6 +1687,12 @@ impl LynxMenuApp {
 
             if !started_ok {
                 return;
+            }
+            if shell_menu::is_folder_size_inline_enabled()
+                && shell_menu::has_folder_size_session(seq)
+            {
+                let weak_scan = weak.clone();
+                cx.update(|cx| Self::spawn_folder_size_scan(seq, None, weak_scan, cx));
             }
 
             // Execute immediately on the background thread once the user clicks, avoiding
@@ -2262,6 +2274,114 @@ impl LynxMenuApp {
         self.config.extra_features.file_attributes_size = next;
         let _ = self.config.save();
         self.sync_extra_file_attrs();
+        cx.notify();
+    }
+
+    fn spawn_folder_size_scan(
+        seq: u64,
+        norm_label: Option<String>,
+        weak_done: gpui_kit::WeakEntity<Self>,
+        cx: &mut App,
+    ) {
+        cx.spawn(async move |cx| {
+            let (tx, rx) = async_channel::bounded(1);
+            let _ = std::thread::Builder::new()
+                .name("lynxmenu-folder-size".into())
+                .spawn(move || {
+                    let children = shell_menu::compute_folder_size_entries(seq);
+                    let _ = tx.send_blocking(children);
+                });
+            if let Ok(Some(children)) = rx.recv().await {
+                let _ = weak_done.update(cx, |app, cx| {
+                    if let Some(handle) = app.popup_window.as_ref() {
+                        if let Some(label) = norm_label {
+                            popup_menu::apply_lazy_submenu(handle, seq, label, children, cx);
+                        } else {
+                            popup_menu::apply_folder_size_inline(handle, seq, children, cx);
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn sync_extra_folder_size(&self) {
+        shell_menu::set_extra_folder_size(
+            self.extra_features.folder_size,
+            self.extra_features.folder_size_style,
+            self.extra_features.folder_size_show_size,
+            self.extra_features.folder_size_show_files,
+            self.extra_features.folder_size_show_folders,
+            self.extra_features.folder_size_show_items,
+        );
+    }
+
+    pub(crate) fn toggle_extra_folder_size(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.folder_size = next;
+        self.config.extra_features.folder_size = next;
+        let _ = self.config.save();
+        self.sync_extra_folder_size();
+        cx.notify();
+    }
+
+    pub(crate) fn set_extra_folder_size_style(
+        &mut self,
+        style: config::SelectMenuStyle,
+        cx: &mut Context<Self>,
+    ) {
+        self.extra_features.folder_size_style = style;
+        self.config.extra_features.folder_size_style = style;
+        let _ = self.config.save();
+        self.sync_extra_folder_size();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_folder_size_show_size(
+        &mut self,
+        next: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.extra_features.folder_size_show_size = next;
+        self.config.extra_features.folder_size_show_size = next;
+        let _ = self.config.save();
+        self.sync_extra_folder_size();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_folder_size_show_files(
+        &mut self,
+        next: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.extra_features.folder_size_show_files = next;
+        self.config.extra_features.folder_size_show_files = next;
+        let _ = self.config.save();
+        self.sync_extra_folder_size();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_folder_size_show_folders(
+        &mut self,
+        next: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.extra_features.folder_size_show_folders = next;
+        self.config.extra_features.folder_size_show_folders = next;
+        let _ = self.config.save();
+        self.sync_extra_folder_size();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_folder_size_show_items(
+        &mut self,
+        next: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.extra_features.folder_size_show_items = next;
+        self.config.extra_features.folder_size_show_items = next;
+        let _ = self.config.save();
+        self.sync_extra_folder_size();
         cx.notify();
     }
 
@@ -3648,6 +3768,7 @@ impl LynxMenuApp {
         shell_menu::set_extra_copy_relative_path(self.extra_features.copy_relative_path);
         shell_menu::set_extra_copy_file_hash(self.extra_features.copy_file_hash);
         shell_menu::set_extra_copy_file_contents(self.extra_features.copy_file_contents);
+        self.sync_extra_folder_size();
         self.start_in_tray = self.config.start_in_tray;
         self.close_to_tray = self.config.close_to_tray;
         self.close_to_tray_flag
@@ -3978,6 +4099,14 @@ fn main() {
     shell_menu::set_extra_copy_relative_path(cfg.extra_features.copy_relative_path);
     shell_menu::set_extra_copy_file_hash(cfg.extra_features.copy_file_hash);
     shell_menu::set_extra_copy_file_contents(cfg.extra_features.copy_file_contents);
+    shell_menu::set_extra_folder_size(
+        cfg.extra_features.folder_size,
+        cfg.extra_features.folder_size_style,
+        cfg.extra_features.folder_size_show_size,
+        cfg.extra_features.folder_size_show_files,
+        cfg.extra_features.folder_size_show_folders,
+        cfg.extra_features.folder_size_show_items,
+    );
     shell_menu::set_extra_quick_select(
         cfg.extra_features.quick_select,
         cfg.extra_features.quick_select_style,

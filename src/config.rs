@@ -681,6 +681,16 @@ pub struct ExtraFeatures {
     pub file_attributes_dates: bool,
     pub file_attributes_touch: bool,
     pub file_attributes_size: bool,
+    pub folder_size: bool,
+    pub folder_size_style: SelectMenuStyle,
+    #[serde(default = "default_true")]
+    pub folder_size_show_size: bool,
+    #[serde(default = "default_true")]
+    pub folder_size_show_files: bool,
+    #[serde(default = "default_true")]
+    pub folder_size_show_folders: bool,
+    #[serde(default = "default_true")]
+    pub folder_size_show_items: bool,
     pub quick_utilities: bool,
     pub util_change_ext: bool,
     pub util_new_templates: bool,
@@ -1669,6 +1679,12 @@ mod tests {
                 file_attributes_dates: true,
                 file_attributes_touch: true,
                 file_attributes_size: true,
+                folder_size: true,
+                folder_size_style: SelectMenuStyle::Submenu,
+                folder_size_show_size: true,
+                folder_size_show_files: true,
+                folder_size_show_folders: true,
+                folder_size_show_items: true,
                 quick_utilities: true,
                 util_change_ext: true,
                 util_new_templates: true,
@@ -1766,6 +1782,12 @@ mod tests {
         assert!(!loaded.extra_features.copy_relative_path);
         assert!(!loaded.extra_features.copy_file_hash);
         assert!(!loaded.extra_features.copy_file_contents);
+        assert!(!loaded.extra_features.folder_size);
+        assert_eq!(loaded.extra_features.folder_size_style, SelectMenuStyle::Submenu);
+        assert!(loaded.extra_features.folder_size_show_size);
+        assert!(loaded.extra_features.folder_size_show_files);
+        assert!(loaded.extra_features.folder_size_show_folders);
+        assert!(loaded.extra_features.folder_size_show_items);
         assert!(!loaded.extra_features.quick_select);
         assert_eq!(loaded.extra_features.quick_select_style, SelectMenuStyle::Submenu);
         assert!(!loaded.extra_features.quick_select_same_type);
