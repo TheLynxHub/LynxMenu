@@ -113,117 +113,119 @@ impl MenuMetrics {
     };
 
     const LYNX_STANDARD: Self = Self {
-        top_bar_height: 56.0,
-        row_height: 34.0,
-        sep_height: 9.0,
-        row_gap: 2.0,
-        menu_pad_y: 6.0,
-        row_margin_x: 6.0,
-        font_size: 13.5,
+        top_bar_height: TOP_BAR_HEIGHT,
+        row_height: ROW_HEIGHT,
+        sep_height: SEP_HEIGHT,
+        row_gap: ROW_GAP,
+        menu_pad_y: MENU_PAD_Y,
+        row_margin_x: ROW_MARGIN_X,
+        font_size: 14.0,
         item_radius: crate::ui_tweaks::LYNX_POPUP_ITEM_RADIUS_PX,
         tile_radius: crate::ui_tweaks::LYNX_POPUP_ITEM_RADIUS_PX,
         submenu_overlap: -4.0,
     };
 
     const LYNX_COMPACT: Self = Self {
-        top_bar_height: 48.0,
-        row_height: 28.0,
-        sep_height: 7.0,
+        top_bar_height: 46.0,
+        row_height: 25.0,
+        sep_height: SEP_HEIGHT,
         row_gap: 1.0,
-        menu_pad_y: 4.0,
-        row_margin_x: 4.0,
-        font_size: 12.5,
+        menu_pad_y: 3.0,
+        row_margin_x: ROW_MARGIN_X,
+        font_size: 13.0,
         item_radius: crate::ui_tweaks::LYNX_POPUP_ITEM_RADIUS_COMPACT_PX,
         tile_radius: crate::ui_tweaks::LYNX_POPUP_ITEM_RADIUS_COMPACT_PX,
         submenu_overlap: -4.0,
     };
 
     const LIQUID_GLASS_STANDARD: Self = Self {
-        top_bar_height: 56.0,
-        row_height: 34.0,
-        sep_height: 9.0,
-        row_gap: 2.0,
-        menu_pad_y: 8.0,
-        row_margin_x: 8.0,
-        font_size: 13.5,
+        top_bar_height: TOP_BAR_HEIGHT,
+        row_height: ROW_HEIGHT,
+        sep_height: SEP_HEIGHT,
+        row_gap: ROW_GAP,
+        menu_pad_y: MENU_PAD_Y,
+        row_margin_x: ROW_MARGIN_X,
+        font_size: 14.0,
         item_radius: 9999.0,
         tile_radius: 14.0,
         submenu_overlap: -6.0,
     };
 
     const LIQUID_GLASS_COMPACT: Self = Self {
-        top_bar_height: 48.0,
-        row_height: 28.0,
-        sep_height: 7.0,
+        top_bar_height: 46.0,
+        row_height: 25.0,
+        sep_height: SEP_HEIGHT,
         row_gap: 1.0,
-        menu_pad_y: 6.0,
-        row_margin_x: 6.0,
-        font_size: 12.5,
+        menu_pad_y: 3.0,
+        row_margin_x: ROW_MARGIN_X,
+        font_size: 13.0,
         item_radius: 9999.0,
         tile_radius: 11.0,
         submenu_overlap: -6.0,
     };
 
     const SPATIAL_UI_STANDARD: Self = Self {
-        top_bar_height: 58.0,
-        row_height: 35.0,
-        sep_height: 9.0,
-        row_gap: 2.0,
-        menu_pad_y: 8.0,
-        row_margin_x: 8.0,
-        font_size: 13.5,
+        top_bar_height: TOP_BAR_HEIGHT,
+        row_height: ROW_HEIGHT,
+        sep_height: SEP_HEIGHT,
+        row_gap: ROW_GAP,
+        // Extra 2px clears the 24px rounded visionOS specular rim.
+        menu_pad_y: 6.0,
+        row_margin_x: 6.0,
+        font_size: 14.0,
         item_radius: 9999.0,
         tile_radius: 15.0,
         submenu_overlap: -7.0,
     };
 
     const SPATIAL_UI_COMPACT: Self = Self {
-        top_bar_height: 48.0,
-        row_height: 29.0,
-        sep_height: 7.0,
+        top_bar_height: 46.0,
+        row_height: 25.0,
+        sep_height: SEP_HEIGHT,
         row_gap: 1.0,
-        menu_pad_y: 6.0,
-        row_margin_x: 6.0,
-        font_size: 12.5,
+        menu_pad_y: 5.0,
+        row_margin_x: 5.0,
+        font_size: 13.0,
         item_radius: 9999.0,
         tile_radius: 12.0,
         submenu_overlap: -6.0,
     };
 
     const M3_EXPRESSIVE_STANDARD: Self = Self {
-        top_bar_height: 60.0,
-        row_height: 35.0,
-        sep_height: 10.0,
-        row_gap: 2.0,
-        menu_pad_y: 8.0,
-        row_margin_x: 8.0,
+        top_bar_height: TOP_BAR_HEIGHT,
+        row_height: ROW_HEIGHT,
+        sep_height: SEP_HEIGHT,
+        row_gap: ROW_GAP,
+        menu_pad_y: MENU_PAD_Y,
+        row_margin_x: ROW_MARGIN_X,
         font_size: 14.0,
-        item_radius: 18.0,
-        tile_radius: 16.0,
+        item_radius: 15.0,
+        tile_radius: 14.0,
         submenu_overlap: -7.0,
     };
 
     const M3_EXPRESSIVE_COMPACT: Self = Self {
-        top_bar_height: 50.0,
-        row_height: 29.0,
-        sep_height: 8.0,
+        top_bar_height: 46.0,
+        row_height: 25.0,
+        sep_height: SEP_HEIGHT,
         row_gap: 1.0,
-        menu_pad_y: 6.0,
-        row_margin_x: 6.0,
+        menu_pad_y: 3.0,
+        row_margin_x: ROW_MARGIN_X,
         font_size: 13.0,
-        item_radius: 15.0,
-        tile_radius: 13.0,
+        item_radius: 12.5,
+        tile_radius: 12.0,
         submenu_overlap: -6.0,
     };
 
     const BENTO_GRID_STANDARD: Self = Self {
-        top_bar_height: 54.0,
-        row_height: 32.0,
-        sep_height: 10.0,
-        row_gap: 2.0,
-        menu_pad_y: 11.0,
-        row_margin_x: 7.0,
-        font_size: 13.5,
+        top_bar_height: TOP_BAR_HEIGHT,
+        row_height: ROW_HEIGHT,
+        sep_height: SEP_HEIGHT,
+        row_gap: ROW_GAP,
+        // Extra 2px per side accounts for Bento's outer tray and card 1px borders.
+        menu_pad_y: 6.0,
+        row_margin_x: ROW_MARGIN_X,
+        font_size: 14.0,
         item_radius: 8.0,
         tile_radius: crate::ui_tweaks::BENTO_CARD_RADIUS_PX,
         submenu_overlap: -7.0,
@@ -231,50 +233,51 @@ impl MenuMetrics {
 
     const BENTO_GRID_COMPACT: Self = Self {
         top_bar_height: 46.0,
-        row_height: 27.0,
-        sep_height: 8.0,
+        row_height: 25.0,
+        sep_height: SEP_HEIGHT,
         row_gap: 1.0,
-        menu_pad_y: 8.0,
-        row_margin_x: 5.0,
-        font_size: 12.5,
+        menu_pad_y: 5.0,
+        row_margin_x: ROW_MARGIN_X,
+        font_size: 13.0,
         item_radius: 7.0,
         tile_radius: 9.0,
         submenu_overlap: -6.0,
     };
 
     const MINIMALIST_STANDARD: Self = Self {
-        top_bar_height: 50.0,
-        row_height: 31.0,
-        sep_height: 9.0,
-        row_gap: 1.0,
-        menu_pad_y: 5.0,
-        row_margin_x: 5.0,
-        font_size: 13.5,
+        top_bar_height: TOP_BAR_HEIGHT,
+        row_height: ROW_HEIGHT,
+        sep_height: SEP_HEIGHT,
+        row_gap: ROW_GAP,
+        menu_pad_y: MENU_PAD_Y,
+        row_margin_x: ROW_MARGIN_X,
+        font_size: 14.0,
         item_radius: 4.0,
         tile_radius: 4.0,
         submenu_overlap: -2.0,
     };
 
     const MINIMALIST_COMPACT: Self = Self {
-        top_bar_height: 44.0,
-        row_height: 26.0,
-        sep_height: 7.0,
+        top_bar_height: 46.0,
+        row_height: 25.0,
+        sep_height: SEP_HEIGHT,
         row_gap: 1.0,
-        menu_pad_y: 4.0,
-        row_margin_x: 4.0,
-        font_size: 12.5,
+        menu_pad_y: 3.0,
+        row_margin_x: ROW_MARGIN_X,
+        font_size: 13.0,
         item_radius: 3.0,
         tile_radius: 3.0,
         submenu_overlap: -2.0,
     };
 
     const TERMINAL_MONO_STANDARD: Self = Self {
-        top_bar_height: 50.0,
-        row_height: 31.0,
-        sep_height: 9.0,
-        row_gap: 1.0,
-        menu_pad_y: 5.0,
-        row_margin_x: 5.0,
+        top_bar_height: TOP_BAR_HEIGHT,
+        row_height: ROW_HEIGHT,
+        sep_height: SEP_HEIGHT,
+        row_gap: ROW_GAP,
+        menu_pad_y: MENU_PAD_Y,
+        row_margin_x: ROW_MARGIN_X,
+        // Monospace glyphs match Segoe UI 14px optical height at 12.5px.
         font_size: 12.5,
         item_radius: 0.0,
         tile_radius: 0.0,
@@ -282,12 +285,12 @@ impl MenuMetrics {
     };
 
     const TERMINAL_MONO_COMPACT: Self = Self {
-        top_bar_height: 44.0,
-        row_height: 26.0,
-        sep_height: 7.0,
+        top_bar_height: 46.0,
+        row_height: 25.0,
+        sep_height: SEP_HEIGHT,
         row_gap: 1.0,
-        menu_pad_y: 4.0,
-        row_margin_x: 4.0,
+        menu_pad_y: 3.0,
+        row_margin_x: ROW_MARGIN_X,
         font_size: 11.5,
         item_radius: 0.0,
         tile_radius: 0.0,
@@ -316,6 +319,16 @@ impl MenuMetrics {
     }
 }
 const SUBMENU_OVERLAP: f32 = 2.0;
+
+/// `(tray_pad_y, card_gap, card_pad_y, quick_bar_h)` for Bento Grid cards.
+/// Keeps `2 * (card_pad_y + 1px border) + card_gap == sep_height + 2 * row_gap`.
+const fn bento_geometry(compact: bool) -> (f32, f32, f32, f32) {
+    if compact {
+        (3.0, 4.0, 1.5, 46.0)
+    } else {
+        (4.0, 5.0, 2.0, TOP_BAR_HEIGHT)
+    }
+}
 const SUBMENU_OPEN_DELAY_MS: u64 = crate::ui_tweaks::POPUP_SUBMENU_OPEN_DELAY_MS;
 const SUBMENU_CLOSE_DELAY_MS: u64 = crate::ui_tweaks::POPUP_SUBMENU_CLOSE_DELAY_MS;
 const MAX_ICON_CACHE: usize = 256;
@@ -1646,15 +1659,11 @@ fn estimate_width(
         w = w.max(top_actions.len() as f32 * 64.0 + 8.0);
     }
 
+    // Card wrappers in Bento need room for border + inner padding + chip; monospace glyphs are wider.
     let (theme_extra_x, base_char_w) = match menu_theme {
-        crate::config::MenuTheme::Windows11 => (0.0, 7.5),
-        crate::config::MenuTheme::Lynx => (8.0, 7.5),
-        crate::config::MenuTheme::LiquidGlass => (20.0, 7.5),
-        crate::config::MenuTheme::SpatialUi => (24.0, 7.6),
-        crate::config::MenuTheme::Material3Expressive => (28.0, 7.8),
-        crate::config::MenuTheme::BentoGrid => (24.0, 7.6),
-        crate::config::MenuTheme::Minimalist => (10.0, 7.5),
-        crate::config::MenuTheme::TerminalMono => (16.0, 8.2),
+        crate::config::MenuTheme::BentoGrid => (12.0, 7.5),
+        crate::config::MenuTheme::TerminalMono => (8.0, 8.2),
+        _ => (0.0, 7.5),
     };
     let char_w = if edit_mode { base_char_w + 0.5 } else { base_char_w };
     let leading_chrome = theme_extra_x
@@ -1727,12 +1736,8 @@ fn estimate_width(
     }
 
     let base_max_w = match menu_theme {
-        crate::config::MenuTheme::LiquidGlass => MAX_MENU_WIDTH + 16.0,
-        crate::config::MenuTheme::SpatialUi | crate::config::MenuTheme::BentoGrid => {
-            MAX_MENU_WIDTH + 24.0
-        }
-        crate::config::MenuTheme::Material3Expressive => MAX_MENU_WIDTH + 40.0,
-        crate::config::MenuTheme::TerminalMono => MAX_MENU_WIDTH + 48.0,
+        crate::config::MenuTheme::BentoGrid => MAX_MENU_WIDTH + 12.0,
+        crate::config::MenuTheme::TerminalMono => MAX_MENU_WIDTH + 16.0,
         _ => MAX_MENU_WIDTH,
     };
     let max_w = if edit_mode { base_max_w + 48.0 } else { base_max_w };
@@ -2159,10 +2164,7 @@ fn normal_row_slots(
     let mut logical_idx = 0usize;
 
     if menu_theme == crate::config::MenuTheme::BentoGrid {
-        let tray_pad_y = if compact { 4.0 } else { 6.0 };
-        let card_gap = if compact { 4.0 } else { 6.0 };
-        let card_pad_y = if compact { 2.0 } else { 3.0 };
-        let quick_bar_h = if compact { 51.0 } else { 60.0 };
+        let (tray_pad_y, card_gap, card_pad_y, quick_bar_h) = bento_geometry(compact);
         let mut y = tray_pad_y;
         if !bar_at_bottom && !top_actions.is_empty() {
             y += quick_bar_h + card_gap;
@@ -7345,9 +7347,8 @@ impl Render for MenuPanelView {
                     (Vec::new(), 0.0)
                 };
 
-                let bento_tray_pad_y = if compact { 4.0 } else { 6.0 };
-                let bento_card_gap = if compact { 4.0 } else { 6.0 };
-                let bento_card_pad_y = if compact { 2.0 } else { 3.0 };
+                let (bento_tray_pad_y, bento_card_gap, bento_card_pad_y, bento_quick_bar_h) =
+                    bento_geometry(compact);
                 let mut list = if is_bento {
                     v_flex()
                         .relative()
@@ -7369,19 +7370,19 @@ impl Render for MenuPanelView {
                     let mut bar = if is_bento {
                         h_flex()
                             .mx(px(metrics.row_margin_x))
-                            .h(px(if compact { 51.0 } else { 60.0 }))
-                            .gap(px(5.))
+                            .h(px(bento_quick_bar_h))
+                            .gap(px(4.))
                             .items_center()
                             .when(rtl, |this| this.flex_row_reverse())
                     } else if is_m3_expressive {
                         h_flex()
                             .mx(px(metrics.row_margin_x))
-                            .my(px(3.))
-                            .h(px(metrics.top_bar_height - 6.0))
-                            .px(px(5.))
-                            .py(px(4.))
+                            .my(px(2.))
+                            .h(px(metrics.top_bar_height - 4.0))
+                            .px(px(4.))
+                            .py(px(2.))
                             .gap(px(4.))
-                            .rounded(px(20.))
+                            .rounded(px(16.))
                             .bg(m3.surface_high)
                             .items_center()
                             .when(rtl, |this| this.flex_row_reverse())
@@ -7458,11 +7459,7 @@ impl Render for MenuPanelView {
                                     .child(icon_el)
                                     .child(
                                         div()
-                                            .text_size(if is_m3_expressive {
-                                                px(11.5)
-                                            } else {
-                                                px(11.)
-                                            })
+                                            .text_size(px(11.))
                                             .line_height(px(13.))
                                             .when(is_m3_expressive, |this| this.font_semibold())
                                             .when(use_medium_font, |this| this.font_medium())
@@ -7593,21 +7590,9 @@ impl Render for MenuPanelView {
                 let leading_layout = panel_leading_layout(&items);
                 let separate_check_gutter = leading_layout == LeadingLayout::CheckAndIcon;
                 let row_px = if leading_layout == LeadingLayout::None {
-                    if is_bento || is_minimalist || is_terminal {
-                        px(10.)
-                    } else if is_transparent_canvas {
-                        px(14.)
-                    } else {
-                        px(12.)
-                    }
+                    if is_bento { px(8.) } else { px(12.) }
                 } else if is_bento {
-                    px(8.)
-                } else if is_minimalist || is_terminal {
-                    px(9.)
-                } else if is_transparent_canvas {
-                    px(12.)
-                } else if is_modern {
-                    px(10.)
+                    px(4.)
                 } else {
                     px(8.)
                 };
@@ -7970,7 +7955,7 @@ impl Render for MenuPanelView {
                                 },
                                 icon_pack,
                                 solar_icon_style,
-                                if is_modern { px(13.) } else { px(12.) },
+                                px(12.),
                                 if is_open_sub || is_drop_into {
                                     check_fg
                                 } else {
@@ -8457,10 +8442,8 @@ impl Render for MenuPanelView {
                                     right = right.child(
                                         div()
                                             .flex_shrink_0()
-                                            .text_size(if is_rel_header || is_bento || is_terminal {
+                                            .text_size(if is_rel_header || is_terminal {
                                                 px(11.)
-                                            } else if is_modern {
-                                                px(11.5)
                                             } else {
                                                 px(12.)
                                             })
@@ -8742,7 +8725,7 @@ impl Render for MenuPanelView {
                                     },
                                     icon_pack,
                                     solar_icon_style,
-                                    if is_modern { px(13.) } else { px(12.) },
+                                    px(12.),
                                     if !can_open { disabled_fg } else { secondary_fg },
                                     None,
                                     cx,
@@ -8933,7 +8916,7 @@ impl Render for MenuPanelView {
                                 },
                                 icon_pack,
                                 solar_icon_style,
-                                if is_modern { px(13.) } else { px(12.) },
+                                px(12.),
                                 secondary_fg,
                                 None,
                                 cx,
@@ -8942,10 +8925,8 @@ impl Render for MenuPanelView {
                             ghost = ghost.child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(if is_bento || is_terminal {
+                                    .text_size(if is_terminal {
                                         px(11.)
-                                    } else if is_modern {
-                                        px(11.5)
                                     } else {
                                         px(12.)
                                     })
@@ -9529,11 +9510,13 @@ mod tests {
         assert!(dark.card.l > dark.tray.l);
         assert!(light.card.l > light.tray.l);
 
-        // Card-to-card chrome (4px + 6px gap + 4px) must match sep_height + 2 * row_gap.
-        let std = MenuMetrics::for_style(false, crate::config::MenuTheme::BentoGrid);
-        assert_eq!(std.sep_height + 2.0 * std.row_gap, 14.0);
-        let cmp = MenuMetrics::for_style(true, crate::config::MenuTheme::BentoGrid);
-        assert_eq!(cmp.sep_height + 2.0 * cmp.row_gap, 10.0);
+        // Card-to-card chrome (card_pad_y + 1px border + card_gap + 1px border + card_pad_y)
+        // must match sep_height + 2 * row_gap for both Standard and Compact densities.
+        for compact in [false, true] {
+            let m = MenuMetrics::for_style(compact, crate::config::MenuTheme::BentoGrid);
+            let (_, card_gap, card_pad_y, _) = bento_geometry(compact);
+            assert_eq!(card_pad_y * 2.0 + 2.0 + card_gap, m.sep_height + 2.0 * m.row_gap);
+        }
     }
 
     #[test]
@@ -9888,11 +9871,11 @@ mod tests {
         );
         assert_eq!(
             estimate_height(&[], &single_submenu, 500.0, MenuMetrics::LYNX_STANDARD),
-            46.0
+            38.0
         );
         assert_eq!(
             estimate_height(&[], &single_submenu, 500.0, MenuMetrics::LYNX_COMPACT),
-            36.0
+            31.0
         );
         assert_eq!(
             estimate_height(
@@ -9901,7 +9884,7 @@ mod tests {
                 500.0,
                 MenuMetrics::LIQUID_GLASS_STANDARD
             ),
-            50.0
+            38.0
         );
     }
 

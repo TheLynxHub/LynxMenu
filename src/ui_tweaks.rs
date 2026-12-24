@@ -64,14 +64,14 @@ pub const LYNX_POPUP_ITEM_RADIUS_PX: f32 = 8.0;
 /// Corner radius (px) for Lynx (HeroUI-inspired) context menu items in Compact density.
 pub const LYNX_POPUP_ITEM_RADIUS_COMPACT_PX: f32 = 7.0;
 
-/// Corner radius (px) for Material 3 Expressive popup menu container (concentric with 8px inset + pill rows).
-pub const M3_EXPRESSIVE_PANEL_RADIUS_PX: f32 = 24.0;
+/// Corner radius (px) for Material 3 Expressive popup menu container (concentric with 4px inset + 15px pill rows).
+pub const M3_EXPRESSIVE_PANEL_RADIUS_PX: f32 = 19.0;
 
-/// Corner radius (px) for the Bento Grid outer tray (concentric with 7px inset + 11px inner cards).
-pub const BENTO_TRAY_RADIUS_PX: f32 = 18.0;
+/// Corner radius (px) for the Bento Grid outer tray (concentric with 4px inset + 10px inner cards).
+pub const BENTO_TRAY_RADIUS_PX: f32 = 14.0;
 
 /// Corner radius (px) for each Bento Grid section card & quick-action tile module.
-pub const BENTO_CARD_RADIUS_PX: f32 = 11.0;
+pub const BENTO_CARD_RADIUS_PX: f32 = 10.0;
 
 /// Corner radius (px) for Minimalist / Calm UI popup frame (crisp, quiet architectural corners).
 pub const MINIMALIST_PANEL_RADIUS_PX: f32 = 6.0;
