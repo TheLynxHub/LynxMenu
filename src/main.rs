@@ -1918,6 +1918,14 @@ impl LynxMenuApp {
         cx.notify();
     }
 
+    pub(crate) fn toggle_extra_copy_relative_path(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.copy_relative_path = next;
+        self.config.extra_features.copy_relative_path = next;
+        let _ = self.config.save();
+        shell_menu::set_extra_copy_relative_path(next);
+        cx.notify();
+    }
+
     fn sync_extra_quick_select(&self) {
         shell_menu::set_extra_quick_select(
             self.extra_features.quick_select,
@@ -2907,6 +2915,7 @@ impl LynxMenuApp {
             self.extra_features.copy_path_default,
             self.extra_features.copy_path_dev_formats,
         );
+        shell_menu::set_extra_copy_relative_path(self.extra_features.copy_relative_path);
         self.start_in_tray = self.config.start_in_tray;
         self.close_to_tray = self.config.close_to_tray;
         self.close_to_tray_flag
@@ -3232,6 +3241,7 @@ fn main() {
         cfg.extra_features.copy_path_default,
         cfg.extra_features.copy_path_dev_formats,
     );
+    shell_menu::set_extra_copy_relative_path(cfg.extra_features.copy_relative_path);
     shell_menu::set_extra_quick_select(
         cfg.extra_features.quick_select,
         cfg.extra_features.quick_select_style,

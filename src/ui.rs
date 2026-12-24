@@ -1602,6 +1602,20 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
             .into_any_element(),
         );
     }
+    copy_path_rows.push(
+        setting_row(
+            s.extra_copy_relative_title,
+            s.extra_copy_relative_desc,
+            HeroSwitch::new("extra-copy-relative-path")
+                .checked(app.extra_features.copy_relative_path)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_extra_copy_relative_path(*next, cx);
+                })),
+            theme,
+            rtl,
+        )
+        .into_any_element(),
+    );
 
     let mut view_menu_rows = vec![
         setting_row(

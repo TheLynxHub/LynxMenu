@@ -1672,6 +1672,7 @@ fn estimate_width(
     for entry in entries {
         let needed = match entry {
             MenuEntry::Item {
+                id,
                 label,
                 shortcut,
                 mnemonic,
@@ -1680,6 +1681,11 @@ fn estimate_width(
                 let shown = crate::config::display_label_from(renames, label);
                 let rename_reset_w = if shown != label { 22.0 } else { 0.0 };
                 let trailing_w = if edit_mode { 44.0 + rename_reset_w } else { 0.0 };
+                let indent_w = if edit_mode {
+                    0.0
+                } else {
+                    crate::shell_menu::copy_relative_indent_px(*id)
+                };
                 let sc_w = if edit_mode {
                     0.0
                 } else {
@@ -1692,7 +1698,12 @@ fn estimate_width(
                 } else {
                     0.0
                 };
-                leading_chrome + trailing_w + shown.chars().count() as f32 * char_w + sc_w + cap_w
+                leading_chrome
+                    + indent_w
+                    + trailing_w
+                    + shown.chars().count() as f32 * char_w
+                    + sc_w
+                    + cap_w
             }
             MenuEntry::Submenu {
                 label, mnemonic, ..
@@ -6081,6 +6092,7 @@ fn match_shortcut_action(
             shortcut: Some(sc),
             ..
         } = entry
+            && !crate::shell_menu::is_copy_relative_cmd(*id)
             && keystroke_matches_shortcut(keystroke, sc)
         {
             return Some(*id);
@@ -8345,6 +8357,8 @@ impl Render for MenuPanelView {
                                 row.bg(transparent_black())
                             };
 
+                            let is_rel_header = id == crate::shell_menu::CMD_COPY_RELATIVE_HEADER;
+                            let rel_indent = crate::shell_menu::copy_relative_indent_px(id);
                             let shown_label = crate::config::display_label_from(&renames, &label);
                             let is_renamed = shown_label != label;
                             let display_mnemonic = (!is_renamed && (show_underline || show_accent))
@@ -8355,8 +8369,16 @@ impl Render for MenuPanelView {
                                 .flex_1()
                                 .min_w_0()
                                 .items_center()
+                                .when(rel_indent > 0.0 && !rtl, |this| this.pl(px(rel_indent)))
+                                .when(rel_indent > 0.0 && rtl, |this| this.pr(px(rel_indent)))
                                 .when(rtl, |this| this.flex_row_reverse());
-                            match leading_layout {
+                            if is_rel_header {
+                                left = left
+                                    .text_size(px(11.))
+                                    .text_color(secondary_fg)
+                                    .child(shown_label.to_string());
+                            } else {
+                                match leading_layout {
                                 LeadingLayout::None => {
                                     left = left.child(render_menu_label(shown_label, display_mnemonic, row_accent, rtl));
                                 }
@@ -8416,6 +8438,7 @@ impl Render for MenuPanelView {
                                         .child(render_menu_label(shown_label, display_mnemonic, row_accent, rtl));
                                 }
                             }
+                            }
 
                             let row = row.child(left);
                             let keycap_mnemonic = (!is_renamed && show_keycap).then_some(mnemonic).flatten();
@@ -8434,7 +8457,7 @@ impl Render for MenuPanelView {
                                     right = right.child(
                                         div()
                                             .flex_shrink_0()
-                                            .text_size(if is_bento || is_terminal {
+                                            .text_size(if is_rel_header || is_bento || is_terminal {
                                                 px(11.)
                                             } else if is_modern {
                                                 px(11.5)

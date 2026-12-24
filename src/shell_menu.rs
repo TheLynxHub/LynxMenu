@@ -21,8 +21,8 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
     FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_WRITE_ATTRIBUTES, GetFileAttributesExW, GetFileExInfoStandard, OPEN_EXISTING,
-    SetFileAttributesW, SetFileTime, WIN32_FILE_ATTRIBUTE_DATA,
+    FILE_WRITE_ATTRIBUTES, GetDriveTypeW, GetFileAttributesExW, GetFileExInfoStandard,
+    OPEN_EXISTING, SetFileAttributesW, SetFileTime, WIN32_FILE_ATTRIBUTE_DATA,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
@@ -210,6 +210,14 @@ pub const CMD_SEND_TO_END: u32 = 0x3FFF;
 pub const CMD_CACHED_EXT_BASE: u32 = 0x4000;
 pub const CMD_CACHED_EXT_END: u32 = 0x4FFF;
 
+// "Copy relative path" submenu (opt-in via Extra features).
+pub const CMD_COPY_RELATIVE_BASE: u32 = 0x5000;
+pub const CMD_COPY_RELATIVE_END: u32 = 0x50FF;
+pub const CMD_COPY_RELATIVE_PICK: u32 = 0x5100;
+pub const CMD_COPY_RELATIVE_HEADER: u32 = 0x5101;
+const MAX_RELATIVE_ANCESTORS: usize = 10;
+const RELATIVE_PREVIEW_MAX_CHARS: usize = 34;
+
 /// Any selected command ID `>= CMD_SHELL_EXT_BASE` maps to a live Windows `IContextMenu` item
 /// (`win32_id = id - CMD_SHELL_EXT_BASE`) held by the isolated `--shell-host` process.
 pub const CMD_SHELL_EXT_BASE: u32 = 0x10000;
@@ -265,6 +273,7 @@ static EXTRA_VIEW_TOGGLES: AtomicU8 = AtomicU8::new(0);
 static EXTRA_COPY_PATH_SUBMENU: AtomicBool = AtomicBool::new(false);
 static EXTRA_COPY_PATH_DEFAULT: AtomicU8 = AtomicU8::new(0);
 static EXTRA_COPY_PATH_DEV_FORMATS: AtomicBool = AtomicBool::new(false);
+static EXTRA_COPY_RELATIVE_PATH: AtomicBool = AtomicBool::new(false);
 static EXTRA_QUICK_SELECT: AtomicU8 = AtomicU8::new(0);
 static EXTRA_FILE_ATTRS: AtomicU8 = AtomicU8::new(0);
 static EXTRA_QUICK_UTILS: AtomicU8 = AtomicU8::new(0);
@@ -797,6 +806,25 @@ pub fn is_copy_path_submenu_enabled() -> bool {
 
 pub fn is_copy_path_submenu_label(label: &str) -> bool {
     crate::config::normalize_item_key(label) == "copy as path"
+}
+
+pub fn set_extra_copy_relative_path(enabled: bool) {
+    EXTRA_COPY_RELATIVE_PATH.store(enabled, Ordering::Release);
+}
+
+pub fn is_copy_relative_cmd(id: u32) -> bool {
+    (CMD_COPY_RELATIVE_BASE..=CMD_COPY_RELATIVE_END).contains(&id)
+        || id == CMD_COPY_RELATIVE_PICK
+        || id == CMD_COPY_RELATIVE_HEADER
+}
+
+/// Horizontal step (in logical px) used to indent both icon and label for each folder level.
+pub fn copy_relative_indent_px(id: u32) -> f32 {
+    if (CMD_COPY_RELATIVE_BASE..=CMD_COPY_RELATIVE_END).contains(&id) {
+        ((id - CMD_COPY_RELATIVE_BASE).min(6) as f32) * 12.0
+    } else {
+        0.0
+    }
 }
 
 fn active_copy_path_default() -> crate::config::CopyPathFormat {
@@ -1616,6 +1644,12 @@ fn build_menu_with_hoisted_mode(
         if let Some(go_to) = build_go_to_submenu_inner(go_to_opts, false, target.is_desktop) {
             entries.push(go_to);
         }
+        if EXTRA_COPY_RELATIVE_PATH.load(Ordering::Acquire)
+            && let Some(rel) =
+                build_copy_relative_submenu_inner(target, active_copy_path_default(), true)
+        {
+            entries.push(rel);
+        }
         entries.push(MenuEntry::Separator);
 
         if target.is_desktop {
@@ -1917,6 +1951,12 @@ fn build_menu_with_hoisted_mode(
     }
 
     if !single_drive {
+        if EXTRA_COPY_RELATIVE_PATH.load(Ordering::Acquire)
+            && let Some(rel) =
+                build_copy_relative_submenu_inner(target, active_copy_path_default(), true)
+        {
+            entries.push(rel);
+        }
         let sel_opts = QuickSelectOptions::from_bits(EXTRA_QUICK_SELECT.load(Ordering::Acquire));
         append_quick_select_item_entries(
             &mut entries,
@@ -2338,6 +2378,8 @@ pub fn execute_action(
         CMD_COPY => send_defview_cmd(target, FCIDM_SHVIEW_COPY),
         CMD_COPY_PATH => copy_paths_for_cmd(target, default_copy_path_cmd(active_copy_path_default())),
         CMD_COPY_PATH_QUOTED..=CMD_COPY_PATH_CD => copy_paths_for_cmd(target, id),
+        CMD_COPY_RELATIVE_BASE..=CMD_COPY_RELATIVE_END => copy_relative_for_index(target, id),
+        CMD_COPY_RELATIVE_PICK => pick_and_copy_relative_path(target),
         CMD_PASTE => send_defview_cmd(target, FCIDM_SHVIEW_PASTE),
         CMD_UNDO => send_explorer_cmd(target, FCIDM_SHVIEW_UNDO),
         CMD_RENAME => send_defview_cmd(target, FCIDM_SHVIEW_RENAME),
@@ -2797,6 +2839,351 @@ fn copy_paths_for_cmd(target: &ExplorerTarget, cmd: u32) {
     if let Some(text) = format_copy_paths(target, cmd) {
         set_clipboard_text(&text);
     }
+}
+
+fn copy_relative_targets(target: &ExplorerTarget) -> &[PathBuf] {
+    if target.selected.is_empty() {
+        std::slice::from_ref(&target.folder)
+    } else {
+        &target.selected
+    }
+}
+
+fn component_key(comp: std::path::Component<'_>) -> String {
+    comp.as_os_str().to_string_lossy().to_lowercase()
+}
+
+fn common_ancestor_dir(paths: &[PathBuf], is_bg_folder: bool) -> Option<PathBuf> {
+    if paths.is_empty() {
+        return None;
+    }
+    let parent_of = |p: &Path| -> Option<PathBuf> {
+        p.parent()
+            .filter(|par| !par.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+    };
+    let bases: Vec<PathBuf> = if is_bg_folder {
+        vec![parent_of(&paths[0])?]
+    } else {
+        let mut out = Vec::with_capacity(paths.len());
+        for p in paths {
+            out.push(parent_of(p)?);
+        }
+        out
+    };
+
+    let first_comps: Vec<_> = bases[0].components().collect();
+    if first_comps.is_empty()
+        || !first_comps
+            .iter()
+            .any(|c| matches!(c, std::path::Component::RootDir))
+    {
+        return None;
+    }
+    let mut shared_len = first_comps.len();
+    for other in &bases[1..] {
+        let other_comps: Vec<_> = other.components().collect();
+        let mut matched = 0;
+        for (a, b) in first_comps.iter().take(shared_len).zip(other_comps.iter()) {
+            if component_key(*a) == component_key(*b) {
+                matched += 1;
+            } else {
+                break;
+            }
+        }
+        shared_len = matched;
+        if shared_len == 0 {
+            return None;
+        }
+    }
+    let mut common = PathBuf::new();
+    for comp in first_comps.into_iter().take(shared_len) {
+        common.push(comp.as_os_str());
+    }
+    if !common
+        .components()
+        .any(|c| matches!(c, std::path::Component::RootDir))
+    {
+        return None;
+    }
+    Some(common)
+}
+
+fn relative_ancestor_bases(target: &ExplorerTarget) -> (Vec<PathBuf>, bool) {
+    let paths = copy_relative_targets(target);
+    let Some(deepest) = common_ancestor_dir(paths, target.selected.is_empty()) else {
+        return (Vec::new(), false);
+    };
+    let mut full: Vec<PathBuf> = deepest
+        .ancestors()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .collect();
+    full.reverse();
+    if full.len() <= MAX_RELATIVE_ANCESTORS {
+        (full, false)
+    } else {
+        let keep_tail = MAX_RELATIVE_ANCESTORS.saturating_sub(1);
+        let tail_start = full.len() - keep_tail;
+        let mut capped = Vec::with_capacity(MAX_RELATIVE_ANCESTORS);
+        capped.push(full[0].clone());
+        capped.extend(full[tail_start..].iter().cloned());
+        (capped, true)
+    }
+}
+
+fn relative_path_between(target: &Path, base_dir: &Path, forward_slashes: bool) -> String {
+    let sep = if forward_slashes { "/" } else { "\\" };
+    let t_comps: Vec<_> = target.components().collect();
+    let b_comps: Vec<_> = base_dir.components().collect();
+
+    let mut common = 0;
+    for (a, b) in t_comps.iter().zip(b_comps.iter()) {
+        if component_key(*a) == component_key(*b) {
+            common += 1;
+        } else {
+            break;
+        }
+    }
+    // Cross-drive or non-matching root: no relative path exists on Windows.
+    if common == 0 {
+        let s = target.to_string_lossy();
+        return if forward_slashes {
+            s.replace('\\', "/")
+        } else {
+            s.into_owned()
+        };
+    }
+
+    let mut parts = Vec::new();
+    for comp in &b_comps[common..] {
+        if !matches!(
+            comp,
+            std::path::Component::RootDir | std::path::Component::CurDir
+        ) {
+            parts.push("..".to_string());
+        }
+    }
+    for comp in &t_comps[common..] {
+        if !matches!(
+            comp,
+            std::path::Component::RootDir | std::path::Component::CurDir
+        ) {
+            parts.push(comp.as_os_str().to_string_lossy().into_owned());
+        }
+    }
+    if parts.is_empty() {
+        ".".to_string()
+    } else {
+        parts.join(sep)
+    }
+}
+
+fn format_relative_paths(
+    paths: &[PathBuf],
+    base_dir: &Path,
+    forward_slashes: bool,
+) -> Option<String> {
+    let lines: Vec<String> = paths
+        .iter()
+        .map(|p| relative_path_between(p, base_dir, forward_slashes))
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\r\n"))
+}
+
+fn format_relative_preview(
+    paths: &[PathBuf],
+    base_dir: &Path,
+    forward_slashes: bool,
+) -> String {
+    let sep = if forward_slashes { '/' } else { '\\' };
+    let first = relative_path_between(&paths[0], base_dir, forward_slashes);
+    let shortened = if first.chars().count() <= RELATIVE_PREVIEW_MAX_CHARS {
+        first
+    } else {
+        let parts: Vec<&str> = first.split(sep).collect();
+        if parts.len() >= 3 {
+            let head = parts[0];
+            let tail_two = format!("{}{sep}{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+            let with_two = format!("{head}{sep}…{sep}{tail_two}");
+            if with_two.chars().count() <= RELATIVE_PREVIEW_MAX_CHARS {
+                with_two
+            } else {
+                format!("{head}{sep}…{sep}{}", parts[parts.len() - 1])
+            }
+        } else {
+            let chars: Vec<char> = first.chars().collect();
+            let keep = RELATIVE_PREVIEW_MAX_CHARS.saturating_sub(1);
+            let head_len = keep / 3;
+            let tail_len = keep - head_len;
+            let head: String = chars[..head_len].iter().collect();
+            let tail: String = chars[chars.len() - tail_len..].iter().collect();
+            format!("{head}…{tail}")
+        }
+    };
+    if paths.len() > 1 {
+        format!("{shortened} (+{})", paths.len() - 1)
+    } else {
+        shortened
+    }
+}
+
+fn is_local_drive_for_git_probe(root: &Path) -> bool {
+    let s = root.to_string_lossy();
+    // Skip UNC paths (`\\server\share`) and verbatim UNC (`\\?\UNC\...`).
+    if (s.starts_with(r"\\") && !s.starts_with(r"\\?\"))
+        || s.to_ascii_lowercase().starts_with(r"\\?\unc\")
+    {
+        return false;
+    }
+    let mut normalized = s.into_owned();
+    if !normalized.ends_with('\\') {
+        normalized.push('\\');
+    }
+    let wide = wide_null(&normalized);
+    // DRIVE_REMOVABLE = 2, DRIVE_FIXED = 3, DRIVE_RAMDISK = 6.
+    matches!(unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) }, 2 | 3 | 6)
+}
+
+fn ancestor_display_name(dir: &Path, is_root: bool) -> String {
+    if is_root {
+        let s = dir.to_string_lossy().into_owned();
+        if s.starts_with(r"\\") {
+            s.trim_end_matches('\\').to_string()
+        } else {
+            s
+        }
+    } else {
+        dir.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| dir.to_string_lossy().into_owned())
+    }
+}
+
+fn build_copy_relative_submenu_inner(
+    target: &ExplorerTarget,
+    default_fmt: crate::config::CopyPathFormat,
+    probe_git: bool,
+) -> Option<MenuEntry> {
+    let (ancestors, truncated) = relative_ancestor_bases(target);
+    if ancestors.is_empty() {
+        return None;
+    }
+    let paths = copy_relative_targets(target);
+    let forward_slashes = matches!(default_fmt, crate::config::CopyPathFormat::ForwardSlashes);
+    let allow_git = probe_git && is_local_drive_for_git_probe(&ancestors[0]);
+    let s = crate::i18n::active_language().strings();
+
+    let mut children = Vec::with_capacity(ancestors.len() + 5);
+    children.push(MenuEntry::Item {
+        id: CMD_COPY_RELATIVE_HEADER,
+        label: s.copy_relative_header_base.into(),
+        shortcut: Some(s.copy_relative_header_preview.into()),
+        disabled: true,
+        checked: false,
+        radio: false,
+        icon: None,
+        mnemonic: None,
+    });
+    children.push(MenuEntry::Separator);
+
+    let last_idx = ancestors.len() - 1;
+    for (idx, dir) in ancestors.iter().enumerate() {
+        if truncated && idx == 1 {
+            children.push(MenuEntry::Item {
+                id: 0,
+                label: "…".into(),
+                shortcut: None,
+                disabled: true,
+                checked: false,
+                radio: false,
+                icon: Some(MenuIcon::Named("ellipsis".into())),
+                mnemonic: None,
+            });
+        }
+        let is_root = idx == 0;
+        let is_git = allow_git && dir.join(".git").exists();
+        let mut label = ancestor_display_name(dir, is_root);
+        if is_git {
+            label.push_str(" (.git)");
+        }
+        let icon_name = if is_git {
+            "star"
+        } else if idx == last_idx {
+            "folder-open"
+        } else {
+            "folder"
+        };
+        let preview = format_relative_preview(paths, dir, forward_slashes);
+        // Build directly without parse_menu_label so folder names containing `&` stay intact.
+        children.push(MenuEntry::Item {
+            id: CMD_COPY_RELATIVE_BASE + idx as u32,
+            label,
+            shortcut: Some(preview),
+            disabled: false,
+            checked: false,
+            radio: false,
+            icon: Some(MenuIcon::Named(icon_name.into())),
+            mnemonic: None,
+        });
+    }
+
+    children.push(MenuEntry::Separator);
+    children.push(item(
+        CMD_COPY_RELATIVE_PICK,
+        s.copy_relative_pick,
+        None,
+        false,
+        "folder-plus",
+    ));
+
+    Some(MenuEntry::Submenu {
+        label: s.menu_copy_relative_path.into(),
+        disabled: false,
+        icon: Some(MenuIcon::Named("folder-open".into())),
+        mnemonic: None,
+        children,
+    })
+}
+
+fn copy_relative_for_index(target: &ExplorerTarget, id: u32) {
+    let idx = (id - CMD_COPY_RELATIVE_BASE) as usize;
+    let (ancestors, _) = relative_ancestor_bases(target);
+    let Some(base_dir) = ancestors.get(idx) else {
+        return;
+    };
+    let forward_slashes = matches!(
+        active_copy_path_default(),
+        crate::config::CopyPathFormat::ForwardSlashes
+    );
+    if let Some(text) = format_relative_paths(copy_relative_targets(target), base_dir, forward_slashes)
+    {
+        set_clipboard_text(&text);
+    }
+}
+
+fn pick_and_copy_relative_path(target: &ExplorerTarget) {
+    let paths = copy_relative_targets(target).to_vec();
+    let initial = common_ancestor_dir(&paths, target.selected.is_empty())
+        .unwrap_or_else(|| target.folder.clone());
+    let owner_hwnd = target.top_hwnd;
+    let forward_slashes = matches!(
+        active_copy_path_default(),
+        crate::config::CopyPathFormat::ForwardSlashes
+    );
+    let title = crate::i18n::active_language()
+        .strings()
+        .copy_relative_pick_title
+        .to_string();
+
+    std::thread::spawn(move || {
+        if let Some(picked) =
+            crate::installer::ops::pick_folder_dialog(owner_hwnd, &title, Some(&initial))
+            && let Some(text) = format_relative_paths(&paths, &picked, forward_slashes)
+        {
+            set_clipboard_text(&text);
+        }
+    });
 }
 
 fn resolve_shortcut_target(lnk_path: &Path) -> Option<String> {
@@ -6735,5 +7122,122 @@ mod tests {
         };
         assert_eq!(children.len(), 1);
         assert!(matches!(children[0], MenuEntry::Submenu { .. }));
+    }
+
+    #[test]
+    fn copy_relative_path_tree_formatting_and_edge_cases() {
+        let target = ExplorerTarget {
+            folder: PathBuf::from(r"D:\Project\LynxMenu\src"),
+            selected: vec![PathBuf::from(r"D:\Project\LynxMenu\src\ui.rs")],
+            is_desktop: false,
+            defview_hwnd: 0,
+            top_hwnd: 0,
+            source_hwnd: 0,
+            lparam: 0,
+            view: ViewSnapshot::default(),
+        };
+        let Some(MenuEntry::Submenu { children, .. }) = build_copy_relative_submenu_inner(
+            &target,
+            crate::config::CopyPathFormat::Quoted,
+            false,
+        ) else {
+            panic!("expected Copy relative path submenu");
+        };
+        // Header row, then root down: D:\, Project, LynxMenu, src, separator, Choose folder...
+        let items: Vec<(u32, &str, Option<&str>)> = children
+            .iter()
+            .filter_map(|e| match e {
+                MenuEntry::Item {
+                    id,
+                    label,
+                    shortcut,
+                    ..
+                } => Some((*id, label.as_str(), shortcut.as_deref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(items.len(), 6);
+        assert_eq!(items[0], (CMD_COPY_RELATIVE_HEADER, "Relative to", Some("Copies")));
+        assert_eq!(items[1], (CMD_COPY_RELATIVE_BASE, r"D:\", Some(r"Project\LynxMenu\src\ui.rs")));
+        assert_eq!(items[2].1, "Project");
+        assert_eq!(items[2].2, Some(r"LynxMenu\src\ui.rs"));
+        assert_eq!(items[3].1, "LynxMenu");
+        assert_eq!(items[3].2, Some(r"src\ui.rs"));
+        assert_eq!(items[4].1, "src");
+        assert_eq!(items[4].2, Some("ui.rs"));
+        assert!(items.iter().all(|(_, label, _)| !label.contains('└')));
+        assert_eq!(copy_relative_indent_px(CMD_COPY_RELATIVE_BASE), 0.0);
+        assert_eq!(copy_relative_indent_px(CMD_COPY_RELATIVE_BASE + 2), 24.0);
+
+        // Long previews use middle truncation so top rows stay distinct.
+        let long_a = format_relative_preview(
+            &[PathBuf::from(r"D:\Project\LynxMenu\LynxMenu\very-long-sub\i18n.rs")],
+            Path::new(r"D:\"),
+            false,
+        );
+        let long_b = format_relative_preview(
+            &[PathBuf::from(r"D:\Project\LynxMenu\LynxMenu\very-long-sub\i18n.rs")],
+            Path::new(r"D:\Project"),
+            false,
+        );
+        assert!(long_a.starts_with(r"Project\…\"));
+        assert!(long_b.starts_with(r"LynxMenu\…\"));
+        assert_ne!(long_a, long_b);
+
+        // Forward slashes when default Copy as path is ForwardSlashes.
+        assert_eq!(
+            relative_path_between(
+                Path::new(r"D:\Project\LynxMenu\src\ui.rs"),
+                Path::new(r"D:\Project\Other\sub"),
+                true
+            ),
+            "../../LynxMenu/src/ui.rs"
+        );
+        // Case-insensitive common ancestor on multi-select.
+        let multi = vec![
+            PathBuf::from(r"D:\Project\LynxMenu\src\ui.rs"),
+            PathBuf::from(r"d:\project\lynxmenu\src\main.rs"),
+        ];
+        let common = common_ancestor_dir(&multi, false).unwrap();
+        assert_eq!(common, PathBuf::from(r"D:\Project\LynxMenu\src"));
+        assert_eq!(
+            format_relative_preview(&multi, &common, false),
+            "ui.rs (+1)"
+        );
+        assert_eq!(
+            format_relative_paths(&multi, &common, true).unwrap(),
+            "ui.rs\r\nmain.rs"
+        );
+        // Drive root has no parent, so submenu is hidden.
+        let drive = ExplorerTarget {
+            folder: PathBuf::from(r"C:\"),
+            selected: vec![PathBuf::from(r"C:\")],
+            ..target.clone()
+        };
+        assert!(
+            build_copy_relative_submenu_inner(
+                &drive,
+                crate::config::CopyPathFormat::Quoted,
+                false
+            )
+            .is_none()
+        );
+        // Deep path caps ancestors and keeps root + ellipsis + tail.
+        let deep = ExplorerTarget {
+            folder: PathBuf::from(r"C:\a\b\c\d\e\f\g\h\i\j\k\l"),
+            selected: vec![PathBuf::from(r"C:\a\b\c\d\e\f\g\h\i\j\k\l\file.txt")],
+            ..target
+        };
+        let (capped, truncated) = relative_ancestor_bases(&deep);
+        assert!(truncated);
+        assert_eq!(capped.len(), MAX_RELATIVE_ANCESTORS);
+        assert_eq!(capped[0], PathBuf::from(r"C:\"));
+        assert_eq!(
+            capped.last().unwrap(),
+            &PathBuf::from(r"C:\a\b\c\d\e\f\g\h\i\j\k\l")
+        );
+        assert!(is_copy_relative_cmd(CMD_COPY_RELATIVE_BASE));
+        assert!(is_copy_relative_cmd(CMD_COPY_RELATIVE_PICK));
+        assert!(!is_copy_relative_cmd(CMD_COPY_PATH));
     }
 }
