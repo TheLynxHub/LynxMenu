@@ -10,13 +10,21 @@ use lynxmenu_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{
-    CloseHandle, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, FILETIME, HANDLE, HWND, LPARAM,
-    PROPERTYKEY, SYSTEMTIME, WPARAM,
+    CloseHandle, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, FILETIME, GlobalFree, HANDLE, HWND,
+    LPARAM, PROPERTYKEY, SYSTEMTIME, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
     GetObjectW, HBITMAP, HDC, HGDIOBJ, ReleaseDC,
 };
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA,
+    IWICBitmapFlipRotator, IWICBitmapSource, IWICImagingFactory, WICBitmapDitherTypeNone,
+    WICBitmapEncoderNoCache, WICBitmapPaletteTypeCustom, WICBitmapTransformFlipHorizontal,
+    WICBitmapTransformFlipVertical, WICBitmapTransformOptions, WICBitmapTransformRotate180,
+    WICBitmapTransformRotate270, WICBitmapTransformRotate90, WICDecodeMetadataCacheOnLoad,
+};
+use windows::Win32::Globalization::{CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, DeleteFileW, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM,
@@ -26,14 +34,20 @@ use windows::Win32::Storage::FileSystem::{
     SetFileAttributesW, SetFileTime, WIN32_FILE_ATTRIBUTE_DATA,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
-    IServiceProvider, STGM_READ,
+    CLSCTX_ALL, CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED,
+    COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    IPersistFile, IServiceProvider, STGM_READ,
+};
+use windows::Win32::System::Com::StructuredStorage::{
+    CreateStreamOnHGlobal, GetHGlobalFromStream, PROPVARIANT, PropVariantClear,
 };
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
 use windows::Win32::System::Ole::{CF_HDROP, IObjectWithSite};
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::SystemServices::SFGAO_FOLDER;
@@ -210,6 +224,7 @@ pub const CMD_COPY_HASH_SHA1: u32 = 144;
 pub const CMD_COPY_HASH_SHA256: u32 = 145;
 pub const CMD_COPY_HASH_SHA512: u32 = 146;
 pub const CMD_UNBLOCK_FILE: u32 = 147;
+pub const CMD_COPY_FILE_CONTENTS: u32 = 148;
 
 pub const CMD_NEW_TYPE_BASE: u32 = 0x2000;
 pub const CMD_NEW_TYPE_END: u32 = 0x2FFF;
@@ -277,7 +292,11 @@ const PKEY_DATE_MODIFIED: PROPERTYKEY = PROPERTYKEY {
     pid: 14,
 };
 
+const CF_DIB_FMT: u32 = 8;
 const CF_UNICODETEXT_FMT: u32 = 13;
+const MAX_COPY_TEXT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_COPY_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_COPY_IMAGE_PIXELS: u64 = 64_000_000;
 const MAX_EXT_DEPTH: usize = 3;
 const MAX_EXT_ITEMS: usize = 250;
 
@@ -295,6 +314,7 @@ static EXTRA_COPY_PATH_DEFAULT: AtomicU8 = AtomicU8::new(0);
 static EXTRA_COPY_PATH_DEV_FORMATS: AtomicBool = AtomicBool::new(false);
 static EXTRA_COPY_RELATIVE_PATH: AtomicBool = AtomicBool::new(false);
 static EXTRA_COPY_FILE_HASH: AtomicBool = AtomicBool::new(false);
+static EXTRA_COPY_FILE_CONTENTS: AtomicBool = AtomicBool::new(false);
 static HASH_JOB_GEN: AtomicU64 = AtomicU64::new(0);
 const SLOW_HASH_NOTIFY_DELAY: std::time::Duration = std::time::Duration::from_millis(350);
 const HASH_PROGRESS_THROTTLE: std::time::Duration = std::time::Duration::from_millis(45);
@@ -599,6 +619,10 @@ pub fn set_extra_copy_relative_path(enabled: bool) {
 
 pub fn set_extra_copy_file_hash(enabled: bool) {
     EXTRA_COPY_FILE_HASH.store(enabled, Ordering::Release);
+}
+
+pub fn set_extra_copy_file_contents(enabled: bool) {
+    EXTRA_COPY_FILE_CONTENTS.store(enabled, Ordering::Release);
 }
 
 pub fn is_copy_relative_cmd(id: u32) -> bool {
@@ -1755,6 +1779,13 @@ fn build_menu_with_hoisted_mode(
         {
             entries.push(hash_menu);
         }
+        if EXTRA_COPY_FILE_CONTENTS.load(Ordering::Acquire)
+            && single
+            && !single_dir
+            && let Some(contents_entry) = build_copy_file_contents_entry(&target.selected)
+        {
+            entries.push(contents_entry);
+        }
         let sel_opts = QuickSelectOptions::from_bits(EXTRA_QUICK_SELECT.load(Ordering::Acquire));
         append_quick_select_item_entries(
             &mut entries,
@@ -2192,6 +2223,7 @@ pub fn execute_action(
         CMD_COPY_RELATIVE_BASE..=CMD_COPY_RELATIVE_END => copy_relative_for_index(target, id),
         CMD_COPY_RELATIVE_PICK => pick_and_copy_relative_path(target),
         CMD_COPY_HASH_MD5..=CMD_COPY_HASH_SHA512 => copy_file_hashes(target, id),
+        CMD_COPY_FILE_CONTENTS => copy_file_contents_action(target),
         CMD_PASTE => send_defview_cmd(target, FCIDM_SHVIEW_PASTE),
         CMD_UNDO => send_explorer_cmd(target, FCIDM_SHVIEW_UNDO),
         CMD_RENAME => send_defview_cmd(target, FCIDM_SHVIEW_RENAME),
@@ -2807,6 +2839,541 @@ fn copy_file_hashes(target: &ExplorerTarget, cmd: u32) {
     }
 }
 
+fn file_ext_lower(path: &Path) -> String {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn is_image_extension(path: &Path) -> bool {
+    matches!(
+        file_ext_lower(path).as_str(),
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "jfif"
+            | "bmp"
+            | "dib"
+            | "gif"
+            | "tif"
+            | "tiff"
+            | "webp"
+            | "ico"
+            | "cur"
+            | "heic"
+            | "heif"
+            | "avif"
+            | "jxl"
+            | "jxr"
+            | "wdp"
+            | "hdp"
+    )
+}
+
+fn is_known_binary_extension(path: &Path) -> bool {
+    matches!(
+        file_ext_lower(path).as_str(),
+        "exe"
+            | "dll"
+            | "sys"
+            | "drv"
+            | "ocx"
+            | "lib"
+            | "obj"
+            | "pdb"
+            | "msi"
+            | "msp"
+            | "cab"
+            | "zip"
+            | "7z"
+            | "rar"
+            | "tar"
+            | "gz"
+            | "bz2"
+            | "xz"
+            | "zst"
+            | "mp3"
+            | "wav"
+            | "flac"
+            | "ogg"
+            | "opus"
+            | "m4a"
+            | "aac"
+            | "wma"
+            | "mp4"
+            | "mkv"
+            | "avi"
+            | "mov"
+            | "wmv"
+            | "webm"
+            | "flv"
+            | "m4v"
+            | "iso"
+            | "img"
+            | "vhd"
+            | "vhdx"
+            | "wim"
+            | "esd"
+            | "dmg"
+            | "ttf"
+            | "otf"
+            | "woff"
+            | "woff2"
+            | "eot"
+            | "pdf"
+            | "doc"
+            | "docx"
+            | "xls"
+            | "xlsx"
+            | "ppt"
+            | "pptx"
+            | "db"
+            | "sqlite"
+            | "sqlite3"
+            | "class"
+            | "pyc"
+            | "so"
+            | "dylib"
+    )
+}
+
+fn is_png_magic(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+}
+
+fn looks_like_image_magic(bytes: &[u8]) -> bool {
+    is_png_magic(bytes)
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || bytes.starts_with(b"BM")
+        || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+        || bytes.starts_with(&[b'I', b'I', 0x2A, 0x00])
+        || bytes.starts_with(&[b'M', b'M', 0x00, 0x2A])
+        || bytes.starts_with(&[0x00, 0x00, 0x01, 0x00])
+        || bytes.starts_with(&[0x00, 0x00, 0x02, 0x00])
+}
+
+fn build_copy_file_contents_entry(selected: &[PathBuf]) -> Option<MenuEntry> {
+    if selected.len() != 1 {
+        return None;
+    }
+    let path = &selected[0];
+    if is_known_binary_extension(path) {
+        return None;
+    }
+    let s = crate::i18n::active_language().strings();
+    let (label, icon) = if is_image_extension(path) {
+        (s.menu_copy_image, "copy")
+    } else {
+        (s.menu_copy_file_contents, "file-text")
+    };
+    Some(item(CMD_COPY_FILE_CONTENTS, label, None, false, icon))
+}
+
+fn decode_text_bytes(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        if rest.len() % 2 != 0 {
+            return None;
+        }
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16(&units).ok();
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        if rest.len() % 2 != 0 {
+            return None;
+        }
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16(&units).ok();
+    }
+    let utf8_slice = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if !utf8_slice.contains(&0)
+        && let Ok(text) = std::str::from_utf8(utf8_slice)
+    {
+        return Some(text.to_string());
+    }
+    // Fall back to system ANSI code page only for non-NUL text with minimal control bytes.
+    if bytes.contains(&0) {
+        return None;
+    }
+    let control_count = bytes
+        .iter()
+        .filter(|&&b| b < 0x20 && !matches!(b, b'\t' | b'\r' | b'\n' | 0x0C))
+        .count();
+    if control_count * 100 > bytes.len() {
+        return None;
+    }
+    let Ok(in_len) = i32::try_from(bytes.len()) else {
+        return None;
+    };
+    unsafe {
+        let wide_len = MultiByteToWideChar(CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bytes, None);
+        if wide_len <= 0 {
+            return None;
+        }
+        let mut wide = vec![0u16; wide_len as usize];
+        let written = MultiByteToWideChar(
+            CP_ACP,
+            MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0),
+            bytes,
+            Some(&mut wide),
+        );
+        if written <= 0 || in_len == 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&wide[..written as usize]))
+    }
+}
+
+fn format_cf_html(html: &str) -> Vec<u8> {
+    const START_MARK: &str = "<!--StartFragment-->";
+    const END_MARK: &str = "<!--EndFragment-->";
+    const HEADER_TEMPLATE: &str = "Version:0.9\r\nStartHTML:0000000000\r\nEndHTML:0000000000\r\nStartFragment:0000000000\r\nEndFragment:0000000000\r\n";
+
+    let body = if html.contains(START_MARK) && html.contains(END_MARK) {
+        html.to_string()
+    } else if let Some(body_start) = html.to_ascii_lowercase().find("<body")
+        && let Some(tag_end_rel) = html[body_start..].find('>')
+        && let Some(body_close) = html.to_ascii_lowercase().rfind("</body>")
+        && body_start + tag_end_rel + 1 <= body_close
+    {
+        let inner_start = body_start + tag_end_rel + 1;
+        format!(
+            "{}{START_MARK}{}{END_MARK}{}",
+            &html[..inner_start],
+            &html[inner_start..body_close],
+            &html[body_close..]
+        )
+    } else {
+        format!("{START_MARK}{html}{END_MARK}")
+    };
+
+    let header_len = HEADER_TEMPLATE.len();
+    let start_html = header_len;
+    let end_html = header_len + body.len();
+    let start_frag = body
+        .find(START_MARK)
+        .map(|i| header_len + i + START_MARK.len())
+        .unwrap_or(start_html);
+    let end_frag = body
+        .find(END_MARK)
+        .map(|i| header_len + i)
+        .unwrap_or(end_html);
+
+    let mut out = format!(
+        "Version:0.9\r\nStartHTML:{start_html:010}\r\nEndHTML:{end_html:010}\r\nStartFragment:{start_frag:010}\r\nEndFragment:{end_frag:010}\r\n{body}"
+    )
+    .into_bytes();
+    out.push(0);
+    out
+}
+
+fn utf16_nul_bytes(text: &str) -> Vec<u8> {
+    let wide = wide_null(text);
+    let mut bytes = Vec::with_capacity(wide.len() * 2);
+    for unit in wide {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
+fn register_clipboard_fmt(name: &str) -> u32 {
+    let wide = wide_null(name);
+    unsafe { RegisterClipboardFormatW(PCWSTR(wide.as_ptr())) }
+}
+
+fn exif_transform_option(orientation: u16) -> WICBitmapTransformOptions {
+    match orientation {
+        2 => WICBitmapTransformFlipHorizontal,
+        3 => WICBitmapTransformRotate180,
+        4 => WICBitmapTransformFlipVertical,
+        5 => WICBitmapTransformOptions(WICBitmapTransformRotate90.0 | WICBitmapTransformFlipHorizontal.0),
+        6 => WICBitmapTransformRotate90,
+        7 => WICBitmapTransformOptions(WICBitmapTransformRotate270.0 | WICBitmapTransformFlipHorizontal.0),
+        8 => WICBitmapTransformRotate270,
+        _ => WICBitmapTransformOptions(0),
+    }
+}
+
+fn decode_image_to_clipboard_formats(bytes: &[u8], is_png: bool) -> Option<(Vec<u8>, Vec<u8>)> {
+    with_com_sta(|| unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+
+        let in_hmem = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
+        let in_ptr = GlobalLock(in_hmem);
+        if in_ptr.is_null() {
+            let _ = GlobalFree(Some(in_hmem));
+            return None;
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), in_ptr.cast::<u8>(), bytes.len());
+        let _ = GlobalUnlock(in_hmem);
+
+        let in_stream = match CreateStreamOnHGlobal(in_hmem, true) {
+            Ok(s) => s,
+            Err(_) => {
+                let _ = GlobalFree(Some(in_hmem));
+                return None;
+            }
+        };
+
+        let decoder = factory
+            .CreateDecoderFromStream(&in_stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
+            .ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+
+        // Honor EXIF orientation when present so phone JPEGs paste upright.
+        let mut transform = WICBitmapTransformOptions(0);
+        if let Ok(reader) = frame.GetMetadataQueryReader() {
+            let mut pv = PROPVARIANT::default();
+            if reader
+                .GetMetadataByName(w!("System.Photo.Orientation"), &raw mut pv)
+                .is_ok()
+            {
+                if pv.Anonymous.Anonymous.vt.0 == 18 /* VT_UI2 */ {
+                    transform = exif_transform_option(pv.Anonymous.Anonymous.Anonymous.uiVal);
+                }
+                let _ = PropVariantClear(&raw mut pv);
+            }
+        }
+
+        let source: IWICBitmapSource = if transform.0 != 0 {
+            let rotator: IWICBitmapFlipRotator = factory.CreateBitmapFlipRotator().ok()?;
+            rotator.Initialize(&frame, transform).ok()?;
+            rotator.cast().ok()?
+        } else {
+            frame.cast().ok()?
+        };
+
+        let converter = factory.CreateFormatConverter().ok()?;
+        converter
+            .Initialize(
+                &source,
+                &GUID_WICPixelFormat32bppBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeCustom,
+            )
+            .ok()?;
+
+        let mut width = 0u32;
+        let mut height = 0u32;
+        converter.GetSize(&raw mut width, &raw mut height).ok()?;
+        if width == 0 || height == 0 || (width as u64) * (height as u64) > MAX_COPY_IMAGE_PIXELS {
+            return None;
+        }
+        let stride = width.checked_mul(4)?;
+        let pixel_bytes = (stride as usize).checked_mul(height as usize)?;
+        let mut pixels = vec![0u8; pixel_bytes];
+        converter
+            .CopyPixels(std::ptr::null(), stride, &mut pixels)
+            .ok()?;
+
+        // Bottom-up 32-bit BI_RGB CF_DIB works across legacy and modern Windows apps.
+        let header = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width as i32,
+            biHeight: height as i32,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            biSizeImage: pixel_bytes as u32,
+            ..Default::default()
+        };
+        let mut dib = Vec::with_capacity(size_of::<BITMAPINFOHEADER>() + pixel_bytes);
+        let hdr_bytes = std::slice::from_raw_parts(
+            (&raw const header).cast::<u8>(),
+            size_of::<BITMAPINFOHEADER>(),
+        );
+        dib.extend_from_slice(hdr_bytes);
+        let row_len = stride as usize;
+        for y in (0..height as usize).rev() {
+            let start = y * row_len;
+            dib.extend_from_slice(&pixels[start..start + row_len]);
+        }
+
+        // Preserve exact PNG bytes untouched when the file is already PNG with no rotation.
+        let png_bytes = if is_png && transform.0 == 0 {
+            bytes.to_vec()
+        } else {
+            let out_stream = CreateStreamOnHGlobal(Default::default(), true).ok()?;
+            let encoder = factory
+                .CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())
+                .ok()?;
+            encoder
+                .Initialize(&out_stream, WICBitmapEncoderNoCache)
+                .ok()?;
+            let mut frame_enc = None;
+            let mut props = None;
+            encoder
+                .CreateNewFrame(&raw mut frame_enc, &raw mut props)
+                .ok()?;
+            let frame_enc = frame_enc?;
+            frame_enc.Initialize(props.as_ref()).ok()?;
+            frame_enc.SetSize(width, height).ok()?;
+            let bgra_source: IWICBitmapSource = converter.cast().ok()?;
+            frame_enc.WriteSource(&bgra_source, std::ptr::null()).ok()?;
+            frame_enc.Commit().ok()?;
+            encoder.Commit().ok()?;
+
+            let out_hmem = GetHGlobalFromStream(&out_stream).ok()?;
+            let out_len = GlobalSize(out_hmem);
+            let out_ptr = GlobalLock(out_hmem);
+            if out_ptr.is_null() || out_len == 0 {
+                return None;
+            }
+            let data = std::slice::from_raw_parts(out_ptr.cast::<u8>(), out_len).to_vec();
+            let _ = GlobalUnlock(out_hmem);
+            data
+        };
+
+        Some((png_bytes, dib))
+    })
+}
+
+fn copy_file_contents_action(target: &ExplorerTarget) {
+    let Some(path) = target.selected.first() else {
+        return;
+    };
+    let s = crate::i18n::active_language().strings();
+    let subtitle = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let notify = |title: &str, is_error: bool| {
+        crate::hash_toast::send(crate::hash_toast::ToastEvent::Notice {
+            title: title.to_string(),
+            subtitle: subtitle.clone(),
+            is_error,
+        });
+    };
+
+    let Ok(meta) = std::fs::metadata(path) else {
+        notify(s.copy_contents_failed, true);
+        return;
+    };
+    if !meta.is_file() {
+        return;
+    }
+
+    let ext = file_ext_lower(path);
+    let is_img_ext = is_image_extension(path);
+    let file_len = meta.len();
+
+    // Sniff magic bytes before imposing the smaller text limit so misnamed images still copy as images.
+    let mut header = [0u8; 16];
+    let head_len = std::fs::File::open(path)
+        .ok()
+        .and_then(|mut f| std::io::Read::read(&mut f, &mut header).ok())
+        .unwrap_or(0);
+    let head = &header[..head_len];
+    let try_image = is_img_ext || looks_like_image_magic(head);
+
+    let max_bytes = if try_image {
+        MAX_COPY_IMAGE_BYTES
+    } else {
+        MAX_COPY_TEXT_BYTES
+    };
+    if file_len > max_bytes {
+        notify(s.copy_contents_too_large, true);
+        return;
+    }
+
+    let Ok(bytes) = std::fs::read(path) else {
+        notify(s.copy_contents_failed, true);
+        return;
+    };
+
+    if try_image {
+        let is_png = is_png_magic(&bytes);
+        if let Some((png_bytes, dib_bytes)) = decode_image_to_clipboard_formats(&bytes, is_png) {
+            let png_fmt = register_clipboard_fmt("PNG");
+            let mut formats: Vec<(u32, &[u8])> = Vec::with_capacity(2);
+            if png_fmt != 0 {
+                formats.push((png_fmt, &png_bytes));
+            }
+            formats.push((CF_DIB_FMT, &dib_bytes));
+            if set_clipboard_formats(&formats) {
+                notify(s.copy_contents_copied_image, false);
+            } else {
+                notify(s.copy_contents_failed, true);
+            }
+            return;
+        }
+        if is_img_ext {
+            notify(s.copy_contents_failed, true);
+            return;
+        }
+    }
+
+    let Some(text) = decode_text_bytes(&bytes) else {
+        notify(s.copy_contents_binary, true);
+        return;
+    };
+
+    let wide_bytes = utf16_nul_bytes(&text);
+    let mut owned_extra: Vec<(u32, Vec<u8>)> = Vec::new();
+    match ext.as_str() {
+        "html" | "htm" => {
+            let fmt = register_clipboard_fmt("HTML Format");
+            if fmt != 0 {
+                owned_extra.push((fmt, format_cf_html(&text)));
+            }
+        }
+        "rtf" => {
+            let fmt = register_clipboard_fmt("Rich Text Format");
+            if fmt != 0 {
+                let mut rtf_bytes = bytes;
+                if rtf_bytes.last() != Some(&0) {
+                    rtf_bytes.push(0);
+                }
+                owned_extra.push((fmt, rtf_bytes));
+            }
+        }
+        "csv" => {
+            let fmt = register_clipboard_fmt("Csv");
+            if fmt != 0 {
+                let mut csv_bytes = text.as_bytes().to_vec();
+                csv_bytes.push(0);
+                owned_extra.push((fmt, csv_bytes));
+            }
+        }
+        _ if ext == "svg"
+            || (text.trim_start().starts_with("<svg")
+                || (text.trim_start().starts_with("<?xml") && text.contains("<svg"))) =>
+        {
+            let fmt = register_clipboard_fmt("image/svg+xml");
+            if fmt != 0 {
+                owned_extra.push((fmt, text.as_bytes().to_vec()));
+            }
+        }
+        _ => {}
+    }
+
+    let mut formats: Vec<(u32, &[u8])> = Vec::with_capacity(1 + owned_extra.len());
+    for (fmt, buf) in &owned_extra {
+        formats.push((*fmt, buf.as_slice()));
+    }
+    formats.push((CF_UNICODETEXT_FMT, &wide_bytes));
+
+    if set_clipboard_formats(&formats) {
+        notify(s.copy_contents_copied_text, false);
+    } else {
+        notify(s.copy_contents_failed, true);
+    }
+}
+
 fn copy_paths_for_cmd(target: &ExplorerTarget, cmd: u32) {
     if let Some(text) = format_copy_paths(target, cmd) {
         set_clipboard_text(&text);
@@ -3173,24 +3740,52 @@ fn resolve_shortcut_target(lnk_path: &Path) -> Option<String> {
     })
 }
 
-pub(crate) fn set_clipboard_text(text: &str) {
-    let wide = wide_null(text);
-    let bytes = wide.len() * size_of::<u16>();
+pub(crate) fn set_clipboard_formats(formats: &[(u32, &[u8])]) -> bool {
+    if formats.is_empty() {
+        return false;
+    }
     unsafe {
-        if OpenClipboard(None).is_err() {
-            return;
+        let mut opened = false;
+        for attempt in 0..4 {
+            if OpenClipboard(None).is_ok() {
+                opened = true;
+                break;
+            }
+            if attempt < 3 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        if !opened {
+            return false;
         }
         let _ = EmptyClipboard();
-        if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, bytes) {
-            let ptr = GlobalLock(hmem);
-            if !ptr.is_null() {
-                std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr.cast::<u16>(), wide.len());
-                let _ = GlobalUnlock(hmem);
-                let _ = SetClipboardData(CF_UNICODETEXT_FMT, Some(HANDLE(hmem.0)));
+        let mut ok = false;
+        for &(fmt, data) in formats {
+            if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, data.len()) {
+                let ptr = GlobalLock(hmem);
+                if !ptr.is_null() {
+                    if !data.is_empty() {
+                        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
+                    }
+                    let _ = GlobalUnlock(hmem);
+                    if SetClipboardData(fmt, Some(HANDLE(hmem.0))).is_ok() {
+                        ok = true;
+                    } else {
+                        let _ = GlobalFree(Some(hmem));
+                    }
+                } else {
+                    let _ = GlobalFree(Some(hmem));
+                }
             }
         }
         let _ = CloseClipboard();
+        ok
     }
+}
+
+pub(crate) fn set_clipboard_text(text: &str) {
+    let wide = utf16_nul_bytes(text);
+    set_clipboard_formats(&[(CF_UNICODETEXT_FMT, &wide)]);
 }
 
 pub(crate) fn wide_null(s: &str) -> Vec<u16> {
@@ -7424,5 +8019,88 @@ mod tests {
         assert_eq!(crate::updater::hash_buffer_size(50 * 1024 * 1024), 1024 * 1024);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_file_contents_detection_and_formats() {
+        // Menu label and visibility rules (zero disk I/O).
+        let Some(MenuEntry::Item { id, label, icon, .. }) =
+            build_copy_file_contents_entry(&[PathBuf::from("photo.webp")])
+        else {
+            panic!("expected Copy image entry for .webp");
+        };
+        assert_eq!(id, CMD_COPY_FILE_CONTENTS);
+        assert_eq!(label, "Copy image");
+        assert!(matches!(icon, Some(MenuIcon::Named(ref n)) if n == "copy"));
+
+        let Some(MenuEntry::Item { label, icon, .. }) =
+            build_copy_file_contents_entry(&[PathBuf::from("notes.txt")])
+        else {
+            panic!("expected Copy file contents entry for .txt");
+        };
+        assert_eq!(label, "Copy file contents");
+        assert!(matches!(icon, Some(MenuIcon::Named(ref n)) if n == "file-text"));
+
+        assert!(build_copy_file_contents_entry(&[PathBuf::from("app.exe")]).is_none());
+        assert!(build_copy_file_contents_entry(&[PathBuf::from("a.txt"), PathBuf::from("b.txt")]).is_none());
+
+        // Text decoding: UTF-8, UTF-8 BOM, UTF-16 LE/BE, binary rejection.
+        assert_eq!(decode_text_bytes(b"").as_deref(), Some(""));
+        assert_eq!(decode_text_bytes(b"hello").as_deref(), Some("hello"));
+        assert_eq!(decode_text_bytes(b"\xEF\xBB\xBFhello").as_deref(), Some("hello"));
+        assert_eq!(decode_text_bytes(b"\xFF\xFEh\x00i\x00").as_deref(), Some("hi"));
+        assert_eq!(decode_text_bytes(b"\xFE\xFF\x00h\x00i").as_deref(), Some("hi"));
+        assert!(decode_text_bytes(b"abc\x00def").is_none());
+
+        // CF_HTML offsets point directly at the fragment body.
+        let cf_html = format_cf_html("<html><body><b>Hi</b></body></html>");
+        let cf_str = std::str::from_utf8(&cf_html[..cf_html.len() - 1]).expect("utf8 cf_html");
+        let start_frag: usize = cf_str
+            .lines()
+            .find_map(|l| l.strip_prefix("StartFragment:"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let end_frag: usize = cf_str
+            .lines()
+            .find_map(|l| l.strip_prefix("EndFragment:"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(&cf_str[start_frag..end_frag], "<b>Hi</b>");
+
+        // Image magic detection.
+        assert!(looks_like_image_magic(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+        assert!(looks_like_image_magic(b"RIFF\x00\x00\x00\x00WEBP"));
+        assert!(!looks_like_image_magic(b"plain text"));
+
+        // Real 1x2 uncompressed 24-bit BMP decoded by WIC into PNG + bottom-up 32-bit CF_DIB.
+        let mut bmp = Vec::with_capacity(54 + 8);
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&(62u32).to_le_bytes()); // file size
+        bmp.extend_from_slice(&0u32.to_le_bytes()); // reserved
+        bmp.extend_from_slice(&(54u32).to_le_bytes()); // pixel offset
+        bmp.extend_from_slice(&(40u32).to_le_bytes()); // BITMAPINFOHEADER size
+        bmp.extend_from_slice(&(1i32).to_le_bytes()); // width
+        bmp.extend_from_slice(&(2i32).to_le_bytes()); // height (bottom-up)
+        bmp.extend_from_slice(&(1u16).to_le_bytes()); // planes
+        bmp.extend_from_slice(&(24u16).to_le_bytes()); // bpp
+        bmp.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+        bmp.extend_from_slice(&(8u32).to_le_bytes()); // image size
+        bmp.extend_from_slice(&[0u8; 16]); // dpi + colors
+        bmp.extend_from_slice(&[0xFF, 0x00, 0x00, 0x00]); // bottom row: blue + pad
+        bmp.extend_from_slice(&[0x00, 0x00, 0xFF, 0x00]); // top row: red + pad
+
+        let (png_out, dib_out) =
+            decode_image_to_clipboard_formats(&bmp, false).expect("decode 1x2 bmp");
+        assert!(is_png_magic(&png_out));
+        assert_eq!(dib_out.len(), 40 + 8);
+        let dib_w = i32::from_le_bytes(dib_out[4..8].try_into().unwrap());
+        let dib_h = i32::from_le_bytes(dib_out[8..12].try_into().unwrap());
+        assert_eq!((dib_w, dib_h), (1, 2));
+        // Bottom row in CF_DIB should be blue (B=255, G=0, R=0, A=255).
+        assert_eq!(&dib_out[40..44], &[0xFF, 0x00, 0x00, 0xFF]);
+        // Top row in CF_DIB should be red (B=0, G=0, R=255, A=255).
+        assert_eq!(&dib_out[44..48], &[0x00, 0x00, 0xFF, 0xFF]);
     }
 }

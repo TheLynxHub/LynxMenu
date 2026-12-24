@@ -672,6 +672,7 @@ pub struct ExtraFeatures {
     pub copy_path_dev_formats: bool,
     pub copy_relative_path: bool,
     pub copy_file_hash: bool,
+    pub copy_file_contents: bool,
     pub quick_select: bool,
     pub quick_select_style: SelectMenuStyle,
     pub quick_select_same_type: bool,
@@ -1659,6 +1660,7 @@ mod tests {
                 copy_path_dev_formats: true,
                 copy_relative_path: true,
                 copy_file_hash: true,
+                copy_file_contents: true,
                 quick_select: true,
                 quick_select_style: SelectMenuStyle::Inline,
                 quick_select_same_type: true,
@@ -1763,6 +1765,7 @@ mod tests {
         assert!(!loaded.extra_features.copy_path_dev_formats);
         assert!(!loaded.extra_features.copy_relative_path);
         assert!(!loaded.extra_features.copy_file_hash);
+        assert!(!loaded.extra_features.copy_file_contents);
         assert!(!loaded.extra_features.quick_select);
         assert_eq!(loaded.extra_features.quick_select_style, SelectMenuStyle::Submenu);
         assert!(!loaded.extra_features.quick_select_same_type);

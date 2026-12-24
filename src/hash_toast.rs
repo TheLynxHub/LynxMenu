@@ -44,13 +44,19 @@ pub enum ToastEvent {
         job_id: u64,
         subtitle: String,
     },
+    Notice {
+        title: String,
+        subtitle: String,
+        is_error: bool,
+    },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum ToastPhase {
     Hashing,
     Done,
     Error,
+    Notice { title: String, is_error: bool },
 }
 
 static TOAST_TX: OnceLock<async_channel::Sender<ToastEvent>> = OnceLock::new();
@@ -245,18 +251,36 @@ impl HashToastView {
                 self.subtitle = subtitle.clone();
                 self.progress = None;
             }
+            ToastEvent::Notice {
+                title,
+                subtitle,
+                is_error,
+            } => {
+                self.phase = ToastPhase::Notice {
+                    title: title.clone(),
+                    is_error: *is_error,
+                };
+                self.subtitle = subtitle.clone();
+                self.progress = None;
+            }
         }
     }
 
     fn apply_event(&mut self, event: ToastEvent, cx: &mut Context<Self>) {
-        // Ignore stale updates from an older superseded hash job.
-        let event_job = match &event {
+        // Don't let a standalone notice clobber an active hash progress bar, and ignore stale hash jobs.
+        match &event {
+            ToastEvent::Notice { .. } => {
+                if self.phase == ToastPhase::Hashing && !self.exiting {
+                    return;
+                }
+            }
             ToastEvent::Progress { job_id, .. }
             | ToastEvent::Done { job_id, .. }
-            | ToastEvent::Error { job_id, .. } => *job_id,
-        };
-        if event_job < self.job_id {
-            return;
+            | ToastEvent::Error { job_id, .. } => {
+                if *job_id < self.job_id {
+                    return;
+                }
+            }
         }
         if self.exiting {
             self.exiting = false;
@@ -271,8 +295,12 @@ impl HashToastView {
         let close_gen = ACTIVE_CLOSE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
         let delay_ms = match event {
             ToastEvent::Progress { .. } => return,
-            ToastEvent::Done { .. } => DONE_AUTO_CLOSE_MS,
-            ToastEvent::Error { .. } => ERROR_AUTO_CLOSE_MS,
+            ToastEvent::Done { .. } | ToastEvent::Notice { is_error: false, .. } => {
+                DONE_AUTO_CLOSE_MS
+            }
+            ToastEvent::Error { .. } | ToastEvent::Notice { is_error: true, .. } => {
+                ERROR_AUTO_CLOSE_MS
+            }
         };
         cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -345,6 +373,24 @@ impl gpui_kit::Render for HashToastView {
                 tokens.danger_soft,
                 tokens.danger_soft_foreground,
                 IconName::TriangleAlert,
+            ),
+            ToastPhase::Notice { ref title, is_error } => (
+                title.clone(),
+                if is_error {
+                    tokens.danger_soft
+                } else {
+                    tokens.success_soft
+                },
+                if is_error {
+                    tokens.danger_soft_foreground
+                } else {
+                    tokens.success_soft_foreground
+                },
+                if is_error {
+                    IconName::TriangleAlert
+                } else {
+                    IconName::Check
+                },
             ),
         };
 

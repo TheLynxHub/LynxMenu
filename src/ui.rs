@@ -1703,6 +1703,21 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         .into_any_element(),
     ];
 
+    let copy_contents_rows = vec![
+        setting_row(
+            s.extra_copy_contents_title,
+            s.extra_copy_contents_desc,
+            HeroSwitch::new("extra-copy-file-contents")
+                .checked(app.extra_features.copy_file_contents)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_extra_copy_file_contents(*next, cx);
+                })),
+            theme,
+            rtl,
+        )
+        .into_any_element(),
+    ];
+
     let mut view_menu_rows = vec![
         setting_row(
             s.extra_view_toggles_title,
@@ -2749,6 +2764,13 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         .child(settings_card(
             s.card_extra_copy_hash,
             copy_hash_rows,
+            theme,
+            rtl,
+            app.window_opacity,
+        ))
+        .child(settings_card(
+            s.card_extra_copy_contents,
+            copy_contents_rows,
             theme,
             rtl,
             app.window_opacity,
