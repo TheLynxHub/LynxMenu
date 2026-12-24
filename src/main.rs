@@ -53,8 +53,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic, LR_DEFAULTSIZE, LR_SHARED,
-    LoadImageW, SM_CXSMICON, SM_CYSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW,
+    GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic, IsWindowVisible, LR_DEFAULTSIZE,
+    LR_SHARED, LoadImageW, SM_CXSMICON, SM_CYSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW,
     SetForegroundWindow, ShowWindow, WM_SETICON,
 };
 use windows::core::{BOOL, PCWSTR};
@@ -188,6 +188,8 @@ pub(crate) fn set_window_dark_titlebar(window: &Window, dark: bool) {
     let hwnd = HWND(win32.hwnd.get() as *mut _);
     let use_dark = BOOL::from(dark);
     let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW;
+    // Clear GPUI's transparent SetWindowCompositionAttribute blur before switching to DWM Acrylic.
+    popup_menu::disable_accent_blur(hwnd);
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -230,7 +232,53 @@ fn capture_settings_window_size(window: &Window) -> Option<[u32; 2]> {
     }
 }
 
+fn uncloak_after_present(
+    window: &mut Window,
+    hwnd_raw: isize,
+    remaining_frames: u8,
+    retries: u8,
+) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    window.on_next_frame(move |window, _cx| {
+        let hwnd = HWND(hwnd_raw as *mut _);
+        let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+        if !visible {
+            if retries > 0 {
+                window.refresh();
+                uncloak_after_present(window, hwnd_raw, remaining_frames, retries - 1);
+            } else {
+                popup_menu::set_cloaked(hwnd, false);
+            }
+            return;
+        }
+        if remaining_frames > 1 {
+            window.refresh();
+            uncloak_after_present(window, hwnd_raw, remaining_frames - 1, retries);
+            return;
+        }
+        popup_menu::keep_backdrop_active(hwnd);
+        popup_menu::set_cloaked(hwnd, false);
+    });
+}
+
 fn show_main_window(main_window: AnyWindowHandle, hwnd_raw: isize, cx: &mut App) {
+    let was_hidden =
+        hwnd_raw != 0 && !unsafe { IsWindowVisible(HWND(hwnd_raw as *mut _)).as_bool() };
+    if was_hidden {
+        let hwnd = HWND(hwnd_raw as *mut _);
+        popup_menu::set_cloaked(hwnd, true);
+        popup_menu::keep_backdrop_active(hwnd);
+    }
+    let _ = main_window.update(cx, |_, window, _| {
+        // Queue activate_window first so GPUI applies initial centered placement before SW_SHOW.
+        window.activate_window();
+        window.refresh();
+        if was_hidden {
+            uncloak_after_present(window, hwnd_raw, 2, 16);
+        }
+    });
     if hwnd_raw != 0 {
         cx.foreground_executor()
             .spawn(async move {
@@ -238,7 +286,7 @@ fn show_main_window(main_window: AnyWindowHandle, hwnd_raw: isize, cx: &mut App)
                 unsafe {
                     if IsIconic(hwnd).as_bool() {
                         let _ = ShowWindow(hwnd, SW_RESTORE);
-                    } else {
+                    } else if !IsWindowVisible(hwnd).as_bool() {
                         let _ = ShowWindow(hwnd, SW_SHOW);
                     }
                     let _ = SetForegroundWindow(hwnd);
@@ -246,10 +294,6 @@ fn show_main_window(main_window: AnyWindowHandle, hwnd_raw: isize, cx: &mut App)
             })
             .detach();
     }
-    let _ = main_window.update(cx, |_, window, _| {
-        window.activate_window();
-        window.refresh();
-    });
 }
 
 fn hide_main_window(hwnd_raw: isize, cx: &App) {
@@ -664,8 +708,15 @@ impl LynxMenuApp {
 
         set_window_dark_titlebar(window, cx.theme().is_dark());
         set_window_app_icon(window);
-        if !start_in_tray {
+        if !start_in_tray || post_update_restart_prompt {
+            if main_hwnd_raw != 0 {
+                let hwnd = HWND(main_hwnd_raw as *mut _);
+                popup_menu::set_cloaked(hwnd, true);
+                popup_menu::keep_backdrop_active(hwnd);
+            }
             window.focus(&focus_handle, cx);
+            window.activate_window();
+            uncloak_after_present(window, main_hwnd_raw, 2, 16);
         }
 
         let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
@@ -3741,7 +3792,6 @@ fn main() {
         cfg.extra_features.taskbar_restart_explorer_always,
         cfg.extra_features.taskbar_power_group,
     );
-    let start_in_tray = cfg.start_in_tray && !post_update_restart;
     let initial_theme = cfg.theme;
     let initial_lang = cfg.language.resolve();
     i18n::set_active_language(initial_lang);
@@ -3792,8 +3842,9 @@ fn main() {
             if let Some(titlebar) = options.titlebar.as_mut() {
                 titlebar.title = Some("LynxMenu".into());
             }
-            options.focus = !start_in_tray;
-            options.show = !start_in_tray;
+            // Reveal only after DWM Acrylic and the first frame are ready (avoids transparent flash).
+            options.focus = false;
+            options.show = false;
             options.is_resizable = true;
             options.window_background = WindowBackgroundAppearance::Blurred;
 

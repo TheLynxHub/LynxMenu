@@ -970,19 +970,19 @@ fn set_accent_policy(hwnd: HWND, state: u32, flags: u32) {
     }
 }
 
-fn disable_accent_blur(hwnd: HWND) {
+pub(crate) fn disable_accent_blur(hwnd: HWND) {
     set_accent_policy(hwnd, 0, 0);
 }
 
 /// DWM renders system backdrops flat grey on inactive windows; `SWP_NOACTIVATE` popups are never
 /// active, so mark the frame active (like native menus) to keep Acrylic on.
-fn keep_backdrop_active(hwnd: HWND) {
+pub(crate) fn keep_backdrop_active(hwnd: HWND) {
     unsafe {
         let _ = SendMessageW(hwnd, WM_NCACTIVATE, Some(WPARAM(1)), Some(LPARAM(0)));
     }
 }
 
-fn set_cloaked(hwnd: HWND, cloaked: bool) {
+pub(crate) fn set_cloaked(hwnd: HWND, cloaked: bool) {
     let val = BOOL::from(cloaked);
     unsafe {
         let _ = DwmSetWindowAttribute(
