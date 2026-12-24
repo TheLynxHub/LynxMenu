@@ -7,32 +7,37 @@ use lynxmenu_protocol::{
     PipeMessage, TPM_ALIGN_MASK, encode_bgra_as_ico, parse_menu_label, tidy_entries,
 };
 use windows::Win32::Foundation::{
-    CloseHandle, E_FAIL, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT,
-    REGDB_E_CLASSNOTREG, WPARAM,
+    CloseHandle, E_FAIL, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, LPARAM,
+    LRESULT, POINT, RECT, REGDB_E_CLASSNOTREG, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, GetDIBits, GetObjectW,
     HBITMAP, HDC, HGDIOBJ, ReleaseDC,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING, ReadFile, WriteFile,
+    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING,
+    ReadFile, WriteFile,
 };
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows::Win32::System::SystemInformation::GetTickCount64;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{
+    CreateEventW, GetCurrentThreadId, INFINITE, ResetEvent, WaitForSingleObject,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetFocus, GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_LCONTROL,
     VK_RCONTROL, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, EnumChildWindows, GA_ROOT, GetAncestor, GetClassNameW,
-    GetCursorPos, GetForegroundWindow, GetMenuItemCount, GetMenuItemInfoW, GetParent, GetPropW,
-    GetSystemMenu, GetWindowLongW,
-    GetWindowRect, GetWindowThreadProcessId, GWL_STYLE, HMENU, HTCAPTION, HTSYSMENU, IsIconic,
-    IsZoomed, MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED, MFS_GRAYED, MFT_RADIOCHECK, MFT_SEPARATOR,
-    MIIM_BITMAP, MIIM_CHECKMARKS, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU,
-    PostMessageW, RegisterWindowMessageW, RemovePropW, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE,
+    ASFW_ANY, AllowSetForegroundWindow, DispatchMessageW, EnumChildWindows, GA_ROOT, GetAncestor,
+    GetClassNameW, GetCursorPos, GetForegroundWindow, GetMenuItemCount, GetMenuItemInfoW,
+    GetParent, GetPropW, GetSystemMenu, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+    GWL_STYLE, HMENU, HTCAPTION, HTSYSMENU, IsIconic, IsZoomed, MENUITEMINFOW, MFS_CHECKED,
+    MFS_DISABLED, MFS_GRAYED, MFT_RADIOCHECK, MFT_SEPARATOR, MIIM_BITMAP, MIIM_CHECKMARKS,
+    MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, MSG, MsgWaitForMultipleObjects,
+    PM_NOREMOVE, PM_QS_PAINT, PM_QS_SENDMESSAGE, PM_REMOVE, PeekMessageW, PostMessageW, QS_PAINT,
+    QS_SENDMESSAGE, RegisterWindowMessageW, RemovePropW, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE,
     SC_MOUSEMENU, SC_MOVE, SC_RESTORE, SC_SIZE, SendMessageW, SetPropW, TPM_NONOTIFY,
     TPM_RETURNCMD, TPMPARAMS, WM_COMMAND, WM_CONTEXTMENU, WM_INITMENU, WM_INITMENUPOPUP,
     WM_NCDESTROY, WM_NCHITTEST, WM_RBUTTONDOWN, WM_SYSCOMMAND, WS_MAXIMIZEBOX,
@@ -1173,7 +1178,7 @@ unsafe fn read_hmenu_with_dc(
     out
 }
 
-fn open_pipe() -> Option<HANDLE> {
+fn open_pipe_with_flags(flags: FILE_FLAGS_AND_ATTRIBUTES) -> Option<HANDLE> {
     let pipe_name = wide_null(PIPE_NAME);
     match unsafe {
         CreateFileW(
@@ -1182,7 +1187,7 @@ fn open_pipe() -> Option<HANDLE> {
             FILE_SHARE_NONE,
             None,
             OPEN_EXISTING,
-            FILE_FLAGS_AND_ATTRIBUTES(0),
+            flags,
             None,
         )
     } {
@@ -1192,6 +1197,14 @@ fn open_pipe() -> Option<HANDLE> {
             None
         }
     }
+}
+
+fn open_pipe() -> Option<HANDLE> {
+    open_pipe_with_flags(FILE_FLAGS_AND_ATTRIBUTES(0))
+}
+
+fn open_pipe_overlapped() -> Option<HANDLE> {
+    open_pipe_with_flags(FILE_FLAG_OVERLAPPED)
 }
 
 fn allow_pipe_server_foreground(handle: HANDLE) {
@@ -1221,15 +1234,130 @@ fn send_instant_menu(msg: &PipeMessage) -> Option<()> {
 
 fn request_gpui_menu(msg: &PipeMessage) -> Option<MenuResponse> {
     let payload = serde_json::to_vec(msg).ok()?;
-    let handle = open_pipe()?;
+    let handle = open_pipe_overlapped()?;
     let _guard = HandleGuard(handle);
+    let event = unsafe { CreateEventW(None, true, false, None) }.ok()?;
+    let _event_guard = HandleGuard(event);
 
     // Let lynx-menu.exe bring its popup window to the foreground for keyboard focus & outside-click dismiss.
     allow_pipe_server_foreground(handle);
 
-    write_frame(handle, &payload)?;
-    let resp_bytes = read_frame(handle)?;
+    write_frame_overlapped(handle, event, &payload)?;
+    let resp_bytes = read_frame_overlapped(handle, event)?;
     serde_json::from_slice(&resp_bytes).ok()
+}
+
+fn wait_overlapped_pumping(handle: HANDLE, event: HANDLE, ov: &OVERLAPPED) -> Option<u32> {
+    let handles = [event];
+    let wake_mask = QS_PAINT | QS_SENDMESSAGE;
+    loop {
+        let wait = unsafe { MsgWaitForMultipleObjects(Some(&handles), false, INFINITE, wake_mask) };
+        if wait == WAIT_OBJECT_0 {
+            let mut transferred = 0u32;
+            unsafe { GetOverlappedResult(handle, ov, &raw mut transferred, false) }.ok()?;
+            return Some(transferred);
+        }
+        if wait.0 == WAIT_OBJECT_0.0 + 1 {
+            // Service inter-thread sent messages (including DWM's WM_NULL hung check and
+            // WM_NCACTIVATE) and paint messages without dispatching clicks or keys that
+            // could re-enter this hook behind the open popup.
+            let mut msg = MSG::default();
+            let _ = unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE) };
+            for _ in 0..16 {
+                if !unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_REMOVE | PM_QS_PAINT) }
+                    .as_bool()
+                {
+                    break;
+                }
+                unsafe { DispatchMessageW(&msg) };
+            }
+            continue;
+        }
+        // Cancel pending I/O and wait for completion before `ov` and its buffer leave the stack.
+        let _ = unsafe { CancelIoEx(handle, Some(ov)) };
+        let _ = unsafe { WaitForSingleObject(event, 100) };
+        return None;
+    }
+}
+
+fn write_frame_overlapped(handle: HANDLE, event: HANDLE, payload: &[u8]) -> Option<()> {
+    let len = u32::try_from(payload.len()).ok()?.to_le_bytes();
+    write_all_overlapped(handle, event, &len)?;
+    write_all_overlapped(handle, event, payload)
+}
+
+fn write_all_overlapped(handle: HANDLE, event: HANDLE, mut buf: &[u8]) -> Option<()> {
+    while !buf.is_empty() {
+        let _ = unsafe { ResetEvent(event) };
+        let mut ov = OVERLAPPED {
+            hEvent: event,
+            ..Default::default()
+        };
+        let mut written = 0u32;
+        let res = unsafe { WriteFile(handle, Some(buf), Some(&raw mut written), Some(&raw mut ov)) };
+        let transferred = match res {
+            Ok(()) => {
+                let mut done = 0u32;
+                if unsafe { GetOverlappedResult(handle, &ov, &raw mut done, false) }.is_ok() {
+                    done
+                } else {
+                    written
+                }
+            }
+            Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
+                wait_overlapped_pumping(handle, event, &ov)?
+            }
+            Err(_) => return None,
+        };
+        if transferred == 0 {
+            return None;
+        }
+        buf = &buf[transferred as usize..];
+    }
+    Some(())
+}
+
+fn read_frame_overlapped(handle: HANDLE, event: HANDLE) -> Option<Vec<u8>> {
+    let mut len_buf = [0u8; 4];
+    read_exact_overlapped(handle, event, &mut len_buf)?;
+    let len = u32::from_le_bytes(len_buf) as usize;
+    if len == 0 || len > 4 * 1024 * 1024 {
+        return None;
+    }
+    let mut buf = vec![0u8; len];
+    read_exact_overlapped(handle, event, &mut buf)?;
+    Some(buf)
+}
+
+fn read_exact_overlapped(handle: HANDLE, event: HANDLE, mut buf: &mut [u8]) -> Option<()> {
+    while !buf.is_empty() {
+        let _ = unsafe { ResetEvent(event) };
+        let mut ov = OVERLAPPED {
+            hEvent: event,
+            ..Default::default()
+        };
+        let mut read = 0u32;
+        let res = unsafe { ReadFile(handle, Some(buf), Some(&raw mut read), Some(&raw mut ov)) };
+        let transferred = match res {
+            Ok(()) => {
+                let mut done = 0u32;
+                if unsafe { GetOverlappedResult(handle, &ov, &raw mut done, false) }.is_ok() {
+                    done
+                } else {
+                    read
+                }
+            }
+            Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
+                wait_overlapped_pumping(handle, event, &ov)?
+            }
+            Err(_) => return None,
+        };
+        if transferred == 0 {
+            return None;
+        }
+        buf = &mut buf[transferred as usize..];
+    }
+    Some(())
 }
 
 fn write_frame(handle: HANDLE, payload: &[u8]) -> Option<()> {
@@ -1250,30 +1378,6 @@ fn write_all(handle: HANDLE, mut buf: &[u8]) -> Option<()> {
     Some(())
 }
 
-fn read_frame(handle: HANDLE) -> Option<Vec<u8>> {
-    let mut len_buf = [0u8; 4];
-    read_exact(handle, &mut len_buf)?;
-    let len = u32::from_le_bytes(len_buf) as usize;
-    if len == 0 || len > 4 * 1024 * 1024 {
-        return None;
-    }
-    let mut buf = vec![0u8; len];
-    read_exact(handle, &mut buf)?;
-    Some(buf)
-}
-
-fn read_exact(handle: HANDLE, mut buf: &mut [u8]) -> Option<()> {
-    while !buf.is_empty() {
-        let mut read = 0u32;
-        unsafe { ReadFile(handle, Some(buf), Some(&raw mut read), None) }.ok()?;
-        if read == 0 {
-            return None;
-        }
-        buf = &mut buf[read as usize..];
-    }
-    Some(())
-}
-
 struct HandleGuard(HANDLE);
 impl Drop for HandleGuard {
     fn drop(&mut self) {
@@ -1289,6 +1393,69 @@ mod tests {
         SetMenuItemInfoW,
     };
     use windows::core::w;
+
+    #[test]
+    fn overlapped_pipe_roundtrip_and_disconnect() {
+        use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+        use windows::Win32::System::Pipes::{
+            ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
+        };
+
+        let name = format!(r"\\.\pipe\LynxMenuHookTest_{}", std::process::id());
+        let wname = wide_null(&name);
+        let server = unsafe {
+            CreateNamedPipeW(
+                PCWSTR(wname.as_ptr()),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                4096,
+                4096,
+                0,
+                None,
+            )
+        };
+        assert!(!server.is_invalid());
+        let server_raw = server.0 as usize;
+        let t = std::thread::spawn(move || {
+            let srv = HANDLE(server_raw as *mut _);
+            let _g = HandleGuard(srv);
+            let _ = unsafe { ConnectNamedPipe(srv, None) };
+            let mut len_buf = [0u8; 4];
+            let mut read = 0u32;
+            let _ = unsafe { ReadFile(srv, Some(&mut len_buf), Some(&raw mut read), None) };
+            let len = u32::from_le_bytes(len_buf) as usize;
+            let mut req = vec![0u8; len];
+            let _ = unsafe { ReadFile(srv, Some(&mut req), Some(&raw mut read), None) };
+            assert_eq!(req, b"ping");
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let _ = write_frame(srv, b"pong");
+        });
+
+        let client = unsafe {
+            CreateFileW(
+                PCWSTR(wname.as_ptr()),
+                (GENERIC_READ | GENERIC_WRITE).0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED,
+                None,
+            )
+        }
+        .expect("connect test pipe");
+        let _cg = HandleGuard(client);
+        let event = unsafe { CreateEventW(None, true, false, None) }.expect("event");
+        let _eg = HandleGuard(event);
+
+        assert!(write_frame_overlapped(client, event, b"ping").is_some());
+        assert_eq!(
+            read_frame_overlapped(client, event).as_deref(),
+            Some(b"pong".as_slice())
+        );
+        t.join().unwrap();
+        assert!(read_frame_overlapped(client, event).is_none());
+    }
 
     #[test]
     fn non_explorer_only_intercepts_defview_and_file_dialog_sysmenu() {
