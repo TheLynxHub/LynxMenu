@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 
 use lynxmenu_protocol::{
@@ -203,6 +203,12 @@ pub const CMD_GOTO_ADD_CURRENT: u32 = 140;
 pub const CMD_GOTO_PIN_TOGGLE: u32 = 141;
 pub const CMD_GOTO_MANAGE: u32 = 142;
 
+// "Copy file hash" submenu (opt-in via Extra features).
+pub const CMD_COPY_HASH_MD5: u32 = 143;
+pub const CMD_COPY_HASH_SHA1: u32 = 144;
+pub const CMD_COPY_HASH_SHA256: u32 = 145;
+pub const CMD_COPY_HASH_SHA512: u32 = 146;
+
 pub const CMD_NEW_TYPE_BASE: u32 = 0x2000;
 pub const CMD_NEW_TYPE_END: u32 = 0x2FFF;
 
@@ -286,6 +292,15 @@ static EXTRA_COPY_PATH_SUBMENU: AtomicBool = AtomicBool::new(false);
 static EXTRA_COPY_PATH_DEFAULT: AtomicU8 = AtomicU8::new(0);
 static EXTRA_COPY_PATH_DEV_FORMATS: AtomicBool = AtomicBool::new(false);
 static EXTRA_COPY_RELATIVE_PATH: AtomicBool = AtomicBool::new(false);
+static EXTRA_COPY_FILE_HASH: AtomicBool = AtomicBool::new(false);
+static HASH_JOB_GEN: AtomicU64 = AtomicU64::new(0);
+const SLOW_HASH_NOTIFY_DELAY: std::time::Duration = std::time::Duration::from_millis(350);
+const HASH_PROGRESS_THROTTLE: std::time::Duration = std::time::Duration::from_millis(45);
+
+/// Cancels any currently running background file-hash job.
+pub fn cancel_active_hash() {
+    HASH_JOB_GEN.fetch_add(1, Ordering::AcqRel);
+}
 static EXTRA_QUICK_SELECT: AtomicU8 = AtomicU8::new(0);
 static EXTRA_FILE_ATTRS: AtomicU8 = AtomicU8::new(0);
 static EXTRA_QUICK_UTILS: AtomicU8 = AtomicU8::new(0);
@@ -571,6 +586,10 @@ pub fn is_copy_path_submenu_label(label: &str) -> bool {
 
 pub fn set_extra_copy_relative_path(enabled: bool) {
     EXTRA_COPY_RELATIVE_PATH.store(enabled, Ordering::Release);
+}
+
+pub fn set_extra_copy_file_hash(enabled: bool) {
+    EXTRA_COPY_FILE_HASH.store(enabled, Ordering::Release);
 }
 
 pub fn is_copy_relative_cmd(id: u32) -> bool {
@@ -1722,6 +1741,11 @@ fn build_menu_with_hoisted_mode(
         {
             entries.push(rel);
         }
+        if EXTRA_COPY_FILE_HASH.load(Ordering::Acquire)
+            && let Some(hash_menu) = build_copy_hash_submenu(&target.selected)
+        {
+            entries.push(hash_menu);
+        }
         let sel_opts = QuickSelectOptions::from_bits(EXTRA_QUICK_SELECT.load(Ordering::Acquire));
         append_quick_select_item_entries(
             &mut entries,
@@ -2158,6 +2182,7 @@ pub fn execute_action(
         CMD_COPY_PATH_QUOTED..=CMD_COPY_PATH_CD => copy_paths_for_cmd(target, id),
         CMD_COPY_RELATIVE_BASE..=CMD_COPY_RELATIVE_END => copy_relative_for_index(target, id),
         CMD_COPY_RELATIVE_PICK => pick_and_copy_relative_path(target),
+        CMD_COPY_HASH_MD5..=CMD_COPY_HASH_SHA512 => copy_file_hashes(target, id),
         CMD_PASTE => send_defview_cmd(target, FCIDM_SHVIEW_PASTE),
         CMD_UNDO => send_explorer_cmd(target, FCIDM_SHVIEW_UNDO),
         CMD_RENAME => send_defview_cmd(target, FCIDM_SHVIEW_RENAME),
@@ -2611,6 +2636,165 @@ fn format_copy_paths(target: &ExplorerTarget, cmd: u32) -> Option<String> {
         })
         .collect();
     (!lines.is_empty()).then(|| lines.join("\r\n"))
+}
+
+fn hash_algorithm_for_cmd(cmd: u32) -> Option<crate::updater::HashAlgorithm> {
+    use crate::updater::HashAlgorithm;
+    match cmd {
+        CMD_COPY_HASH_MD5 => Some(HashAlgorithm::Md5),
+        CMD_COPY_HASH_SHA1 => Some(HashAlgorithm::Sha1),
+        CMD_COPY_HASH_SHA256 => Some(HashAlgorithm::Sha256),
+        CMD_COPY_HASH_SHA512 => Some(HashAlgorithm::Sha512),
+        _ => None,
+    }
+}
+
+fn build_copy_hash_submenu(selected: &[PathBuf]) -> Option<MenuEntry> {
+    if !selected.iter().take(MAX_ATTR_INSPECT).any(|p| p.is_file()) {
+        return None;
+    }
+    let s = crate::i18n::active_language().strings();
+    Some(MenuEntry::Submenu {
+        label: s.menu_copy_hash.into(),
+        disabled: false,
+        icon: Some(MenuIcon::Named("copy".into())),
+        mnemonic: None,
+        children: vec![
+            item(CMD_COPY_HASH_SHA256, "SHA-256", None, false, "copy"),
+            item(CMD_COPY_HASH_SHA512, "SHA-512", None, false, "copy"),
+            item(CMD_COPY_HASH_SHA1, "SHA-1", None, false, "copy"),
+            item(CMD_COPY_HASH_MD5, "MD5", None, false, "copy"),
+        ],
+    })
+}
+
+fn format_file_hashes_with_progress(
+    paths: &[PathBuf],
+    algorithm: crate::updater::HashAlgorithm,
+    on_progress: &mut dyn FnMut(u64) -> bool,
+) -> Option<String> {
+    let files: Vec<&Path> = paths
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|p| p.is_file())
+        .collect();
+    if files.is_empty() {
+        return None;
+    }
+    if files.len() == 1 {
+        return crate::updater::hash_file_with_progress(files[0], algorithm, on_progress)
+            .ok()
+            .flatten();
+    }
+    let mut lines = Vec::with_capacity(files.len());
+    let mut completed_bytes = 0u64;
+    for file in files {
+        let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut last_file_bytes = 0u64;
+        let res = crate::updater::hash_file_with_progress(file, algorithm, &mut |bytes| {
+            last_file_bytes = bytes;
+            on_progress(completed_bytes.saturating_add(bytes))
+        });
+        match res {
+            Ok(Some(digest)) => {
+                completed_bytes = completed_bytes.saturating_add(file_len.max(last_file_bytes));
+                let name = file
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| file.to_string_lossy().into_owned());
+                lines.push(format!("{digest}  {name}"));
+            }
+            Ok(None) => return None,
+            Err(_) => {
+                completed_bytes = completed_bytes.saturating_add(file_len);
+                continue;
+            }
+        }
+    }
+    (!lines.is_empty()).then(|| lines.join("\r\n"))
+}
+
+#[cfg(test)]
+fn format_file_hashes(
+    paths: &[PathBuf],
+    algorithm: crate::updater::HashAlgorithm,
+) -> Option<String> {
+    format_file_hashes_with_progress(paths, algorithm, &mut |_| true)
+}
+
+fn copy_file_hashes(target: &ExplorerTarget, cmd: u32) {
+    let Some(algorithm) = hash_algorithm_for_cmd(cmd) else {
+        return;
+    };
+    let my_gen = HASH_JOB_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    let s = crate::i18n::active_language().strings();
+    let alg_label = algorithm.label();
+
+    let files: Vec<&Path> = target
+        .selected
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|p| p.is_file())
+        .collect();
+    let total_bytes: u64 = files
+        .iter()
+        .filter_map(|p| p.metadata().ok().map(|m| m.len()))
+        .fold(0u64, u64::saturating_add);
+    let subtitle = if files.len() == 1 {
+        files[0]
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    } else {
+        s.util_change_ext_multi_tpl
+            .replace("{count}", &files.len().to_string())
+    };
+
+    let started = std::time::Instant::now();
+    let mut last_push = std::time::Instant::now();
+    let mut notified = false;
+    let mut cancelled = false;
+
+    let result = format_file_hashes_with_progress(&target.selected, algorithm, &mut |done_bytes| {
+        if HASH_JOB_GEN.load(Ordering::Acquire) != my_gen {
+            cancelled = true;
+            return false;
+        }
+        let elapsed = started.elapsed();
+        let should_push = (!notified && elapsed >= SLOW_HASH_NOTIFY_DELAY)
+            || (notified && last_push.elapsed() >= HASH_PROGRESS_THROTTLE);
+        if should_push {
+            notified = true;
+            last_push = std::time::Instant::now();
+            let progress = (total_bytes > 0).then(|| (done_bytes as f64 / total_bytes as f64) as f32);
+            crate::hash_toast::send(crate::hash_toast::ToastEvent::Progress {
+                job_id: my_gen,
+                algorithm: alg_label,
+                subtitle: subtitle.clone(),
+                progress,
+            });
+        }
+        true
+    });
+
+    if cancelled || HASH_JOB_GEN.load(Ordering::Acquire) != my_gen {
+        return;
+    }
+    if let Some(text) = result {
+        set_clipboard_text(&text);
+        if notified {
+            crate::hash_toast::send(crate::hash_toast::ToastEvent::Done {
+                job_id: my_gen,
+                algorithm: alg_label,
+                subtitle,
+            });
+        }
+    } else {
+        crate::hash_toast::send(crate::hash_toast::ToastEvent::Error {
+            job_id: my_gen,
+            subtitle,
+        });
+    }
 }
 
 fn copy_paths_for_cmd(target: &ExplorerTarget, cmd: u32) {
@@ -6977,5 +7161,74 @@ mod tests {
         assert!(is_copy_relative_cmd(CMD_COPY_RELATIVE_BASE));
         assert!(is_copy_relative_cmd(CMD_COPY_RELATIVE_PICK));
         assert!(!is_copy_relative_cmd(CMD_COPY_PATH));
+    }
+
+    #[test]
+    fn copy_file_hash_submenu_and_digests() {
+        use crate::updater::HashAlgorithm;
+
+        let dir = std::env::temp_dir().join(format!("lynxmenu_hash_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let a = dir.join("alpha.txt");
+        let b = dir.join("beta.txt");
+        let sub = dir.join("folder");
+        std::fs::write(&a, b"abc").expect("write alpha");
+        std::fs::write(&b, b"").expect("write beta");
+        std::fs::create_dir_all(&sub).expect("create sub");
+
+        assert!(build_copy_hash_submenu(std::slice::from_ref(&sub)).is_none());
+        let Some(MenuEntry::Submenu { children, .. }) =
+            build_copy_hash_submenu(&[sub.clone(), a.clone()])
+        else {
+            panic!("expected Copy hash submenu when selection contains a file");
+        };
+        let ids: Vec<u32> = children
+            .iter()
+            .filter_map(|e| match e {
+                MenuEntry::Item { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                CMD_COPY_HASH_SHA256,
+                CMD_COPY_HASH_SHA512,
+                CMD_COPY_HASH_SHA1,
+                CMD_COPY_HASH_MD5,
+            ]
+        );
+
+        assert_eq!(
+            format_file_hashes(std::slice::from_ref(&a), HashAlgorithm::Md5).as_deref(),
+            Some("900150983cd24fb0d6963f7d28e17f72")
+        );
+        assert_eq!(
+            format_file_hashes(std::slice::from_ref(&a), HashAlgorithm::Sha1).as_deref(),
+            Some("a9993e364706816aba3e25717850c26c9cd0d89d")
+        );
+        assert_eq!(
+            format_file_hashes(std::slice::from_ref(&a), HashAlgorithm::Sha256).as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        assert_eq!(
+            format_file_hashes(std::slice::from_ref(&a), HashAlgorithm::Sha512).as_deref(),
+            Some(
+                "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+            )
+        );
+        assert_eq!(
+            format_file_hashes(&[sub, a.clone(), b], HashAlgorithm::Sha256).as_deref(),
+            Some(
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  alpha.txt\r\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  beta.txt"
+            )
+        );
+        assert!(format_file_hashes_with_progress(&[a], HashAlgorithm::Sha256, &mut |_| false).is_none());
+        assert_eq!(crate::updater::hash_buffer_size(100), 64 * 1024);
+        assert_eq!(crate::updater::hash_buffer_size(500 * 1024), 500 * 1024);
+        assert_eq!(crate::updater::hash_buffer_size(50 * 1024 * 1024), 1024 * 1024);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

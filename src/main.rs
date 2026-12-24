@@ -3,6 +3,7 @@
 mod config;
 mod explorer_attach;
 mod ext_prompt;
+mod hash_toast;
 mod fonts;
 mod heroui;
 mod i18n;
@@ -631,6 +632,7 @@ impl LynxMenuApp {
         let main_hwnd_raw = extract_hwnd_raw(window);
 
         let (tray_handle, tray_rx) = tray::TrayHandle::start(installed, enabled);
+        let hash_toast_rx = hash_toast::init();
         let tray = Arc::new(tray_handle);
 
         let close_flag_cb = Arc::clone(&close_to_tray_flag);
@@ -850,6 +852,11 @@ impl LynxMenuApp {
                 let _ = this.update(cx, |app, cx| app.handle_tray_event(event, cx));
             }
         });
+
+        cx.spawn(async move |_, cx| {
+            hash_toast::run_loop(hash_toast_rx, cx).await;
+        })
+        .detach();
 
         let activation_sub = cx.observe_window_activation(window, |_, _, cx| {
             cx.notify();
@@ -2038,6 +2045,14 @@ impl LynxMenuApp {
         self.config.extra_features.copy_relative_path = next;
         let _ = self.config.save();
         shell_menu::set_extra_copy_relative_path(next);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_copy_file_hash(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.copy_file_hash = next;
+        self.config.extra_features.copy_file_hash = next;
+        let _ = self.config.save();
+        shell_menu::set_extra_copy_file_hash(next);
         cx.notify();
     }
 
@@ -3359,6 +3374,7 @@ impl LynxMenuApp {
             self.extra_features.copy_path_dev_formats,
         );
         shell_menu::set_extra_copy_relative_path(self.extra_features.copy_relative_path);
+        shell_menu::set_extra_copy_file_hash(self.extra_features.copy_file_hash);
         self.start_in_tray = self.config.start_in_tray;
         self.close_to_tray = self.config.close_to_tray;
         self.close_to_tray_flag
@@ -3685,6 +3701,7 @@ fn main() {
         cfg.extra_features.copy_path_dev_formats,
     );
     shell_menu::set_extra_copy_relative_path(cfg.extra_features.copy_relative_path);
+    shell_menu::set_extra_copy_file_hash(cfg.extra_features.copy_file_hash);
     shell_menu::set_extra_quick_select(
         cfg.extra_features.quick_select,
         cfg.extra_features.quick_select_style,

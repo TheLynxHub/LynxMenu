@@ -1036,6 +1036,11 @@ fn nc_frame_size(hwnd: HWND) -> (i32, i32) {
 }
 
 /// Applies DWM dark/light mode, backdrop material, corner rounding, and border color for the active theme.
+pub(crate) fn configure_floating_transparent_hwnd(hwnd: HWND) {
+    configure_persistent_dwm(hwnd);
+    apply_dwm_theme(hwnd, false, crate::config::MenuTheme::Minimalist);
+}
+
 fn apply_dwm_theme(hwnd: HWND, is_dark: bool, menu_theme: crate::config::MenuTheme) {
     let use_dark = BOOL::from(is_dark);
     let is_transparent = menu_theme.uses_transparent_canvas();
