@@ -7,8 +7,8 @@ use lynxmenu_protocol::{
     PipeMessage, TPM_ALIGN_MASK, encode_bgra_as_ico, parse_menu_label, tidy_entries,
 };
 use windows::Win32::Foundation::{
-    CloseHandle, E_FAIL, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, LPARAM,
-    LRESULT, POINT, RECT, REGDB_E_CLASSNOTREG, WAIT_OBJECT_0, WPARAM,
+    CloseHandle, E_FAIL, ERROR_IO_PENDING, ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, HANDLE,
+    HWND, LPARAM, LRESULT, POINT, RECT, REGDB_E_CLASSNOTREG, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, GetDIBits, GetObjectW,
@@ -19,7 +19,7 @@ use windows::Win32::Storage::FileSystem::{
     ReadFile, WriteFile,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
-use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
+use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentThreadId, INFINITE, ResetEvent, WaitForSingleObject,
@@ -35,9 +35,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetParent, GetPropW, GetSystemMenu, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
     GWL_STYLE, HMENU, HTCAPTION, HTSYSMENU, IsIconic, IsZoomed, MENUITEMINFOW, MFS_CHECKED,
     MFS_DISABLED, MFS_GRAYED, MFT_RADIOCHECK, MFT_SEPARATOR, MIIM_BITMAP, MIIM_CHECKMARKS,
-    MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, MSG, MsgWaitForMultipleObjects,
-    PM_NOREMOVE, PM_QS_PAINT, PM_QS_SENDMESSAGE, PM_REMOVE, PeekMessageW, PostMessageW, QS_PAINT,
-    QS_SENDMESSAGE, RegisterWindowMessageW, RemovePropW, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE,
+    MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, MSG, MsgWaitForMultipleObjectsEx,
+    MWMO_INPUTAVAILABLE, PM_NOREMOVE, PM_QS_PAINT, PM_QS_SENDMESSAGE, PM_REMOVE, PeekMessageW,
+    PostMessageW, QS_PAINT, QS_SENDMESSAGE, RegisterWindowMessageW, RemovePropW, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE,
     SC_MOUSEMENU, SC_MOVE, SC_RESTORE, SC_SIZE, SendMessageW, SetPropW, TPM_NONOTIFY,
     TPM_RETURNCMD, TPMPARAMS, WM_COMMAND, WM_CONTEXTMENU, WM_INITMENU, WM_INITMENUPOPUP,
     WM_NCDESTROY, WM_NCHITTEST, WM_RBUTTONDOWN, WM_SYSCOMMAND, WS_MAXIMIZEBOX,
@@ -1180,23 +1180,29 @@ unsafe fn read_hmenu_with_dc(
 
 fn open_pipe_with_flags(flags: FILE_FLAGS_AND_ATTRIBUTES) -> Option<HANDLE> {
     let pipe_name = wide_null(PIPE_NAME);
-    match unsafe {
-        CreateFileW(
-            PCWSTR(pipe_name.as_ptr()),
-            (GENERIC_READ | GENERIC_WRITE).0,
-            FILE_SHARE_NONE,
-            None,
-            OPEN_EXISTING,
-            flags,
-            None,
-        )
-    } {
-        Ok(h) => Some(h),
-        Err(_) => {
-            invalidate_intercept_cache();
-            None
+    for attempt in 0..2 {
+        match unsafe {
+            CreateFileW(
+                PCWSTR(pipe_name.as_ptr()),
+                (GENERIC_READ | GENERIC_WRITE).0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                flags,
+                None,
+            )
+        } {
+            Ok(h) => return Some(h),
+            Err(e) if attempt == 0 && e.code() == ERROR_PIPE_BUSY.to_hresult() => {
+                // Retry once during standby pipe-instance handoff so InstantMenu isn't dropped
+                // into the slower TrackPopupMenuEx ShowMenu fallback.
+                let _ = unsafe { WaitNamedPipeW(PCWSTR(pipe_name.as_ptr()), 50) };
+            }
+            Err(_) => break,
         }
     }
+    invalidate_intercept_cache();
+    None
 }
 
 fn open_pipe() -> Option<HANDLE> {
@@ -1251,7 +1257,11 @@ fn wait_overlapped_pumping(handle: HANDLE, event: HANDLE, ov: &OVERLAPPED) -> Op
     let handles = [event];
     let wake_mask = QS_PAINT | QS_SENDMESSAGE;
     loop {
-        let wait = unsafe { MsgWaitForMultipleObjects(Some(&handles), false, INFINITE, wake_mask) };
+        // MWMO_INPUTAVAILABLE ensures already-queued DWM/paint messages wake immediately instead
+        // of freezing Explorer (white title bar) until a new click arrives.
+        let wait = unsafe {
+            MsgWaitForMultipleObjectsEx(Some(&handles), INFINITE, wake_mask, MWMO_INPUTAVAILABLE)
+        };
         if wait == WAIT_OBJECT_0 {
             let mut transferred = 0u32;
             unsafe { GetOverlappedResult(handle, ov, &raw mut transferred, false) }.ok()?;
@@ -1263,13 +1273,20 @@ fn wait_overlapped_pumping(handle: HANDLE, event: HANDLE, ov: &OVERLAPPED) -> Op
             // could re-enter this hook behind the open popup.
             let mut msg = MSG::default();
             let _ = unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE) };
-            for _ in 0..16 {
+            let mut pumped = 0;
+            while pumped < 16 {
                 if !unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_REMOVE | PM_QS_PAINT) }
                     .as_bool()
                 {
                     break;
                 }
                 unsafe { DispatchMessageW(&msg) };
+                pumped += 1;
+            }
+            if pumped == 16 && unsafe { WaitForSingleObject(event, 1) } == WAIT_OBJECT_0 {
+                let mut transferred = 0u32;
+                unsafe { GetOverlappedResult(handle, ov, &raw mut transferred, false) }.ok()?;
+                return Some(transferred);
             }
             continue;
         }
