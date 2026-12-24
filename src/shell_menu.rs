@@ -18,11 +18,12 @@ use windows::Win32::Graphics::Gdi::{
     GetObjectW, HBITMAP, HDC, HGDIOBJ, ReleaseDC,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
-    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_WRITE_ATTRIBUTES, GetDriveTypeW, GetFileAttributesExW, GetFileExInfoStandard,
-    OPEN_EXISTING, SetFileAttributesW, SetFileTime, WIN32_FILE_ATTRIBUTE_DATA,
+    CreateFileW, DeleteFileW, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, GetDriveTypeW, GetFileAttributesExW,
+    GetFileAttributesW, GetFileExInfoStandard, INVALID_FILE_ATTRIBUTES, OPEN_EXISTING,
+    SetFileAttributesW, SetFileTime, WIN32_FILE_ATTRIBUTE_DATA,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
@@ -208,6 +209,7 @@ pub const CMD_COPY_HASH_MD5: u32 = 143;
 pub const CMD_COPY_HASH_SHA1: u32 = 144;
 pub const CMD_COPY_HASH_SHA256: u32 = 145;
 pub const CMD_COPY_HASH_SHA512: u32 = 146;
+pub const CMD_UNBLOCK_FILE: u32 = 147;
 
 pub const CMD_NEW_TYPE_BASE: u32 = 0x2000;
 pub const CMD_NEW_TYPE_END: u32 = 0x2FFF;
@@ -373,6 +375,7 @@ const UTIL_NEW_TEMPLATES: u8 = 1 << 2;
 const UTIL_FOLDER_OPTIONS: u8 = 1 << 3;
 const UTIL_TAKE_OWNERSHIP: u8 = 1 << 4;
 const UTIL_REG_DLL: u8 = 1 << 5;
+const UTIL_UNBLOCK_FILE: u8 = 1 << 6;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct QuickUtilOptions {
@@ -382,6 +385,7 @@ struct QuickUtilOptions {
     folder_options: bool,
     take_ownership: bool,
     reg_dll: bool,
+    unblock_file: bool,
 }
 
 impl QuickUtilOptions {
@@ -393,6 +397,7 @@ impl QuickUtilOptions {
             folder_options: (bits & UTIL_FOLDER_OPTIONS) != 0,
             take_ownership: (bits & UTIL_TAKE_OWNERSHIP) != 0,
             reg_dll: (bits & UTIL_REG_DLL) != 0,
+            unblock_file: (bits & UTIL_UNBLOCK_FILE) != 0,
         }
     }
 }
@@ -404,6 +409,7 @@ pub fn set_extra_quick_utils(
     folder_options: bool,
     take_ownership: bool,
     reg_dll: bool,
+    unblock_file: bool,
 ) {
     let mut bits = 0u8;
     if enabled {
@@ -423,6 +429,9 @@ pub fn set_extra_quick_utils(
     }
     if reg_dll {
         bits |= UTIL_REG_DLL;
+    }
+    if unblock_file {
+        bits |= UTIL_UNBLOCK_FILE;
     }
     EXTRA_QUICK_UTILS.store(bits, Ordering::Release);
 }
@@ -2223,6 +2232,7 @@ pub fn execute_action(
         CMD_TAKE_OWNERSHIP => take_ownership_elevated(&target.selected),
         CMD_REG_DLL => regsvr32_elevated(&target.selected, false),
         CMD_UNREG_DLL => regsvr32_elevated(&target.selected, true),
+        CMD_UNBLOCK_FILE => unblock_selected_files(target),
         id if is_go_to_cmd(id) => execute_go_to_command(id, Some(target)),
         _ => {}
     }
@@ -4060,6 +4070,15 @@ fn append_quick_util_item_entries(
             "ban",
         ));
     }
+    if opts.unblock_file && selected.iter().take(MAX_ATTR_INSPECT).any(|p| is_file_blocked(p)) {
+        entries.push(item(
+            CMD_UNBLOCK_FILE,
+            s.menu_util_unblock_file,
+            None,
+            false,
+            "check",
+        ));
+    }
     if opts.take_ownership {
         entries.push(item(
             CMD_TAKE_OWNERSHIP,
@@ -4068,6 +4087,85 @@ fn append_quick_util_item_entries(
             false,
             "important",
         ));
+    }
+}
+
+fn is_internet_zone_identifier(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    for line in text.lines() {
+        if let Some((key, val)) = line.trim().split_once('=')
+            && key.trim().eq_ignore_ascii_case("ZoneId")
+            && let Ok(zone_id) = val.trim().parse::<u32>()
+        {
+            return zone_id >= 3;
+        }
+    }
+    false
+}
+
+fn is_file_blocked(path: &Path) -> bool {
+    if path.parent().is_none() {
+        return false;
+    }
+    let ads = format!("{}:Zone.Identifier", path.to_string_lossy());
+    let ads_w = wide_null(&ads);
+    let attrs = unsafe { GetFileAttributesW(PCWSTR(ads_w.as_ptr())) };
+    if attrs == INVALID_FILE_ATTRIBUTES || !path.is_file() {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::open(&ads) else {
+        return false;
+    };
+    let mut buf = [0u8; 512];
+    let Ok(n) = std::io::Read::read(&mut file, &mut buf) else {
+        return false;
+    };
+    is_internet_zone_identifier(&buf[..n])
+}
+
+fn unblock_file_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut unblocked = Vec::new();
+    for path in paths {
+        if !is_file_blocked(path) {
+            continue;
+        }
+        let path_w = wide_null(&path.to_string_lossy());
+        let ads_w = wide_null(&format!("{}:Zone.Identifier", path.to_string_lossy()));
+        let orig_attrs = unsafe { GetFileAttributesW(PCWSTR(path_w.as_ptr())) };
+        let was_readonly =
+            orig_attrs != INVALID_FILE_ATTRIBUTES && (orig_attrs & FILE_ATTRIBUTE_READONLY.0) != 0;
+        if was_readonly {
+            let _ = unsafe {
+                SetFileAttributesW(
+                    PCWSTR(path_w.as_ptr()),
+                    FILE_FLAGS_AND_ATTRIBUTES(orig_attrs & !FILE_ATTRIBUTE_READONLY.0),
+                )
+            };
+        }
+        let deleted = unsafe { DeleteFileW(PCWSTR(ads_w.as_ptr())) }.is_ok();
+        if was_readonly {
+            let _ = unsafe {
+                SetFileAttributesW(
+                    PCWSTR(path_w.as_ptr()),
+                    FILE_FLAGS_AND_ATTRIBUTES(orig_attrs),
+                )
+            };
+        }
+        if deleted {
+            unblocked.push(path.clone());
+        }
+    }
+    unblocked
+}
+
+fn unblock_selected_files(target: &ExplorerTarget) {
+    let unblocked = unblock_file_paths(&target.selected);
+    if !unblocked.is_empty() {
+        if unblocked.len() <= MAX_ATTR_INSPECT {
+            notify_paths_changed(&unblocked, SHCNE_UPDATEITEM);
+        } else {
+            send_explorer_cmd(target, FCIDM_SHVIEW_REFRESH);
+        }
     }
 }
 
@@ -6764,6 +6862,102 @@ mod tests {
         assert_eq!(toggle_file_attribute_paths(&[file_a.clone()], FILE_ATTRIBUTE_HIDDEN.0), 1);
         assert_eq!(touch_modified_paths(&[file_a.clone(), temp_dir.clone()]), 2);
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn unblock_downloaded_file_detects_and_removes_zone_identifier() {
+        assert!(is_internet_zone_identifier(b"[ZoneTransfer]\r\nZoneId=3\r\n"));
+        assert!(is_internet_zone_identifier(b"[ZoneTransfer]\nzoneid = 4\n"));
+        assert!(!is_internet_zone_identifier(b"[ZoneTransfer]\r\nZoneId=1\r\n"));
+        assert!(!is_internet_zone_identifier(b"[ZoneTransfer]\r\nZoneId=2\r\n"));
+        assert!(!is_internet_zone_identifier(b"[ZoneTransfer]\r\n"));
+
+        let tmp = std::env::temp_dir().join(format!("lynxmenu_unblock_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let plain = tmp.join("plain.txt");
+        let intranet = tmp.join("intranet.txt");
+        let blocked = tmp.join("download.exe");
+        let ro_blocked = tmp.join("readonly_download.zip");
+        for f in [&plain, &intranet, &blocked, &ro_blocked] {
+            std::fs::write(f, b"data").unwrap();
+        }
+        std::fs::write(
+            format!("{}:Zone.Identifier", intranet.to_string_lossy()),
+            b"[ZoneTransfer]\r\nZoneId=1\r\n",
+        )
+        .unwrap();
+        std::fs::write(
+            format!("{}:Zone.Identifier", blocked.to_string_lossy()),
+            b"[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.com/\r\n",
+        )
+        .unwrap();
+        std::fs::write(
+            format!("{}:Zone.Identifier", ro_blocked.to_string_lossy()),
+            b"[ZoneTransfer]\r\nZoneId=3\r\n",
+        )
+        .unwrap();
+
+        let ro_w = wide_null(&ro_blocked.to_string_lossy());
+        let orig_ro = unsafe { GetFileAttributesW(PCWSTR(ro_w.as_ptr())) };
+        unsafe {
+            SetFileAttributesW(
+                PCWSTR(ro_w.as_ptr()),
+                FILE_FLAGS_AND_ATTRIBUTES(orig_ro | FILE_ATTRIBUTE_READONLY.0),
+            )
+            .unwrap();
+        }
+
+        assert!(!is_file_blocked(&plain));
+        assert!(!is_file_blocked(&intranet));
+        assert!(!is_file_blocked(&tmp));
+        assert!(is_file_blocked(&blocked));
+        assert!(is_file_blocked(&ro_blocked));
+
+        let opts = QuickUtilOptions {
+            enabled: true,
+            unblock_file: true,
+            ..Default::default()
+        };
+        let mut plain_entries = Vec::new();
+        append_quick_util_item_entries(&mut plain_entries, std::slice::from_ref(&plain), opts);
+        assert!(plain_entries.is_empty());
+
+        let mut blocked_entries = Vec::new();
+        append_quick_util_item_entries(
+            &mut blocked_entries,
+            &[plain.clone(), blocked.clone()],
+            opts,
+        );
+        assert!(
+            blocked_entries
+                .iter()
+                .any(|e| matches!(e, MenuEntry::Item { id: CMD_UNBLOCK_FILE, .. }))
+        );
+
+        let unblocked =
+            unblock_file_paths(&[plain.clone(), intranet.clone(), blocked.clone(), ro_blocked.clone(), tmp.clone()]);
+        assert_eq!(unblocked, vec![blocked.clone(), ro_blocked.clone()]);
+        assert!(!is_file_blocked(&blocked));
+        assert!(!is_file_blocked(&ro_blocked));
+        // Read-only attribute must be preserved after unblocking.
+        let after_ro = unsafe { GetFileAttributesW(PCWSTR(ro_w.as_ptr())) };
+        assert_ne!(after_ro & FILE_ATTRIBUTE_READONLY.0, 0);
+        // Intranet ZoneId=1 stream should be untouched.
+        let intranet_ads_w = wide_null(&format!("{}:Zone.Identifier", intranet.to_string_lossy()));
+        assert_ne!(
+            unsafe { GetFileAttributesW(PCWSTR(intranet_ads_w.as_ptr())) },
+            INVALID_FILE_ATTRIBUTES
+        );
+
+        unsafe {
+            let _ = SetFileAttributesW(
+                PCWSTR(ro_w.as_ptr()),
+                FILE_FLAGS_AND_ATTRIBUTES(after_ro & !FILE_ATTRIBUTE_READONLY.0),
+            );
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

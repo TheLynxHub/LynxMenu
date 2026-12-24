@@ -1923,6 +1923,20 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
             )
             .into_any_element(),
         );
+        util_rows.push(
+            setting_row(
+                s.extra_util_unblock_file_title,
+                s.extra_util_unblock_file_desc,
+                HeroSwitch::new("extra-util-unblock-file")
+                    .checked(app.extra_features.util_unblock_file)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_util_unblock_file(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
     }
 
     let mut go_to_rows = vec![

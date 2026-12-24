@@ -2166,6 +2166,7 @@ impl LynxMenuApp {
             self.extra_features.util_folder_options,
             self.extra_features.util_take_ownership,
             self.extra_features.util_reg_dll,
+            self.extra_features.util_unblock_file,
         );
     }
 
@@ -2212,6 +2213,14 @@ impl LynxMenuApp {
     pub(crate) fn toggle_extra_util_reg_dll(&mut self, next: bool, cx: &mut Context<Self>) {
         self.extra_features.util_reg_dll = next;
         self.config.extra_features.util_reg_dll = next;
+        let _ = self.config.save();
+        self.sync_extra_quick_utils();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_extra_util_unblock_file(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.extra_features.util_unblock_file = next;
+        self.config.extra_features.util_unblock_file = next;
         let _ = self.config.save();
         self.sync_extra_quick_utils();
         cx.notify();
@@ -3721,6 +3730,7 @@ fn main() {
         cfg.extra_features.util_folder_options,
         cfg.extra_features.util_take_ownership,
         cfg.extra_features.util_reg_dll,
+        cfg.extra_features.util_unblock_file,
     );
     shell_go_to::sync_config(&cfg.extra_features);
     taskbar_menu::set_extra_taskbar_power(
