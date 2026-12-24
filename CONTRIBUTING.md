@@ -51,7 +51,7 @@ Useful commands:
 
 Because LynxMenu replaces a core Windows interaction and loads a DLL inside `explorer.exe`, keep these guardrails in mind:
 
-1. **Keep `crates/hook/` tiny and crash-proof.** Never add GPUI or heavy UI code to the hook crate. Wrap FFI entrypoints in `std::panic::catch_unwind` and always fall back cleanly to the native Windows menu on errors, timeouts, disabled state, or when `Ctrl` is held.
+1. **Keep `crates/hook/` tiny and crash-proof.** Never add GPUI or heavy UI code to the hook crate. Wrap FFI entrypoints in `std::panic::catch_unwind` and always fall back to the native Windows menu on errors, timeouts, disabled state, or when `Ctrl` is held.
 2. **Protect right-click speed and memory.** Avoid blocking calls, unnecessary disk I/O, redundant COM calls, or persistent allocations on the hot path. Keep third-party COM extensions isolated in the shell host.
 3. **Localize all user-facing text.** When adding or changing UI copy, update every language in `src/i18n.rs` (including RTL languages such as Persian and Arabic).
 4. **Reuse theme tokens and `src/ui_tweaks.rs`.** Avoid raw hex/RGB colors or scattered magic constants in UI code. Use semantic tokens in `src/heroui/` / `cx.theme()` and keep shared visual tweaks in `src/ui_tweaks.rs`.

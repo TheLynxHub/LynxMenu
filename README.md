@@ -46,7 +46,7 @@
 
 </div>
 
-Windows 11 splits right-click actions across a slow XAML flyout and a legacy "Show more options" menu, with no way to reorder items, change themes, or isolate misbehaving shell extensions. LynxMenu replaces it with a GPU-accelerated Rust + GPUI popup that keeps your full shell actions, adds live drag-and-drop editing, optional power-user menu tools, and 8 visual themes, and falls back cleanly to Windows whenever you want.
+Windows 11 splits right-click actions across a slow XAML flyout and a legacy "Show more options" menu, with no way to reorder items, change themes, or isolate misbehaving shell extensions. LynxMenu replaces it with a GPU-accelerated Rust + GPUI popup that keeps your full shell actions, adds live drag-and-drop editing, optional power-user menu tools, and 8 visual themes, and falls back to Windows whenever you want.
 
 **Jump to:** [Performance Benchmarks](#performance-benchmarks) · [Context Menu & Shell Integration](#context-menu-and-shell-integration) · [Themes, Icons & Motion](#themes-icons-and-motion) · [Live Edit Mode](#live-edit-mode) · [Extra Features](#extra-features) · [Workspace & Localization](#workspace-and-localization) · [Installation](#installation) · [Development](#development-and-architecture)
 
@@ -73,7 +73,7 @@ LynxMenu pairs a tiny, crash-proof hook DLL inside `explorer.exe` with a persist
 - **Taskbar & `Win+X` menus:** Optional themed replacements for Windows 11 taskbar right-click and `Win+X` quick-link menus across bottom, top, left, right, and multi-monitor taskbars.
 - **Notification Center menus:** Optional replacement for right-click menus on notifications, app headers, and empty space (off by default in Settings; opens beside the panel edge due to Windows 11 window-layer limits).
 - **Instant bypass, exclusions & clean exit:** Hold `Ctrl` while right-clicking at any time to open the modern Windows 11 menu immediately, configure per-folder and per-process exclusion rules, or exit LynxMenu to restore the default Windows 11 menu automatically.
-- **Zero-crash & local-only design:** Every FFI entrypoint in `lynxmenu_hook.dll` is wrapped in `catch_unwind` and automatically hands control back to Windows on any error, timeout, or disabled state, while the Named Pipe IPC is restricted to the current Windows user.
+- **Crash-safe & local-only design:** Every FFI entrypoint in `lynxmenu_hook.dll` is wrapped in `catch_unwind` and automatically hands control back to Windows on any error, timeout, or disabled state, while the Named Pipe IPC is restricted to the current Windows user.
 
 ### Isolated Shell Host & Adaptive Performance
 
