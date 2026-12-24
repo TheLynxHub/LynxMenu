@@ -570,6 +570,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) window_opacity_slider: Entity<SliderState>,
     pub(crate) menu_opacity_slider: Entity<SliderState>,
     pub(crate) menu_density: registry::MenuDensity,
+    pub(crate) quick_bar_icon_only: bool,
     pub(crate) hotkey_hint_style: config::HotkeyHintStyle,
     pub(crate) menu_animation: config::MenuAnimation,
     pub(crate) animation_speed: config::AnimationSpeed,
@@ -652,6 +653,7 @@ impl LynxMenuApp {
         let window_opacity = config.window_opacity.min(100);
         let menu_opacity = config.menu_opacity.min(100);
         let menu_density = config.menu_density;
+        let quick_bar_icon_only = config.quick_bar_icon_only;
         let hotkey_hint_style = config.hotkey_hint_style;
         let menu_animation = config.menu_animation;
         let animation_speed = config.animation_speed;
@@ -760,6 +762,7 @@ impl LynxMenuApp {
                 popup_menu::set_adapt_accent(&handle, adapt_accent, cx);
                 popup_menu::set_menu_opacity(&handle, menu_opacity, cx);
                 popup_menu::set_compact(&handle, initial_compact, cx);
+                popup_menu::set_quick_bar_icon_only(&handle, quick_bar_icon_only, cx);
                 popup_menu::set_rtl(&handle, initial_rtl, cx);
                 popup_menu::set_font_family(&handle, initial_font, cx);
                 popup_menu::set_hotkey_hint_style(&handle, hotkey_hint_style, cx);
@@ -1202,6 +1205,7 @@ impl LynxMenuApp {
             window_opacity_slider,
             menu_opacity_slider,
             menu_density,
+            quick_bar_icon_only,
             hotkey_hint_style,
             menu_animation,
             animation_speed,
@@ -2845,6 +2849,16 @@ impl LynxMenuApp {
         cx.notify();
     }
 
+    pub(crate) fn toggle_quick_bar_icon_only(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.quick_bar_icon_only = next;
+        self.config.quick_bar_icon_only = next;
+        let _ = self.config.save();
+        if let Some(handle) = self.popup_window.as_ref() {
+            popup_menu::set_quick_bar_icon_only(handle, next, cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn set_hotkey_hint_style(
         &mut self,
         style: config::HotkeyHintStyle,
@@ -3413,6 +3427,7 @@ impl LynxMenuApp {
             slider.set_value(f32::from(self.menu_opacity), window, cx);
         });
         self.menu_density = self.config.menu_density;
+        self.quick_bar_icon_only = self.config.quick_bar_icon_only;
         self.hotkey_hint_style = self.config.hotkey_hint_style;
         self.menu_animation = self.config.menu_animation;
         self.animation_speed = self.config.animation_speed;
@@ -3455,6 +3470,7 @@ impl LynxMenuApp {
             popup_menu::set_adapt_accent(handle, false, cx);
             popup_menu::set_menu_opacity(handle, self.menu_opacity, cx);
             popup_menu::set_compact(handle, false, cx);
+            popup_menu::set_quick_bar_icon_only(handle, self.quick_bar_icon_only, cx);
             popup_menu::set_rtl(handle, self.is_rtl(), cx);
             popup_menu::set_hotkey_hint_style(handle, self.hotkey_hint_style, cx);
             popup_menu::set_menu_animation(handle, self.menu_animation, cx);

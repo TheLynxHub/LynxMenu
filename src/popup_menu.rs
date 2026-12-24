@@ -63,6 +63,8 @@ const MIN_EDIT_SUBMENU_WIDTH: f32 = 176.0;
 const MIN_EDIT_ROOT_WIDTH: f32 = 248.0;
 const MAX_MENU_WIDTH: f32 = 440.0;
 const TOP_BAR_HEIGHT: f32 = 54.0;
+const TOP_BAR_HEIGHT_ICON_ONLY: f32 = 38.0;
+const TOP_BAR_HEIGHT_COMPACT_ICON_ONLY: f32 = 32.0;
 const ROW_HEIGHT: f32 = 30.0;
 const SEP_HEIGHT: f32 = 7.0;
 const ROW_GAP: f32 = 2.0;
@@ -316,6 +318,17 @@ impl MenuMetrics {
             (crate::config::MenuTheme::TerminalMono, false) => Self::TERMINAL_MONO_STANDARD,
             (crate::config::MenuTheme::TerminalMono, true) => Self::TERMINAL_MONO_COMPACT,
         }
+    }
+
+    const fn with_quick_bar_icon_only(mut self, compact: bool, icon_only: bool) -> Self {
+        if icon_only {
+            self.top_bar_height = if compact {
+                TOP_BAR_HEIGHT_COMPACT_ICON_ONLY
+            } else {
+                TOP_BAR_HEIGHT_ICON_ONLY
+            };
+        }
+        self
     }
 }
 const SUBMENU_OVERLAP: f32 = 2.0;
@@ -727,6 +740,14 @@ pub fn set_menu_opacity(handle: &PopupWindow, opacity: u8, cx: &mut App) {
 pub fn set_compact(handle: &PopupWindow, compact: bool, cx: &mut App) {
     handle.update(cx, |coord, cx| {
         coord.compact = compact;
+        cx.notify();
+    });
+}
+
+/// Hides or shows text labels under icons in the quick action bar.
+pub fn set_quick_bar_icon_only(handle: &PopupWindow, icon_only: bool, cx: &mut App) {
+    handle.update(cx, |coord, cx| {
+        coord.quick_bar_icon_only = icon_only;
         cx.notify();
     });
 }
@@ -1646,6 +1667,7 @@ fn estimate_width(
     show_keycaps: bool,
     menu_theme: crate::config::MenuTheme,
     edit_mode: bool,
+    quick_bar_icon_only: bool,
     renames: &BTreeMap<String, String>,
 ) -> f32 {
     let mut w = if edit_mode {
@@ -1661,7 +1683,8 @@ fn estimate_width(
     };
 
     if top_actions.len() >= 2 {
-        w = w.max(top_actions.len() as f32 * 64.0 + 8.0);
+        let per_action_w = if quick_bar_icon_only { 42.0 } else { 64.0 };
+        w = w.max(top_actions.len() as f32 * per_action_w + 8.0);
     }
 
     // Card wrappers in Bento need room for border + inner padding + chip; monospace glyphs are wider.
@@ -2169,7 +2192,8 @@ fn normal_row_slots(
     let mut logical_idx = 0usize;
 
     if menu_theme == crate::config::MenuTheme::BentoGrid {
-        let (tray_pad_y, card_gap, card_pad_y, quick_bar_h) = bento_geometry(compact);
+        let (tray_pad_y, card_gap, card_pad_y, _) = bento_geometry(compact);
+        let quick_bar_h = metrics.top_bar_height;
         let mut y = tray_pad_y;
         if !bar_at_bottom && !top_actions.is_empty() {
             y += quick_bar_h + card_gap;
@@ -2913,6 +2937,7 @@ pub struct PopupCoordinator {
     menu_theme: crate::config::MenuTheme,
     menu_opacity: u8,
     compact: bool,
+    quick_bar_icon_only: bool,
     rtl: bool,
     font_family: SharedString,
     hotkey_hint_style: crate::config::HotkeyHintStyle,
@@ -2968,6 +2993,7 @@ impl PopupCoordinator {
             menu_theme: crate::config::MenuTheme::Windows11,
             menu_opacity: 65,
             compact: false,
+            quick_bar_icon_only: false,
             rtl: false,
             font_family: "Segoe UI Variable".into(),
             hotkey_hint_style: crate::config::HotkeyHintStyle::Underline,
@@ -3157,7 +3183,8 @@ impl PopupCoordinator {
         crate::taskbar_menu::set_global_dismiss(preserve_focus);
         let (anchor_x, anchor_y) = (req.x, req.y);
 
-        let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
+        let metrics = MenuMetrics::for_style(self.compact, self.menu_theme)
+            .with_quick_bar_icon_only(self.compact, self.quick_bar_icon_only);
         let (mut work, full, scale) = monitor_bounds_and_scale(anchor_x, anchor_y);
         if self.menu_theme.uses_optical_glass() && self.backdrop.is_none() {
             self.backdrop =
@@ -3185,6 +3212,7 @@ impl PopupCoordinator {
             show_keycaps,
             self.menu_theme,
             false,
+            self.quick_bar_icon_only,
             &self.profile.item_renames,
         );
         let logical_height = estimate_height_for_mode(
@@ -3283,12 +3311,14 @@ impl PopupCoordinator {
         let mut reposition_level1: Option<(i32, i32, i32, i32, f32)> = None;
         let mut hide_from: Option<usize> = None;
 
-        let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
+        let metrics = MenuMetrics::for_style(self.compact, self.menu_theme)
+            .with_quick_bar_icon_only(self.compact, self.quick_bar_icon_only);
         let menu_theme = self.menu_theme;
         let adapt_accent = self.adapt_accent;
         let accent_palette = self.accent_palette;
         let menu_opacity = self.menu_opacity;
         let compact = self.compact;
+        let quick_bar_icon_only = self.quick_bar_icon_only;
         let edit_button_mode = self.edit_button_mode;
         let edit_mode = self.edit_mode;
         let creating_submenu = self.creating_submenu;
@@ -3395,6 +3425,7 @@ impl PopupCoordinator {
                 show_keycaps,
                 menu_theme,
                 edit_mode,
+                quick_bar_icon_only,
                 &profile.item_renames,
             ) * root.scale)
                 .ceil() as i32;
@@ -3484,6 +3515,7 @@ impl PopupCoordinator {
                             show_keycaps,
                             menu_theme,
                             edit_mode,
+                            quick_bar_icon_only,
                             &profile.item_renames,
                         ) * parent_scale)
                             .ceil() as i32;
@@ -3634,6 +3666,7 @@ impl PopupCoordinator {
                 accent_palette,
                 menu_opacity,
                 compact,
+                quick_bar_icon_only,
                 hotkey_hint_style,
                 ..
             } = self;
@@ -3660,7 +3693,8 @@ impl PopupCoordinator {
             };
             let scale = root.scale;
             let work = root.work;
-            let metrics = MenuMetrics::for_style(*compact, *menu_theme);
+            let metrics = MenuMetrics::for_style(*compact, *menu_theme)
+                .with_quick_bar_icon_only(*compact, *quick_bar_icon_only);
             let show_keycaps = *hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
             let classic_ctx = if menu_context.is_empty() {
                 "classic".to_string()
@@ -3684,6 +3718,7 @@ impl PopupCoordinator {
                 show_keycaps,
                 *menu_theme,
                 false,
+                *quick_bar_icon_only,
                 &self.profile.item_renames,
             ) * scale)
                 .ceil() as i32;
@@ -3781,6 +3816,7 @@ impl PopupCoordinator {
         let next_ver = self.next_panel_version();
         let menu_theme = self.menu_theme;
         let compact = self.compact;
+        let quick_bar_icon_only = self.quick_bar_icon_only;
         let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
         let edit_mode = self.edit_mode;
         let mut updated_open_child: Option<(usize, i32, i32, i32, i32, f32)> = None;
@@ -3860,7 +3896,8 @@ impl PopupCoordinator {
                             child.version = next_ver;
                             any_changed = true;
                         }
-                        let metrics = MenuMetrics::for_style(compact, menu_theme);
+                        let metrics = MenuMetrics::for_style(compact, menu_theme)
+                            .with_quick_bar_icon_only(compact, quick_bar_icon_only);
                         let w = (estimate_width(
                             &[],
                             &child.items,
@@ -3868,6 +3905,7 @@ impl PopupCoordinator {
                             show_keycaps,
                             menu_theme,
                             edit_mode,
+                            quick_bar_icon_only,
                             &profile.item_renames,
                         ) * child.scale)
                             .ceil() as i32;
@@ -4145,6 +4183,7 @@ impl PopupCoordinator {
                 accent_palette,
                 menu_opacity,
                 compact,
+                quick_bar_icon_only,
                 rtl,
                 hotkey_hint_style,
                 profile,
@@ -4175,7 +4214,8 @@ impl PopupCoordinator {
                 return;
             }
 
-            let metrics = MenuMetrics::for_style(*compact, *menu_theme);
+            let metrics = MenuMetrics::for_style(*compact, *menu_theme)
+                .with_quick_bar_icon_only(*compact, *quick_bar_icon_only);
             let parent_rect = parent.rect;
             let parent_scale = parent.scale;
             let parent_work = parent.work;
@@ -4212,6 +4252,7 @@ impl PopupCoordinator {
                 show_keycaps,
                 *menu_theme,
                 edit_mode,
+                *quick_bar_icon_only,
                 &profile.item_renames,
             ) * parent_scale)
                 .ceil() as i32;
@@ -4707,11 +4748,13 @@ impl PopupCoordinator {
     }
 
     fn rebuild_levels_from_raw(&mut self, cx: &mut Context<Self>) {
-        let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
+        let metrics = MenuMetrics::for_style(self.compact, self.menu_theme)
+            .with_quick_bar_icon_only(self.compact, self.quick_bar_icon_only);
         let edit_mode = self.edit_mode;
         let creating_submenu = self.creating_submenu;
         let edit_button_mode = self.edit_button_mode;
         let compact = self.compact;
+        let quick_bar_icon_only = self.quick_bar_icon_only;
         let menu_theme = self.menu_theme;
         let adapt_accent = self.adapt_accent;
         let accent_palette = self.accent_palette;
@@ -4810,6 +4853,7 @@ impl PopupCoordinator {
                     show_keycaps,
                     menu_theme,
                     edit_mode,
+                    quick_bar_icon_only,
                     &profile.item_renames,
                 ) * panel.scale)
                     .ceil() as i32;
@@ -5188,7 +5232,8 @@ impl PopupCoordinator {
     ) {
         self._hold_drag_task = None;
         self._hover_task = None;
-        let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
+        let metrics = MenuMetrics::for_style(self.compact, self.menu_theme)
+            .with_quick_bar_icon_only(self.compact, self.quick_bar_icon_only);
         let (slot, close_child) = match &mut self.mode {
             SessionMode::Ready { flip, levels, .. } => {
                 let Some(panel) = levels.get_mut(level) else {
@@ -5314,7 +5359,8 @@ impl PopupCoordinator {
     }
 
     fn update_drag_screen_pos(&mut self, sx: i32, sy: i32, cx: &mut Context<Self>) {
-        let metrics = MenuMetrics::for_style(self.compact, self.menu_theme);
+        let metrics = MenuMetrics::for_style(self.compact, self.menu_theme)
+            .with_quick_bar_icon_only(self.compact, self.quick_bar_icon_only);
         let stride = metrics.row_height + metrics.row_gap;
         let edit_mode = self.edit_mode;
         let menu_theme = self.menu_theme;
@@ -6971,6 +7017,7 @@ impl Render for MenuPanelView {
             menu_theme,
             menu_opacity,
             compact,
+            quick_bar_icon_only,
             rtl,
             font_family,
             hotkey_hint_style,
@@ -7012,6 +7059,7 @@ impl Render for MenuPanelView {
                 coord.menu_theme,
                 coord.menu_opacity,
                 coord.compact,
+                coord.quick_bar_icon_only,
                 coord.rtl,
                 coord.font_family.clone(),
                 coord.hotkey_hint_style,
@@ -7084,7 +7132,8 @@ impl Render for MenuPanelView {
         } else {
             font_family
         };
-        let metrics = MenuMetrics::for_style(compact, menu_theme);
+        let metrics = MenuMetrics::for_style(compact, menu_theme)
+            .with_quick_bar_icon_only(compact, quick_bar_icon_only);
         let row_morph = is_m3_expressive.then_some((9.0_f32, metrics.item_radius));
         let tile_morph = is_m3_expressive.then_some((9.0_f32, metrics.tile_radius));
         let surface_bg = compute_surface_bg(
@@ -7352,8 +7401,9 @@ impl Render for MenuPanelView {
                     (Vec::new(), 0.0)
                 };
 
-                let (bento_tray_pad_y, bento_card_gap, bento_card_pad_y, bento_quick_bar_h) =
+                let (bento_tray_pad_y, bento_card_gap, bento_card_pad_y, _) =
                     bento_geometry(compact);
+                let bento_quick_bar_h = metrics.top_bar_height;
                 let mut list = if is_bento {
                     v_flex()
                         .relative()
@@ -7452,26 +7502,28 @@ impl Render for MenuPanelView {
                             .h_full()
                             .items_center()
                             .justify_center()
-                            .gap(px(4.))
+                            .when(!quick_bar_icon_only, |this| this.gap(px(4.)))
                             .rounded(px(metrics.tile_radius))
                             .bg(transparent_black())
                             .child(
                                 v_flex()
                                     .items_center()
                                     .justify_center()
-                                    .gap(px(4.))
+                                    .when(!quick_bar_icon_only, |this| this.gap(px(4.)))
                                     .when(is_top_hidden, |this| this.opacity(0.35))
                                     .child(icon_el)
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .line_height(px(13.))
-                                            .when(is_m3_expressive, |this| this.font_semibold())
-                                            .when(use_medium_font, |this| this.font_medium())
-                                            .when(is_top_hidden, |this| this.line_through())
-                                            .text_color(btn_text_color)
-                                            .child(SharedString::from(top_display)),
-                                    ),
+                                    .when(!quick_bar_icon_only, |this| {
+                                        this.child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .line_height(px(13.))
+                                                .when(is_m3_expressive, |this| this.font_semibold())
+                                                .when(use_medium_font, |this| this.font_medium())
+                                                .when(is_top_hidden, |this| this.line_through())
+                                                .text_color(btn_text_color)
+                                                .child(SharedString::from(top_display)),
+                                        )
+                                    }),
                             )
                             .when(is_top_hidden, |this| {
                                 this.child(
@@ -7550,10 +7602,15 @@ impl Render for MenuPanelView {
 
                         bar = bar.child(btn);
                         if (!is_modern || is_terminal) && idx + 1 < count {
+                            let divider_h = if quick_bar_icon_only {
+                                if compact { 18. } else { 20. }
+                            } else {
+                                30.
+                            };
                             bar = bar.child(
                                 div()
                                     .w(px(1.))
-                                    .h(px(30.))
+                                    .h(px(divider_h))
                                     .mx(px(1.))
                                     .flex_shrink_0()
                                     .bg(divider_bg),
@@ -9690,9 +9747,38 @@ mod tests {
                 false,
                 crate::config::MenuTheme::Windows11,
                 false,
+                false,
                 &BTreeMap::new(),
             ),
             328.0
+        );
+        assert_eq!(
+            estimate_width(
+                &actions,
+                &items,
+                true,
+                false,
+                crate::config::MenuTheme::Windows11,
+                false,
+                true,
+                &BTreeMap::new(),
+            ),
+            BASE_MENU_WIDTH
+        );
+        let icon_only_std = MenuMetrics::STANDARD.with_quick_bar_icon_only(false, true);
+        let icon_only_cmp = MenuMetrics::COMPACT.with_quick_bar_icon_only(true, true);
+        assert_eq!(icon_only_std.top_bar_height, TOP_BAR_HEIGHT_ICON_ONLY);
+        assert_eq!(icon_only_cmp.top_bar_height, TOP_BAR_HEIGHT_COMPACT_ICON_ONLY);
+        assert_eq!(
+            row_logical_y(&actions, &items, 0, icon_only_std, false),
+            MENU_PAD_Y + TOP_BAR_HEIGHT_ICON_ONLY + SEP_HEIGHT + ROW_GAP
+        );
+        assert_eq!(
+            row_logical_y(&actions, &items, 0, icon_only_cmp, false),
+            MenuMetrics::COMPACT.menu_pad_y
+                + TOP_BAR_HEIGHT_COMPACT_ICON_ONLY
+                + SEP_HEIGHT
+                + MenuMetrics::COMPACT.row_gap
         );
         assert_eq!(
             row_logical_y(&actions, &items, 0, MenuMetrics::STANDARD, false),
@@ -9741,6 +9827,7 @@ mod tests {
             false,
             false,
             crate::config::MenuTheme::Windows11,
+            false,
             false,
             &BTreeMap::new(),
         );
@@ -9804,6 +9891,7 @@ mod tests {
             false,
             crate::config::MenuTheme::Windows11,
             false,
+            false,
             &BTreeMap::new(),
         );
         assert!(
@@ -9828,6 +9916,7 @@ mod tests {
             false,
             crate::config::MenuTheme::Windows11,
             false,
+            false,
             &BTreeMap::new(),
         );
         assert!(long_w >= 225.0 && long_w <= MAX_MENU_WIDTH, "unexpected width {long_w}");
@@ -9839,6 +9928,7 @@ mod tests {
             false,
             crate::config::MenuTheme::Windows11,
             true,
+            false,
             &BTreeMap::new(),
         );
         assert!(edit_w >= 176.0, "expected edit submenu width >= 176, got {edit_w}");
@@ -9851,6 +9941,7 @@ mod tests {
             false,
             false,
             crate::config::MenuTheme::Windows11,
+            false,
             false,
             &renames,
         );

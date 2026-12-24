@@ -1243,6 +1243,18 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                 )
                 .into_any_element(),
                 setting_row(
+                    s.quick_bar_icon_only_title,
+                    s.quick_bar_icon_only_desc,
+                    HeroSwitch::new("quick-bar-icon-only")
+                        .checked(app.quick_bar_icon_only)
+                        .on_change(cx.listener(|this, next, _, cx| {
+                            this.toggle_quick_bar_icon_only(*next, cx);
+                        })),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
+                setting_row(
                     s.hotkey_hints_title,
                     s.hotkey_hints_desc,
                     HeroTabs::new("hotkey-hint-style")

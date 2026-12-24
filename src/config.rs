@@ -731,6 +731,7 @@ pub struct Config {
     pub window_opacity: u8,
     pub menu_opacity: u8,
     pub menu_density: MenuDensity,
+    pub quick_bar_icon_only: bool,
     pub hotkey_hint_style: HotkeyHintStyle,
     pub menu_animation: MenuAnimation,
     pub animation_speed: AnimationSpeed,
@@ -777,6 +778,7 @@ impl Default for Config {
             window_opacity: 84,
             menu_opacity: 65,
             menu_density: MenuDensity::Standard,
+            quick_bar_icon_only: false,
             hotkey_hint_style: HotkeyHintStyle::Underline,
             menu_animation: MenuAnimation::None,
             animation_speed: AnimationSpeed::Snappy,
@@ -941,6 +943,7 @@ impl Config {
         self.window_opacity = defaults.window_opacity;
         self.menu_opacity = defaults.menu_opacity;
         self.menu_density = defaults.menu_density;
+        self.quick_bar_icon_only = defaults.quick_bar_icon_only;
         self.hotkey_hint_style = defaults.hotkey_hint_style;
         self.menu_animation = defaults.menu_animation;
         self.animation_speed = defaults.animation_speed;
@@ -2619,11 +2622,14 @@ mod tests {
 
         let cfg: Config = serde_json::from_str("{}").unwrap();
         assert_eq!(cfg.settings_window_size, None);
+        assert!(!cfg.quick_bar_icon_only);
 
         let mut cfg = Config::default();
         cfg.settings_window_size = Some([1040, 760]);
+        cfg.quick_bar_icon_only = true;
         let json = serde_json::to_string(&cfg).unwrap();
         let decoded: Config = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded.settings_window_size, Some([1040, 760]));
+        assert!(decoded.quick_bar_icon_only);
     }
 }
