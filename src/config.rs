@@ -90,6 +90,14 @@ impl MenuTheme {
         )
     }
 
+    /// Whether this theme renders a live blur or optical glass backdrop controlled by Menu Opacity.
+    pub const fn supports_menu_opacity(self) -> bool {
+        matches!(
+            self,
+            Self::Windows11 | Self::Lynx | Self::LiquidGlass | Self::SpatialUi
+        )
+    }
+
     /// Transparent outer padding `(pad_x, pad_top, pad_bottom)` in logical px reserved for custom
     /// elevation shadows on transparent-canvas themes.
     pub const fn shadow_padding(self) -> Option<(f32, f32, f32)> {
@@ -1603,6 +1611,15 @@ mod tests {
         assert_eq!(MenuDensity::from_reg_dword(99), MenuDensity::Standard);
         assert!(!MenuDensity::Standard.is_compact());
         assert!(MenuDensity::Compact.is_compact());
+
+        assert!(MenuTheme::Windows11.supports_menu_opacity());
+        assert!(MenuTheme::Lynx.supports_menu_opacity());
+        assert!(MenuTheme::LiquidGlass.supports_menu_opacity());
+        assert!(MenuTheme::SpatialUi.supports_menu_opacity());
+        assert!(!MenuTheme::BentoGrid.supports_menu_opacity());
+        assert!(!MenuTheme::Material3Expressive.supports_menu_opacity());
+        assert!(!MenuTheme::Minimalist.supports_menu_opacity());
+        assert!(!MenuTheme::TerminalMono.supports_menu_opacity());
     }
 
     #[test]

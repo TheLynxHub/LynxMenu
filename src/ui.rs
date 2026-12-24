@@ -708,10 +708,11 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
         .gap_6()
         .child(settings_card(
             s.card_theme_glass,
-            vec![
-                setting_row(
-                    s.color_theme_title,
-                    s.color_theme_desc,
+            {
+                let mut rows = vec![
+                    setting_row(
+                        s.color_theme_title,
+                        s.color_theme_desc,
                     HeroTabs::new("theme-mode")
                         .compact(true)
                         .child(
@@ -883,15 +884,26 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                     rtl,
                 )
                 .into_any_element(),
-                setting_row(
-                    s.menu_opacity_title,
-                    s.menu_opacity_desc,
-                    opacity_slider_control(&app.menu_opacity_slider, app.menu_opacity, theme, rtl),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
-            ],
+            ];
+            if app.menu_theme.supports_menu_opacity() {
+                rows.push(
+                    setting_row(
+                        s.menu_opacity_title,
+                        s.menu_opacity_desc,
+                        opacity_slider_control(
+                            &app.menu_opacity_slider,
+                            app.menu_opacity,
+                            theme,
+                            rtl,
+                        ),
+                        theme,
+                        rtl,
+                    )
+                    .into_any_element(),
+                );
+            }
+            rows
+            },
             theme,
             rtl,
             app.window_opacity,
