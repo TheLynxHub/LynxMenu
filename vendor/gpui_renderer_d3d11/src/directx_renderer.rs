@@ -67,6 +67,7 @@ use crate::FontRenderingParams;
 use crate::directx_atlas::DirectXAtlas;
 use crate::directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
 use crate::directx_renderer::shader_resources::{ShaderModule, ShaderStage, shader_bytes};
+use crate::liquid_glass::{LiquidGlassGpu, lookup_glass_layer};
 
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
@@ -79,6 +80,7 @@ pub struct D3D11Renderer {
     resources: Option<DirectXResources>,
     globals: DirectXGlobalElements,
     pipelines: DirectXRenderPipelines,
+    glass: Option<LiquidGlassGpu>,
     direct_composition: Option<DirectComposition>,
     font_rendering_params: FontRenderingParams,
     invalidate_devices: Arc<AtomicBool>,
@@ -210,6 +212,9 @@ impl D3D11Renderer {
             .context("Creating DirectX global elements")?;
         let pipelines = DirectXRenderPipelines::new(&devices.device)
             .context("Creating DirectX render pipelines")?;
+        // Pre-create tiny optical glass shader objects on startup so the first right-click
+        // never stalls compiling D3D11 shaders (no backdrop textures are allocated until open).
+        let glass = LiquidGlassGpu::new(&devices.device).ok();
 
         let direct_composition = if disable_direct_composition {
             None
@@ -229,6 +234,7 @@ impl D3D11Renderer {
             resources: Some(resources),
             globals,
             pipelines,
+            glass,
             direct_composition,
             font_rendering_params,
             invalidate_devices,
@@ -309,6 +315,30 @@ impl D3D11Renderer {
         Ok(())
     }
 
+    fn draw_liquid_glass(&mut self) -> Result<()> {
+        let Some(layer) = lookup_glass_layer(self.hwnd) else {
+            if let Some(glass) = self.glass.as_mut() {
+                glass.release_backdrop();
+            }
+            return Ok(());
+        };
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let resources = self.resources.as_ref().context("resources missing")?;
+        if self.glass.is_none() {
+            self.glass = Some(LiquidGlassGpu::new(&devices.device)?);
+        }
+        let glass = self.glass.as_mut().unwrap();
+        glass.draw(
+            &devices.device,
+            &devices.device_context,
+            &resources.render_target_view,
+            resources.depth_stencil_view.as_ref(),
+            &resources.viewport,
+            slice::from_ref(&self.globals.sampler),
+            &layer,
+        )
+    }
+
     fn discard_depth_buffer(&self) -> Option<()> {
         let context1 = self.devices.as_ref()?.device_context1.as_ref()?;
         let depth_stencil_view = self.resources.as_ref()?.depth_stencil_view.as_ref()?;
@@ -346,7 +376,8 @@ impl D3D11Renderer {
                     .log_err();
             }
 
-            self.resources.take();
+            self.glass = None;
+        self.resources.take();
             if let Some(devices) = &self.devices {
                 devices.device_context.OMSetRenderTargets(None, None);
                 devices.device_context.ClearState();
@@ -394,10 +425,12 @@ impl D3D11Renderer {
                 resources.depth_stencil_view.as_ref(),
             );
         }
+        let glass = LiquidGlassGpu::new(&devices.device).ok();
         self.devices = Some(devices);
         self.resources = Some(resources);
         self.globals = globals;
         self.pipelines = pipelines;
+        self.glass = glass;
         self.direct_composition = direct_composition;
         self.skip_draws = true;
         Ok(())
@@ -439,6 +472,7 @@ impl D3D11Renderer {
             scroll_fade_rect,
             scroll_fade_extents,
         )?;
+        self.draw_liquid_glass()?;
         self.upload_scene_buffers(scene)?;
 
         let annotation = self
@@ -1414,6 +1448,7 @@ impl OpaqueQuadPipeline {
 
 impl Drop for D3D11Renderer {
     fn drop(&mut self) {
+        crate::liquid_glass::clear_glass_layer(self.hwnd.0 as isize);
         #[cfg(debug_assertions)]
         if let Some(devices) = &self.devices {
             report_live_objects(&devices.device).ok();
@@ -1819,6 +1854,8 @@ pub(crate) mod shader_resources {
         MonochromeSprite,
         SubpixelSprite,
         PolychromeSprite,
+        GlassBlur,
+        LiquidGlass,
     }
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1862,6 +1899,14 @@ pub(crate) mod shader_resources {
             }
             (ShaderModule::PolychromeSprite, ShaderStage::Fragment) => {
                 compiled_shader!("polychrome_sprite_ps")
+            }
+            (ShaderModule::GlassBlur, ShaderStage::Vertex) => compiled_shader!("glass_blur_vs"),
+            (ShaderModule::GlassBlur, ShaderStage::Fragment) => compiled_shader!("glass_blur_ps"),
+            (ShaderModule::LiquidGlass, ShaderStage::Vertex) => {
+                compiled_shader!("liquid_glass_vs")
+            }
+            (ShaderModule::LiquidGlass, ShaderStage::Fragment) => {
+                compiled_shader!("liquid_glass_ps")
             }
         };
         // The build script emits empty placeholders when it cannot run fxc.exe.

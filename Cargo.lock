@@ -4142,6 +4142,7 @@ version = "0.3.0"
 dependencies = [
  "async-channel",
  "gpui-kit",
+ "gpui_renderer_d3d11",
  "lynxmenu-protocol",
  "raw-window-handle",
  "sentry",

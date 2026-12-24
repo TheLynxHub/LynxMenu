@@ -3,6 +3,7 @@
 mod directx_atlas;
 mod directx_devices;
 mod directx_renderer;
+mod liquid_glass;
 
 use std::sync::{
     Arc,
@@ -15,6 +16,9 @@ use windows::Win32::Foundation::HWND;
 
 use directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
 pub use directx_renderer::D3D11Renderer;
+pub use liquid_glass::{
+    GlassBackdrop, GlassLayer, clear_glass_layer, set_glass_layer, update_glass_interaction,
+};
 
 /// Text rendering preferences used by the D3D11 glyph shaders.
 #[derive(Clone, Copy)]

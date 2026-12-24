@@ -1506,3 +1506,384 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     color.a *= input.opacity * saturate(0.5 - distance) * fade;
     return color;
 }
+
+/*
+**
+**              GPU Optical Liquid Glass (Dual-Kawase Blur + Physical Snell/Fresnel Glass)
+**
+*/
+
+cbuffer GlassBlurParams: register(b2) {
+    float2 g_blur_texel_size;
+    float g_blur_offset;
+    uint g_blur_mode;
+};
+
+cbuffer LiquidGlassParams: register(b3) {
+    float2 g_lg_viewport_size;
+    float2 g_lg_inv_backdrop_size;
+    float2 g_lg_backdrop_offset;
+    float g_lg_scale;
+    float g_lg_corner_radius;
+    float4 g_lg_panel_rect;   // x, y, w, h in physical px
+    float4 g_lg_tint_rgb;     // r, g, b, strength
+    float4 g_lg_cursor_pos;   // x, y, active, avg_luma
+    float4 g_lg_hover_pill;   // x, y, w, h in physical px
+    float4 g_lg_style_params; // style (0=Liquid, 1=Spatial), is_dark, menu_opacity, hover_pill_radius
+};
+
+Texture2D<float4> t_glass_blur1: register(t4);
+Texture2D<float4> t_glass_blur2: register(t5);
+Texture2D<float4> t_glass_blur3: register(t6);
+
+struct FullscreenVertexOutput {
+    float4 position: SV_Position;
+    float2 uv: TEXCOORD0;
+};
+
+FullscreenVertexOutput glass_blur_vertex(uint vertex_id: SV_VertexID) {
+    float2 uv = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    FullscreenVertexOutput output;
+    output.position = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    output.uv = uv;
+    return output;
+}
+
+float4 glass_blur_fragment(FullscreenVertexOutput input): SV_Target {
+    float2 uv = input.uv;
+    float2 hp = g_blur_texel_size * g_blur_offset;
+    if (g_blur_mode == 0u) {
+        // Dual-Kawase 5-tap downsample filter.
+        float3 sum = t_sprite.Sample(s_sprite, uv).rgb * 4.0;
+        sum += t_sprite.Sample(s_sprite, uv + float2(-hp.x, -hp.y)).rgb;
+        sum += t_sprite.Sample(s_sprite, uv + float2( hp.x, -hp.y)).rgb;
+        sum += t_sprite.Sample(s_sprite, uv + float2(-hp.x,  hp.y)).rgb;
+        sum += t_sprite.Sample(s_sprite, uv + float2( hp.x,  hp.y)).rgb;
+        return float4(sum * 0.125, 1.0);
+    } else {
+        // Dual-Kawase 8-tap tent upsample filter (smooth Gaussian-equivalent diffusion).
+        float3 sum = t_sprite.Sample(s_sprite, uv + float2(-hp.x * 2.0, 0.0)).rgb;
+        sum += t_sprite.Sample(s_sprite, uv + float2( hp.x * 2.0, 0.0)).rgb;
+        sum += t_sprite.Sample(s_sprite, uv + float2(0.0, -hp.y * 2.0)).rgb;
+        sum += t_sprite.Sample(s_sprite, uv + float2(0.0,  hp.y * 2.0)).rgb;
+        sum += t_sprite.Sample(s_sprite, uv + float2(-hp.x, -hp.y)).rgb * 2.0;
+        sum += t_sprite.Sample(s_sprite, uv + float2( hp.x, -hp.y)).rgb * 2.0;
+        sum += t_sprite.Sample(s_sprite, uv + float2(-hp.x,  hp.y)).rgb * 2.0;
+        sum += t_sprite.Sample(s_sprite, uv + float2( hp.x,  hp.y)).rgb * 2.0;
+        return float4(sum / 12.0, 1.0);
+    }
+}
+
+FullscreenVertexOutput liquid_glass_vertex(uint vertex_id: SV_VertexID) {
+    return glass_blur_vertex(vertex_id);
+}
+
+// Continuous-curvature Apple superellipse (squircle) SDF + unit outward normal.
+float3 lg_sd_squircle(float2 p, float2 h, float r, float n) {
+    float rx = max(min(r, h.x), 0.001);
+    float ry = max(min(r, h.y), 0.001);
+    float2 s = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+    float2 q = abs(p) - (h - float2(rx, ry));
+    if (q.x > 0.0 && q.y > 0.0) {
+        float ux = q.x / rx;
+        float uy = q.y / ry;
+        float l = pow(pow(ux, n) + pow(uy, n), 1.0 / n);
+        float k = pow(max(l, 1e-5), 1.0 - n);
+        float2 g = float2(pow(ux, n - 1.0) * k / rx, pow(uy, n - 1.0) * k / ry);
+        float gl = max(length(g), 1e-5);
+        return float3((l - 1.0) / gl, s.x * g.x / gl, s.y * g.y / gl);
+    }
+    float2 e = q - float2(rx, ry);
+    if (e.x > e.y) {
+        return float3(e.x, s.x, 0.0);
+    }
+    return float3(e.y, 0.0, s.y);
+}
+
+// Rounded capsule SDF + unit outward normal for hovered glass pills.
+float3 lg_sd_rounded_box(float2 p, float2 h, float r) {
+    float rad = max(min(r, min(h.x, h.y)), 0.001);
+    float2 s = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+    float2 q = abs(p) - (h - float2(rad, rad));
+    if (q.x > 0.0 && q.y > 0.0) {
+        float len = max(length(q), 1e-5);
+        return float3(len - rad, s.x * q.x / len, s.y * q.y / len);
+    }
+    float2 e = q - float2(rad, rad);
+    if (e.x > e.y) {
+        return float3(e.x, s.x, 0.0);
+    }
+    return float3(e.y, 0.0, s.y);
+}
+
+float lg_luma(float3 c) {
+    return dot(c, float3(0.299, 0.587, 0.114));
+}
+
+float3 lg_vibrance(float3 c, float sat) {
+    float l = lg_luma(c);
+    return max(lerp(float3(l, l, l), c, sat), 0.0);
+}
+
+float3 lg_sample_blur(float2 win_pos, float blur_level) {
+    float2 half_px = g_lg_inv_backdrop_size * 0.5;
+    float2 uv = clamp((g_lg_backdrop_offset + win_pos) * g_lg_inv_backdrop_size, half_px, 1.0 - half_px);
+    float b = clamp(blur_level, 0.0, 3.0);
+    if (b <= 0.02) {
+        return t_sprite.Sample(s_sprite, uv).rgb;
+    } else if (b < 1.0) {
+        return lerp(t_sprite.Sample(s_sprite, uv).rgb, t_glass_blur1.Sample(s_sprite, uv).rgb, b);
+    } else if (b < 2.0) {
+        return lerp(t_glass_blur1.Sample(s_sprite, uv).rgb, t_glass_blur2.Sample(s_sprite, uv).rgb, b - 1.0);
+    } else {
+        return lerp(t_glass_blur2.Sample(s_sprite, uv).rgb, t_glass_blur3.Sample(s_sprite, uv).rgb, b - 2.0);
+    }
+}
+
+// Physical Snell's Law refracted pixel offset for convex squircle lens cross-section:
+// h(x) = (1 - (1 - x)^4)^(1/4) (Apple WWDC 2025 / Kube.io convex squircle bezel).
+float2 lg_snell_offset(float3 N, float ior, float thickness) {
+    float3 V = float3(0.0, 0.0, -1.0);
+    float3 T = refract(V, N, 1.0 / ior);
+    return (T.xy / max(-T.z, 0.25)) * thickness;
+}
+
+float4 liquid_glass_fragment(FullscreenVertexOutput input): SV_Target {
+    float2 pos = input.position.xy;
+    float scale = g_lg_scale;
+    float2 panel_origin = g_lg_panel_rect.xy;
+    float2 panel_size = g_lg_panel_rect.zw;
+    float2 half_size = panel_size * 0.5;
+    float2 center = panel_origin + half_size;
+    float2 rel = pos - center;
+    float half_min = min(half_size.x, half_size.y);
+
+    bool is_spatial = g_lg_style_params.x > 0.5;
+    bool is_dark = g_lg_style_params.y > 0.5;
+    float t = saturate(g_lg_style_params.z);
+    float avg_luma = g_lg_cursor_pos.w;
+
+    // Continuous-curvature Apple squircle corner geometry.
+    float want_cr = g_lg_corner_radius * 1.32;
+    float room = max(half_min - g_lg_corner_radius, 0.0) / max(want_cr - g_lg_corner_radius, 0.01);
+    float k = saturate(room);
+    float cr = max(lerp(min(g_lg_corner_radius, half_min), want_cr, k), 0.01);
+    float sq_n = lerp(2.0, 3.6, k);
+
+    float3 sdf = lg_sd_squircle(rel, half_size, cr, sq_n);
+    float d = sdf.x;
+    float2 n2d = sdf.yz;
+    float cov = smoothstep(0.68, -0.68, d);
+
+    // Soft physical drop shadow + subtle glass light transmission outside the outline.
+    float3 under_rgb = float3(0.0, 0.0, 0.0);
+    float under_a = 0.0;
+    if (cov < 1.0) {
+        float shadow_y = (is_spatial ? 12.0 : 9.0) * scale;
+        float shadow_rad = (is_spatial ? 24.0 : 20.0) * scale;
+        float shadow_alpha = is_spatial
+            ? (is_dark ? 0.44 : 0.22)
+            : (is_dark ? 0.36 : 0.20);
+        float ds = lg_sd_squircle(rel - float2(0.0, shadow_y), half_size, cr, sq_n).x;
+        float soft = 1.0 / (1.0 + exp(ds / (shadow_rad * 0.18)));
+        float contact = exp(-max(d, 0.0) / (1.5 * scale)) * (is_dark ? 0.16 : 0.10);
+        float edge_dist = min(min(pos.x, pos.y), min(g_lg_viewport_size.x - pos.x, g_lg_viewport_size.y - pos.y));
+        float edge_fade = smoothstep(0.0, 5.0 * scale, edge_dist);
+        under_a = saturate((shadow_alpha * soft + contact) * edge_fade);
+        if (under_a > 0.003) {
+            float shadow_tint = is_dark ? 0.18 : 0.34;
+            float3 bg_s = lg_vibrance(lg_sample_blur(pos, 2.8), 1.9);
+            under_rgb = min(bg_s * bg_s * 0.9, 1.0) * shadow_tint;
+        }
+    }
+
+    float3 final_rgb = under_rgb;
+    float final_a = under_a;
+
+    if (cov > 0.0) {
+        float depth = max(-d, 0.0);
+        float3 c;
+
+        if (!is_spatial) {
+            // === CLEAR POLISHED GLASS (colorless optical glass, glossy reflection, crisp bevel) ===
+            float bezel_w = min(14.0 * scale, half_min * 0.42);
+            float bx = saturate(depth / bezel_w);
+            float u = 1.0 - bx;
+            float u4 = u * u * u * u;
+            float dh_dx = (u * u * u) / max(pow(max(1.0 - u4, 1e-4), 0.75), 0.22);
+            float slope = clamp(dh_dx * 0.45, 0.0, 1.85);
+            float3 N = normalize(float3(n2d * slope, 1.0));
+
+            // Keep blur light and glassy instead of heavy opaque fog: clear glass depth while
+            // still softening busy text smoothly behind menu items.
+            float interior_blur = lerp(0.45, 1.65, t);
+            float blur_lvl = interior_blur;
+
+            // Clean, colorless optical bevel refraction (zero fake rainbow colors).
+            if (depth < bezel_w + 1.0) {
+                float thickness = lerp(14.0, 9.0, t) * scale;
+                float2 off = lg_snell_offset(N, 1.46, thickness);
+                c = lg_sample_blur(pos + off, blur_lvl);
+            } else {
+                c = lg_sample_blur(pos, interior_blur);
+            }
+
+            // Live hovered-item glossy glass pill (pure colorless glass sheen + crisp top edge).
+            float pill_spec = 0.0;
+            if (g_lg_hover_pill.z > 1.0 && g_lg_hover_pill.w > 1.0) {
+                float2 p_half = g_lg_hover_pill.zw * 0.5;
+                float2 p_center = g_lg_hover_pill.xy + p_half;
+                float3 p_sdf = lg_sd_rounded_box(pos - p_center, p_half, g_lg_style_params.w);
+                float dp = p_sdf.x;
+                if (dp < 1.2 * scale) {
+                    float p_cov = smoothstep(0.75 * scale, -0.75 * scale, dp);
+                    float p_depth = max(-dp, 0.0);
+                    float p_rim = exp(-pow((p_depth - 0.65 * scale) / (0.65 * scale), 2.0));
+                    float p_top = pow(saturate(dot(p_sdf.yz, float2(-0.25, -0.97)) * 0.5 + 0.5), 1.7);
+                    pill_spec = p_cov * (p_rim * (is_dark ? 0.22 : 0.46) * (0.18 + 0.82 * p_top)
+                        + (is_dark ? 0.055 : 0.08));
+                }
+            }
+
+            // Crisp optical saturation & high clarity so the pane reads as transparent glass,
+            // not flat opaque blur.
+            c = lg_vibrance(c, lerp(1.22, 1.42, t));
+
+            if (is_dark) {
+                // Clear smoked crystal glass (high transparency, adapts smoothly over white pages).
+                float3 glass_tint = float3(0.055, 0.062, 0.075);
+                float base_veil = lerp(0.14, 0.44, t);
+                float adapt = smoothstep(0.32, 0.88, avg_luma) * lerp(0.42, 0.24, t);
+                float veil = saturate(base_veil + adapt);
+                c = lerp(c, glass_tint, veil);
+            } else {
+                // Clear airy crystal glass (high transparency, adapts smoothly over dark windows).
+                float3 glass_tint = float3(0.985, 0.99, 1.0);
+                float base_veil = lerp(0.16, 0.48, t);
+                float adapt = smoothstep(0.45, 0.06, avg_luma) * lerp(0.46, 0.28, t);
+                float veil = saturate(base_veil + adapt);
+                c = lerp(c, glass_tint, veil);
+            }
+
+            // === POLISHED GLASS SURFACE REFLECTION ===
+            // Smooth diagonal specular glass reflection across the pane (makes it read as real
+            // reflective glass instead of flat matte blur!).
+            float2 uv_panel = saturate((pos - panel_origin) / max(panel_size, float2(1.0, 1.0)));
+            // Broad soft top-left studio glass reflection gradient.
+            float diag = uv_panel.x * 0.55 + uv_panel.y * 0.85;
+            float top_gloss = pow(saturate(1.0 - diag * 1.15), 2.1);
+            // Crisp subtle secondary angled glass reflection streak across the upper pane.
+            float streak_coord = (uv_panel.x * 0.68 + uv_panel.y * 0.73) - 0.34;
+            float glass_streak = exp(-streak_coord * streak_coord * 28.0) * saturate(1.0 - uv_panel.y * 1.15);
+            // Gentle bottom-edge upward bounce sheen (physical glass internal reflection).
+            float bot_bounce = pow(saturate(uv_panel.y - 0.72) / 0.28, 2.2) * (is_dark ? 0.035 : 0.06);
+
+            float surface_sheen = top_gloss * (is_dark ? 0.115 : 0.24)
+                + glass_streak * (is_dark ? 0.050 : 0.11)
+                + bot_bounce;
+            c = lerp(c, float3(1.0, 1.0, 1.0), saturate(surface_sheen));
+
+            // Optional Windows accent tint.
+            if (g_lg_tint_rgb.a > 0.001) {
+                float lum = lg_luma(c);
+                float3 accented = g_lg_tint_rgb.rgb * (0.86 + 0.26 * lum) + 0.05 * lum;
+                c = lerp(c, saturate(accented), g_lg_tint_rgb.a);
+            }
+
+            // Apply hovered glossy glass pill.
+            if (pill_spec > 0.001) {
+                c = lerp(c, float3(1.0, 1.0, 1.0), saturate(pill_spec));
+            }
+
+            // === PHYSICAL THICK-GLASS BEVEL EDGE (PURE NEUTRAL CRYSTAL, ZERO RAINBOWS) ===
+            float2 L1 = normalize(float2(-0.55, -0.83)); // Overhead-left glass light
+            float2 L2 = normalize(float2( 0.55,  0.83)); // Subtle bottom-right bounce
+
+            // 1. Subtle inner glass thickness shadow just inside the bevel (~2..6px),
+            // giving real physical 3D glass edge depth.
+            if (depth > 1.2 * scale && depth < 9.0 * scale) {
+                float groove = exp(-pow((depth - 2.8 * scale) / (2.0 * scale), 2.0));
+                float groove_k = groove * (is_dark ? 0.14 : 0.065);
+                c *= (1.0 - groove_k);
+            }
+
+            // 2. Crisp 1px outer micro-bevel hairline so light glass pops on pure white pages.
+            if (depth < 1.6 * scale) {
+                float edge_hair = exp(-pow(depth / (0.60 * scale), 2.0));
+                float dark_k = (is_dark ? 0.24 : 0.16) * edge_hair;
+                c *= (1.0 - dark_k);
+            }
+
+            // 3. Razor-sharp pure white/silver glass specular rim + live cursor reflection.
+            if (depth < 7.0 * scale) {
+                float rim_line = exp(-pow((depth - 0.85 * scale) / (0.62 * scale), 2.0));
+                float inner_lip = exp(-pow((depth - 2.10 * scale) / (1.05 * scale), 2.0)) * 0.22;
+
+                float spec1 = pow(max(dot(n2d, L1), 0.0), 1.8);
+                float spec2 = pow(max(dot(n2d, L2), 0.0), 2.8) * 0.36;
+
+                float cursor_glint = 0.0;
+                if (g_lg_cursor_pos.z > 0.5) {
+                    float d_cur = length(pos - g_lg_cursor_pos.xy) / (110.0 * scale);
+                    cursor_glint = exp(-d_cur * d_cur) * 0.45;
+                }
+
+                float ambient_rim = is_dark ? 0.20 : 0.32;
+                float rim_energy = rim_line * (ambient_rim + 0.78 * spec1 + spec2 + cursor_glint)
+                    + inner_lip * (0.25 + 0.75 * spec1 + 0.35 * cursor_glint);
+                float rim_a = saturate(rim_energy * (is_dark ? 0.82 : 0.94));
+                c = lerp(c, float3(1.0, 1.0, 1.0), rim_a);
+            }
+        } else {
+            // === SPATIAL UI (visionOS velvety frosted glass, GPU-accelerated) ===
+            float bezel_w = min(14.0 * scale, half_min * 0.45);
+            float bx = saturate(depth / bezel_w);
+            float u = 1.0 - bx;
+            float slope = clamp(u * u * 0.42, 0.0, 0.9);
+            float3 N = normalize(float3(n2d * slope, 1.0));
+
+            float blur_lvl = lerp(1.65, 2.95, t);
+            float2 off = lg_snell_offset(N, 1.22, 8.0 * scale);
+            c = lg_sample_blur(pos + off, blur_lvl);
+            c = lg_vibrance(c, lerp(1.45, 1.85, t));
+
+            // Velvety frosted luminance range + overhead softbox sheen.
+            float face_lo = is_dark ? lerp(0.11, 0.20, t) : lerp(0.54, 0.80, t);
+            float face_hi = is_dark ? lerp(0.48, 0.32, t) : 0.99;
+            c = face_lo + c * (face_hi - face_lo);
+
+            float v_top = pow(1.0 - saturate((rel.y + half_size.y) / max(panel_size.y, 1.0)), 1.8);
+            float sheen = v_top * (is_dark ? 0.055 : 0.09);
+            c = lerp(c, float3(1.0, 1.0, 1.0), sheen);
+            if (is_dark) {
+                c = saturate(c + float3(0.0, 0.008, 0.022));
+            }
+            if (g_lg_tint_rgb.a > 0.001) {
+                float lum = lg_luma(c);
+                float3 accented = g_lg_tint_rgb.rgb * (0.86 + 0.26 * lum) + 0.05 * lum;
+                c = lerp(c, saturate(accented), g_lg_tint_rgb.a);
+            }
+            if (depth < 6.0 * scale) {
+                float rim_line = exp(-pow((depth - 0.85 * scale) / (0.75 * scale), 2.0));
+                float2 L_top = normalize(float2(-0.30, -0.95));
+                float top_spec = pow(max(dot(n2d, L_top), 0.0), 1.8);
+                float rim_a = saturate(rim_line * ((is_dark ? 0.24 : 0.40) + 0.58 * top_spec) * (is_dark ? 0.78 : 0.90));
+                c = lerp(c, float3(1.0, 1.0, 1.0), rim_a);
+            }
+        }
+
+        // Composite glass over soft drop shadow into straight alpha (blend state premultiplies).
+        float out_a = cov + under_a * (1.0 - cov);
+        if (out_a > 1e-4) {
+            final_rgb = (saturate(c) * cov + under_rgb * under_a * (1.0 - cov)) / out_a;
+            final_a = out_a;
+        } else {
+            final_rgb = float3(0.0, 0.0, 0.0);
+            final_a = 0.0;
+        }
+    }
+
+    // Interleaved gradient noise dither (eliminates 8-bit banding on smooth glass gradients).
+    float dither = (frac(52.982918 * frac(pos.x * 0.06711056 + pos.y * 0.00583715)) - 0.5) / 255.0;
+    return float4(saturate(final_rgb + dither), saturate(final_a));
+}

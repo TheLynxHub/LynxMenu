@@ -681,6 +681,9 @@ pub fn sync_popup_theme(handle: &PopupWindow, cx: &mut App) {
     });
     for slot in handle.read(cx).panels.iter().flatten() {
         if slot.hwnd_raw != 0 {
+            if !menu_theme.uses_optical_glass() {
+                crate::liquid_glass::clear_panel_glass_layer(slot.hwnd_raw);
+            }
             apply_dwm_theme(HWND(slot.hwnd_raw as *mut _), is_dark, menu_theme);
         }
     }
@@ -695,6 +698,9 @@ pub fn set_menu_theme(handle: &PopupWindow, menu_theme: crate::config::MenuTheme
     });
     for slot in handle.read(cx).panels.iter().flatten() {
         if slot.hwnd_raw != 0 {
+            if !menu_theme.uses_optical_glass() {
+                crate::liquid_glass::clear_panel_glass_layer(slot.hwnd_raw);
+            }
             apply_dwm_theme(HWND(slot.hwnd_raw as *mut _), is_dark, menu_theme);
         }
     }
@@ -2636,7 +2642,7 @@ struct OpenLevel {
     items: Vec<MenuEntry>,
     edit_items: Vec<EditRow>,
     images: Vec<Option<Arc<RenderImage>>>,
-    glass_image: Option<Arc<RenderImage>>,
+    backdrop: Option<crate::liquid_glass::ScreenBackdrop>,
     highlighted: Option<usize>,
     rect: (i32, i32, i32, i32),
     scale: f32,
@@ -2681,7 +2687,8 @@ fn build_top_images(
         .collect()
 }
 
-fn render_panel_glass(
+fn sync_panel_glass_layer(
+    hwnd_raw: isize,
     backdrop: Option<&crate::liquid_glass::ScreenBackdrop>,
     menu_theme: crate::config::MenuTheme,
     adapt_accent: bool,
@@ -2690,9 +2697,18 @@ fn render_panel_glass(
     rect: (i32, i32, i32, i32),
     scale: f32,
     cx: &App,
-) -> Option<Arc<RenderImage>> {
-    let style = crate::liquid_glass::GlassStyle::from_menu_theme(menu_theme)?;
-    let backdrop = backdrop?;
+) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let Some(style) = crate::liquid_glass::GlassStyle::from_menu_theme(menu_theme) else {
+        crate::liquid_glass::clear_panel_glass_layer(hwnd_raw);
+        return;
+    };
+    let Some(backdrop) = backdrop else {
+        crate::liquid_glass::clear_panel_glass_layer(hwnd_raw);
+        return;
+    };
     let is_dark = cx.theme().is_dark();
     let tint_rgb = if adapt_accent
         && let Some(palette) = accent_palette
@@ -2706,7 +2722,8 @@ fn render_panel_glass(
     } else {
         None
     };
-    crate::liquid_glass::render_glass_image(
+    crate::liquid_glass::set_panel_glass_layer(
+        hwnd_raw,
         backdrop,
         rect,
         scale,
@@ -2716,8 +2733,7 @@ fn render_panel_glass(
             menu_opacity,
             tint_rgb,
         },
-        cx,
-    )
+    );
 }
 
 fn build_level_images(
@@ -3234,10 +3250,6 @@ impl PopupCoordinator {
         let metrics = MenuMetrics::for_style(self.compact, self.menu_theme)
             .with_quick_bar_icon_only(self.compact, self.quick_bar_icon_only);
         let (mut work, full, scale) = monitor_bounds_and_scale(anchor_x, anchor_y);
-        if self.menu_theme.uses_optical_glass() && self.backdrop.is_none() {
-            self.backdrop =
-                crate::liquid_glass::ScreenBackdrop::capture_around(anchor_x, anchor_y, full);
-        }
         // Allow menus anchored inside the taskbar (e.g. tray icon right-click) to place their
         // bottom edge at the cursor instead of clamping up to the taskbar's top edge.
         if anchor_y > work.bottom && (req.tpm_align & TPM_ALIGN_BOTTOM) != 0 {
@@ -3284,20 +3296,35 @@ impl PopupCoordinator {
         let width_px = (logical_width * scale).ceil() as i32;
         let height_px = (logical_height * scale).ceil() as i32;
         let (x, y, flip) = place_rect(anchor_x, anchor_y, width_px, height_px, work, req.tpm_align, None);
+        if let Some(style) = crate::liquid_glass::GlassStyle::from_menu_theme(self.menu_theme) {
+            let needs_capture = self.backdrop.as_ref().is_none_or(|b| {
+                !b.covers_panel((x, y, width_px, height_px), style, scale, full)
+            });
+            if needs_capture {
+                // Hide root panel synchronously before capturing if a previous menu was still visible.
+                if let Some(slot) = self.panels.first().and_then(|s| s.as_ref())
+                    && slot.hwnd_raw != 0
+                {
+                    let hwnd = HWND(slot.hwnd_raw as *mut _);
+                    if unsafe { IsWindowVisible(hwnd).as_bool() } {
+                        unsafe {
+                            let _ = ShowWindow(hwnd, SW_HIDE);
+                        }
+                    }
+                }
+                self.backdrop = crate::liquid_glass::ScreenBackdrop::capture_for_panel(
+                    (x, y, width_px, height_px),
+                    style,
+                    scale,
+                    full,
+                    true,
+                );
+            }
+        }
         let version = self.next_panel_version();
         self.open_seqs[0] = self.open_seqs[0].wrapping_add(1).max(1);
         let top_images = build_top_images(&mut self.icon_cache, &top_actions, cx);
         let images = build_level_images(&mut self.icon_cache, &ordered_items, cx);
-        let glass_image = render_panel_glass(
-            self.backdrop.as_ref(),
-            self.menu_theme,
-            self.adapt_accent,
-            self.accent_palette,
-            self.menu_opacity,
-            (x, y, width_px, height_px),
-            scale,
-            cx,
-        );
 
         self.edit_mode = false;
         self.ctrl_held = false;
@@ -3330,7 +3357,7 @@ impl PopupCoordinator {
                 items: ordered_items,
                 edit_items: Vec::new(),
                 images,
-                glass_image,
+                backdrop: self.backdrop.clone(),
                 highlighted: None,
                 rect: (x, y, width_px, height_px),
                 scale,
@@ -3368,9 +3395,6 @@ impl PopupCoordinator {
         let metrics = MenuMetrics::for_style(self.compact, self.menu_theme)
             .with_quick_bar_icon_only(self.compact, self.quick_bar_icon_only);
         let menu_theme = self.menu_theme;
-        let adapt_accent = self.adapt_accent;
-        let accent_palette = self.accent_palette;
-        let menu_opacity = self.menu_opacity;
         let compact = self.compact;
         let quick_bar_icon_only = self.quick_bar_icon_only;
         let edit_button_mode = self.edit_button_mode;
@@ -3434,7 +3458,6 @@ impl PopupCoordinator {
             let Self {
                 mode,
                 icon_cache,
-                backdrop,
                 ..
             } = self;
             let SessionMode::Ready {
@@ -3508,16 +3531,6 @@ impl PopupCoordinator {
             let new_rect = (rx, ry, new_w, new_h);
             if new_rect != root.rect {
                 root.rect = new_rect;
-                root.glass_image = render_panel_glass(
-                    backdrop.as_ref(),
-                    menu_theme,
-                    adapt_accent,
-                    accent_palette,
-                    menu_opacity,
-                    new_rect,
-                    root.scale,
-                    cx,
-                );
                 reposition_level0 = Some((rx, ry, new_w, new_h, root.scale));
             }
 
@@ -3620,16 +3633,6 @@ impl PopupCoordinator {
                         let new_child_rect = (cx_pos, cy_pos, child_w, child_h);
                         if new_child_rect != levels[1].rect {
                             levels[1].rect = new_child_rect;
-                            levels[1].glass_image = render_panel_glass(
-                                backdrop.as_ref(),
-                                menu_theme,
-                                adapt_accent,
-                                accent_palette,
-                                menu_opacity,
-                                new_child_rect,
-                                parent_scale,
-                                cx,
-                            );
                             reposition_level1 =
                                 Some((cx_pos, cy_pos, child_w, child_h, parent_scale));
                         }
@@ -3724,9 +3727,6 @@ impl PopupCoordinator {
                 icon_cache,
                 backdrop,
                 menu_theme,
-                adapt_accent,
-                accent_palette,
-                menu_opacity,
                 compact,
                 quick_bar_icon_only,
                 hotkey_hint_style,
@@ -3805,16 +3805,6 @@ impl PopupCoordinator {
                 .ceil() as i32;
             let (x, y, _) = place_rect(anchor.0, anchor.1, w_px, h_px, work, 0, Some(*flip));
             let images = build_level_images(icon_cache, &ordered_classic, cx);
-            let glass_image = render_panel_glass(
-                backdrop.as_ref(),
-                *menu_theme,
-                *adapt_accent,
-                *accent_palette,
-                *menu_opacity,
-                (x, y, w_px, h_px),
-                scale,
-                cx,
-            );
 
             levels.clear();
             levels.push(OpenLevel {
@@ -3827,7 +3817,7 @@ impl PopupCoordinator {
                 items: ordered_classic,
                 edit_items: Vec::new(),
                 images,
-                glass_image,
+                backdrop: backdrop.clone(),
                 highlighted: None,
                 rect: (x, y, w_px, h_px),
                 scale,
@@ -4249,9 +4239,6 @@ impl PopupCoordinator {
                 icon_cache,
                 backdrop,
                 menu_theme,
-                adapt_accent,
-                accent_palette,
-                menu_opacity,
                 compact,
                 quick_bar_icon_only,
                 rtl,
@@ -4365,16 +4352,27 @@ impl PopupCoordinator {
             } else {
                 Vec::new()
             };
-            let glass_image = render_panel_glass(
-                backdrop.as_ref(),
-                *menu_theme,
-                *adapt_accent,
-                *accent_palette,
-                *menu_opacity,
-                (x, y, child_w, child_h),
-                parent_scale,
-                cx,
-            );
+            let child_backdrop = if let Some(style) =
+                crate::liquid_glass::GlassStyle::from_menu_theme(*menu_theme)
+            {
+                let (_, full_bounds, _) = monitor_bounds_and_scale(x, y);
+                if let Some(existing) = backdrop.as_ref()
+                    && existing.covers_panel((x, y, child_w, child_h), style, parent_scale, full_bounds)
+                {
+                    Some(existing.clone())
+                } else {
+                    crate::liquid_glass::ScreenBackdrop::capture_for_panel(
+                        (x, y, child_w, child_h),
+                        style,
+                        parent_scale,
+                        full_bounds,
+                        false,
+                    )
+                    .or_else(|| backdrop.clone())
+                }
+            } else {
+                None
+            };
             levels.truncate(child_level);
             levels.push(OpenLevel {
                 parent_row: Some(row_idx),
@@ -4386,7 +4384,7 @@ impl PopupCoordinator {
                 items: children,
                 edit_items,
                 images,
-                glass_image,
+                backdrop: child_backdrop,
                 highlighted,
                 rect: (x, y, child_w, child_h),
                 scale: parent_scale,
@@ -4514,6 +4512,7 @@ impl PopupCoordinator {
             .flatten()
             .filter(|slot| slot.hwnd_raw != 0)
             .map(|slot| {
+                crate::liquid_glass::clear_panel_glass_layer(slot.hwnd_raw);
                 let generation = slot.win_gen.fetch_add(1, Ordering::AcqRel) + 1;
                 slot.pending_uncloak.store(0, Ordering::Release);
                 (
@@ -4592,6 +4591,24 @@ impl PopupCoordinator {
         if hwnd_raw == 0 {
             return;
         }
+        let level_backdrop = match &self.mode {
+            SessionMode::Ready { levels, .. } => levels
+                .get(level)
+                .and_then(|lvl| lvl.backdrop.as_ref())
+                .or(self.backdrop.as_ref()),
+            SessionMode::Hidden => self.backdrop.as_ref(),
+        };
+        sync_panel_glass_layer(
+            hwnd_raw,
+            level_backdrop,
+            self.menu_theme,
+            self.adapt_accent,
+            self.accent_palette,
+            self.menu_opacity,
+            (x, y, width_px, height_px),
+            scale,
+            cx,
+        );
         let shadow_pad = self.menu_theme.shadow_padding();
         let is_transparent = shadow_pad.is_some();
         let (x, y, width_px, height_px) = if let Some((px_pad, pt_pad, pb_pad)) = shadow_pad {
@@ -4714,6 +4731,7 @@ impl PopupCoordinator {
         if hwnd_raw == 0 {
             return;
         }
+        crate::liquid_glass::clear_panel_glass_layer(hwnd_raw);
         let generation = slot.win_gen.fetch_add(1, Ordering::AcqRel) + 1;
         slot.pending_uncloak.store(0, Ordering::Release);
         let handle = slot.handle;
@@ -4827,9 +4845,6 @@ impl PopupCoordinator {
         let compact = self.compact;
         let quick_bar_icon_only = self.quick_bar_icon_only;
         let menu_theme = self.menu_theme;
-        let adapt_accent = self.adapt_accent;
-        let accent_palette = self.accent_palette;
-        let menu_opacity = self.menu_opacity;
         let ready_update_version = self.ready_update_version.clone();
         let show_keycaps = self.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps;
         let profile = self.profile.clone();
@@ -4840,7 +4855,6 @@ impl PopupCoordinator {
             let Self {
                 mode,
                 icon_cache,
-                backdrop,
                 ..
             } = self;
             let SessionMode::Ready {
@@ -4961,16 +4975,6 @@ impl PopupCoordinator {
                 let new_rect = (rx, ry, new_w, new_h);
                 if new_rect != panel.rect {
                     panel.rect = new_rect;
-                    panel.glass_image = render_panel_glass(
-                        backdrop.as_ref(),
-                        menu_theme,
-                        adapt_accent,
-                        accent_palette,
-                        menu_opacity,
-                        new_rect,
-                        panel.scale,
-                        cx,
-                    );
                     to_show.push((lvl, rx, ry, new_w, new_h, panel.scale));
                 }
                 panel.items = cur_items.clone();
@@ -6345,14 +6349,14 @@ impl MenuPalette {
                     },
                     check_fg: hero.accent_soft_foreground,
                     hover_bg: if is_dark {
-                        hsla(0.0, 0.0, 1.0, 0.15)
+                        hsla(0.0, 0.0, 1.0, 0.09)
                     } else {
-                        hsla(0.0, 0.0, 0.0, 0.09)
+                        hsla(0.0, 0.0, 0.0, 0.055)
                     },
                     hover_rim: None,
                     danger_fg: hero.danger_soft_foreground,
-                    danger_hover_bg: hero.danger.opacity(if is_dark { 0.24 } else { 0.14 }),
-                    danger_hover_rim: None,
+                    danger_hover_bg: hero.danger.opacity(if is_dark { 0.22 } else { 0.14 }),
+                    danger_hover_rim: Some(hero.danger.opacity(if is_dark { 0.34 } else { 0.28 })),
                     divider_bg: if is_dark {
                         hsla(0.0, 0.0, 1.0, 0.14)
                     } else {
@@ -6924,6 +6928,8 @@ pub struct MenuPanelView {
     pending_activate: Arc<AtomicBool>,
     was_visible: bool,
     last_version: u64,
+    last_glass_cursor: Option<(f32, f32)>,
+    last_glass_pill: Option<[f32; 5]>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -7026,6 +7032,8 @@ impl MenuPanelView {
             pending_activate: Arc::new(AtomicBool::new(false)),
             was_visible: false,
             last_version: 0,
+            last_glass_cursor: None,
+            last_glass_pill: None,
             _subscriptions: subscriptions,
         }
     }
@@ -7246,7 +7254,7 @@ impl Render for MenuPanelView {
                 top_bar_at_bottom: bool,
                 items: Vec<MenuEntry>,
                 images: Vec<Option<Arc<RenderImage>>>,
-                glass_image: Option<Arc<RenderImage>>,
+                panel_w_px: i32,
                 highlighted: Option<usize>,
                 open_child_row: Option<usize>,
                 needs_scroll: bool,
@@ -7340,7 +7348,7 @@ impl Render for MenuPanelView {
                             top_bar_at_bottom: level == 0 && flip.flip_y,
                             items: panel.items.clone(),
                             images: panel.images.clone(),
-                            glass_image: panel.glass_image.clone(),
+                            panel_w_px: panel.rect.2,
                             highlighted: panel.highlighted,
                             open_child_row: levels.get(level + 1).and_then(|child| child.parent_row),
                             edit_mode: is_edit,
@@ -7433,10 +7441,45 @@ impl Render for MenuPanelView {
             self.was_renaming_key = next_renaming_key;
         }
         let needs_scroll = matches!(snapshot, PanelSnapshot::Ready { needs_scroll: true, .. });
-        let glass_image = match &snapshot {
-            PanelSnapshot::Ready { glass_image, .. } => glass_image.clone(),
-            PanelSnapshot::Hidden => None,
+        let glass_hover_pill = if glass_style == Some(crate::liquid_glass::GlassStyle::LiquidGlass)
+            && let PanelSnapshot::Ready {
+                ref top_actions,
+                top_bar_at_bottom,
+                ref items,
+                panel_w_px,
+                highlighted: Some(row_idx),
+                edit_mode: false,
+                ..
+            } = snapshot
+        {
+            let scale = window.scale_factor().max(0.5);
+            let pad_x = crate::liquid_glass::GlassStyle::LiquidGlass.pad_x();
+            let pad_top = crate::liquid_glass::GlassStyle::LiquidGlass.pad_top();
+            let row_y = row_logical_y(top_actions, items, row_idx, metrics, top_bar_at_bottom);
+            let scroll_y = f32::from(self.scroll.offset().y);
+            let panel_logical_w = (panel_w_px as f32) / scale;
+            let pill_x = (pad_x + metrics.row_margin_x) * scale;
+            let pill_y = (pad_top + row_y + scroll_y) * scale;
+            let pill_w = (panel_logical_w - metrics.row_margin_x * 2.0).max(0.0) * scale;
+            let pill_h = metrics.row_height * scale;
+            let pill_r = metrics.item_radius.min(metrics.row_height * 0.5) * scale;
+            Some([pill_x, pill_y, pill_w, pill_h, pill_r])
+        } else {
+            None
         };
+        if is_hidden {
+            self.last_glass_cursor = None;
+            self.last_glass_pill = None;
+        } else if glass_style == Some(crate::liquid_glass::GlassStyle::LiquidGlass)
+            && self.last_glass_pill != glass_hover_pill
+        {
+            self.last_glass_pill = glass_hover_pill;
+            crate::liquid_glass::update_panel_glass_interaction(
+                self.hwnd_raw,
+                self.last_glass_cursor,
+                self.last_glass_pill,
+            );
+        }
 
         let body = match snapshot {
             PanelSnapshot::Hidden => div().size_full().into_any_element(),
@@ -9562,6 +9605,28 @@ impl Render for MenuPanelView {
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(Self::on_key_down))
                 .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
+                .when(
+                    glass_style == Some(crate::liquid_glass::GlassStyle::LiquidGlass),
+                    |this| {
+                        this.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _cx| {
+                            let scale = window.scale_factor().max(0.5);
+                            let nx = f32::from(event.position.x) * scale;
+                            let ny = f32::from(event.position.y) * scale;
+                            let moved_enough = this.last_glass_cursor.is_none_or(|(ox, oy)| {
+                                (nx - ox).abs() >= 3.0 || (ny - oy).abs() >= 3.0
+                            });
+                            if moved_enough {
+                                this.last_glass_cursor = Some((nx, ny));
+                                crate::liquid_glass::update_panel_glass_interaction(
+                                    this.hwnd_raw,
+                                    this.last_glass_cursor,
+                                    this.last_glass_pill,
+                                );
+                                window.refresh();
+                            }
+                        }))
+                    },
+                )
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
@@ -9570,15 +9635,6 @@ impl Render for MenuPanelView {
                         });
                     }),
                 )
-                .when_some(glass_image, |this, glass| {
-                    this.child(
-                        img(glass)
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .object_fit(ObjectFit::Fill),
-                    )
-                })
                 .child(
                     div()
                         .size_full()
