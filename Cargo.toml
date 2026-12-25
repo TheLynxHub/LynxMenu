@@ -21,7 +21,7 @@ license = "AGPL-3.0-or-later"
 
 [dependencies]
 async-channel = "2"
-gpui-kit = "1.0.0"
+gpui-kit = "1.1.0"
 gpui_renderer_d3d11 = "0.3.0"
 raw-window-handle = "0.6"
 lynxmenu-protocol = { path = "crates/protocol" }
