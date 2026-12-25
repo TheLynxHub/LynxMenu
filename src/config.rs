@@ -660,7 +660,7 @@ impl GoToCustomItem {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExtraFeatures {
     pub view_toggles: bool,
@@ -721,6 +721,67 @@ pub struct ExtraFeatures {
     pub taskbar_restart_explorer: bool,
     pub taskbar_restart_explorer_always: bool,
     pub taskbar_power_group: bool,
+}
+
+impl Default for ExtraFeatures {
+    fn default() -> Self {
+        Self {
+            view_toggles: false,
+            view_toggles_system_files: false,
+            view_toggles_desktop: false,
+            view_toggles_checkboxes: false,
+            copy_path_submenu: false,
+            copy_path_default: CopyPathFormat::default(),
+            copy_path_dev_formats: false,
+            copy_relative_path: false,
+            copy_file_hash: false,
+            copy_file_contents: false,
+            quick_select: false,
+            quick_select_style: SelectMenuStyle::default(),
+            quick_select_same_type: false,
+            quick_select_desktop: false,
+            file_attributes: false,
+            file_attributes_dates: false,
+            file_attributes_touch: false,
+            file_attributes_size: false,
+            folder_size: false,
+            folder_size_style: SelectMenuStyle::default(),
+            folder_size_show_size: true,
+            folder_size_show_files: true,
+            folder_size_show_folders: true,
+            folder_size_show_items: true,
+            quick_utilities: false,
+            util_change_ext: false,
+            util_new_templates: false,
+            util_folder_options: false,
+            util_take_ownership: false,
+            util_reg_dll: false,
+            util_unblock_file: false,
+            go_to: false,
+            go_to_folders: false,
+            go_to_settings: false,
+            go_to_tools: false,
+            go_to_explorer: false,
+            go_to_desktop: false,
+            go_to_taskbar: false,
+            go_to_current_window: false,
+            go_to_drives: false,
+            go_to_quick_access: false,
+            go_to_items: false,
+            go_to_pin_action: false,
+            go_to_show_add_current: false,
+            go_to_show_manage: false,
+            go_to_hide_missing: false,
+            go_to_hidden_builtins: Vec::new(),
+            go_to_custom_items: Vec::new(),
+            taskbar_power_actions: false,
+            taskbar_window_actions: false,
+            taskbar_window_submenu: false,
+            taskbar_restart_explorer: false,
+            taskbar_restart_explorer_always: false,
+            taskbar_power_group: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
