@@ -270,11 +270,13 @@ pub fn set_extra_taskbar_power(
 const CMD_CLOCK_DATE_TIME: u32 = 1;
 const CMD_CLOCK_NOTIFICATIONS: u32 = 2;
 
-const CMD_NET_SETTINGS: u32 = 1;
-const CMD_NET_CONNECTIONS: u32 = 2;
+const CMD_NET_DIAGNOSE: u32 = 1;
+const CMD_NET_SPEED_TEST: u32 = 2;
+const CMD_NET_SETTINGS: u32 = 3;
 
-const CMD_SOUND_SETTINGS: u32 = 1;
+const CMD_SOUND_TROUBLESHOOT: u32 = 1;
 const CMD_SOUND_MIXER: u32 = 2;
+const CMD_SOUND_SETTINGS: u32 = 3;
 
 const CMD_SHOW_DESKTOP: u32 = 1;
 
@@ -1870,8 +1872,11 @@ pub fn build_menu_request(
             y,
             tpm_align,
             vec![
-                icon_item(CMD_NET_SETTINGS, s.net_settings, "wifi"),
-                icon_item(CMD_NET_CONNECTIONS, s.winx_network_connections, "sliders-horizontal"),
+                icon_item(CMD_NET_DIAGNOSE, s.net_diagnose, "wrench"),
+                MenuEntry::Separator,
+                icon_item(CMD_NET_SPEED_TEST, s.net_speed_test, "gauge"),
+                MenuEntry::Separator,
+                icon_item(CMD_NET_SETTINGS, s.net_settings, "settings"),
             ],
         ),
         TaskbarMenuKind::Sound => simple_menu_request(
@@ -1879,8 +1884,10 @@ pub fn build_menu_request(
             y,
             tpm_align,
             vec![
-                icon_item(CMD_SOUND_SETTINGS, s.sound_settings, "volume-2"),
-                icon_item(CMD_SOUND_MIXER, s.sound_mixer, "sliders-horizontal"),
+                plain_item(CMD_SOUND_TROUBLESHOOT, s.sound_troubleshoot),
+                MenuEntry::Separator,
+                icon_item(CMD_SOUND_MIXER, s.sound_mixer, "settings"),
+                icon_item(CMD_SOUND_SETTINGS, s.sound_settings, "settings"),
             ],
         ),
         TaskbarMenuKind::ShowDesktop => simple_menu_request(
@@ -2763,17 +2770,27 @@ pub fn execute_menu_command(
                 invoke_notification_flyout_item(target, "ChangePriorityMenuItem");
             }
         }
+        (TaskbarMenuKind::Network, CMD_NET_DIAGNOSE) => {
+            shell_exec(
+                "open",
+                "ms-contact-support://?ActivationType=NetworkDiagnostics&invoker=SystemTrayIcon",
+                None,
+            );
+        }
+        (TaskbarMenuKind::Network, CMD_NET_SPEED_TEST) => {
+            shell_exec("open", "https://go.microsoft.com/fwlink/?linkid=2324916", None);
+        }
         (TaskbarMenuKind::Network, CMD_NET_SETTINGS) => {
             shell_exec("open", "ms-settings:network", None);
         }
-        (TaskbarMenuKind::Network, CMD_NET_CONNECTIONS) => {
-            shell_exec("open", "ncpa.cpl", None);
-        }
-        (TaskbarMenuKind::Sound, CMD_SOUND_SETTINGS) => {
-            shell_exec("open", "ms-settings:sound", None);
+        (TaskbarMenuKind::Sound, CMD_SOUND_TROUBLESHOOT) => {
+            shell_exec("open", "ms-contact-support://windows-speaker-icon", None);
         }
         (TaskbarMenuKind::Sound, CMD_SOUND_MIXER) => {
             shell_exec("open", "ms-settings:apps-volume", None);
+        }
+        (TaskbarMenuKind::Sound, CMD_SOUND_SETTINGS) => {
+            shell_exec("open", "ms-settings:sound", None);
         }
         (TaskbarMenuKind::ShowDesktop, CMD_SHOW_DESKTOP) => shell_exec(
             "open",
@@ -2912,17 +2929,31 @@ mod tests {
         assert_eq!(tb.tpm_align, TPM_ALIGN_BOTTOM);
         assert_eq!(tb.items.len(), 2);
 
-        for kind in [
-            TaskbarMenuKind::Clock,
-            TaskbarMenuKind::Network,
-            TaskbarMenuKind::Sound,
-            TaskbarMenuKind::ShowDesktop,
-        ] {
+        for kind in [TaskbarMenuKind::Clock, TaskbarMenuKind::ShowDesktop] {
             let req = build_menu_request(kind, 3300, 1386, TPM_ALIGN_BOTTOM, None, None);
             assert!(!req.is_shell_menu);
             assert_eq!(req.tpm_align, TPM_ALIGN_BOTTOM);
             assert_eq!(req.items.len(), 2);
         }
+
+        let net = build_menu_request(TaskbarMenuKind::Network, 3300, 1386, TPM_ALIGN_BOTTOM, None, None);
+        assert!(!net.is_shell_menu);
+        assert_eq!(net.tpm_align, TPM_ALIGN_BOTTOM);
+        assert_eq!(net.items.len(), 5);
+        assert!(matches!(&net.items[0], MenuEntry::Item { label, icon: Some(MenuIcon::Named(ic)), .. } if label == "Diagnose network problems" && ic == "wrench"));
+        assert!(matches!(&net.items[1], MenuEntry::Separator));
+        assert!(matches!(&net.items[2], MenuEntry::Item { label, icon: Some(MenuIcon::Named(ic)), .. } if label == "Perform speed test" && ic == "gauge"));
+        assert!(matches!(&net.items[3], MenuEntry::Separator));
+        assert!(matches!(&net.items[4], MenuEntry::Item { label, icon: Some(MenuIcon::Named(ic)), .. } if label == "Network and Internet settings" && ic == "settings"));
+
+        let snd = build_menu_request(TaskbarMenuKind::Sound, 3300, 1386, TPM_ALIGN_BOTTOM, None, None);
+        assert!(!snd.is_shell_menu);
+        assert_eq!(snd.tpm_align, TPM_ALIGN_BOTTOM);
+        assert_eq!(snd.items.len(), 4);
+        assert!(matches!(&snd.items[0], MenuEntry::Item { label, icon: None, .. } if label == "Troubleshoot sound problems"));
+        assert!(matches!(&snd.items[1], MenuEntry::Separator));
+        assert!(matches!(&snd.items[2], MenuEntry::Item { label, icon: Some(MenuIcon::Named(ic)), .. } if label == "Open volume mixer" && ic == "settings"));
+        assert!(matches!(&snd.items[3], MenuEntry::Item { label, icon: Some(MenuIcon::Named(ic)), .. } if label == "Sound settings" && ic == "settings"));
     }
 
     #[test]

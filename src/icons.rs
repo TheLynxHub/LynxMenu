@@ -89,6 +89,7 @@ embedded_pack_assets!(
         "settings",
         "share",
         "sort-vertical",
+        "speedometer-middle",
         "square-bottom-up",
         "square-top-down",
         "star",
@@ -248,6 +249,7 @@ pub enum MenuIconKind {
     Bell,
     Wifi,
     Volume2,
+    Gauge,
     Check,
     Minimize2,
     Move,
@@ -288,7 +290,7 @@ macro_rules! solar_path_for_style {
 
 impl MenuIconKind {
     #[cfg(test)]
-    pub const ALL: [Self; 66] = [
+    pub const ALL: [Self; 67] = [
         Self::LayoutGrid,
         Self::ArrowUpDown,
         Self::ImagePlay,
@@ -342,6 +344,7 @@ impl MenuIconKind {
         Self::Bell,
         Self::Wifi,
         Self::Volume2,
+        Self::Gauge,
         Self::Check,
         Self::Minimize2,
         Self::Move,
@@ -413,6 +416,7 @@ impl MenuIconKind {
             "bell" => Self::Bell,
             "wifi" => Self::Wifi,
             "volume-2" => Self::Volume2,
+            "gauge" | "circle-gauge" => Self::Gauge,
             "check" => Self::Check,
             "minimize-2" => Self::Minimize2,
             "move" => Self::Move,
@@ -546,6 +550,7 @@ impl MenuIconKind {
             Self::Bell => IconName::Bell,
             Self::Wifi => IconName::Wifi,
             Self::Volume2 => IconName::Volume2,
+            Self::Gauge => IconName::CircleGauge,
             Self::Check => IconName::Check,
             Self::Minimize2 => IconName::Minimize2,
             Self::Move => IconName::Move,
@@ -615,6 +620,7 @@ impl MenuIconKind {
             Self::Bell => solar_path_for_style!(style, "bell"),
             Self::Wifi => solar_path_for_style!(style, "wi-fi"),
             Self::Volume2 => solar_path_for_style!(style, "volume-loud"),
+            Self::Gauge => solar_path_for_style!(style, "speedometer-middle"),
             Self::Check => solar_path_for_style!(style, "check"),
             Self::Minimize2 => solar_path_for_style!(style, "minimize"),
             Self::Move => solar_path_for_style!(style, "move"),
@@ -686,6 +692,7 @@ impl MenuIconKind {
             Self::Bell => "icons/pixelarticons/notification.svg",
             Self::Wifi => "icons/pixelarticons/wifi.svg",
             Self::Volume2 => "icons/pixelarticons/volume-2.svg",
+            Self::Gauge => "icons/pixelarticons/dashboard.svg",
             Self::Check => "icons/pixelarticons/check.svg",
             Self::Minimize2 => "icons/pixelarticons/collapse.svg",
             Self::Move => "icons/pixelarticons/move.svg",
@@ -809,6 +816,7 @@ impl MenuIconKind {
             Self::Bell => "\u{EA8F}",
             Self::Wifi => "\u{E701}",
             Self::Volume2 => "\u{E767}",
+            Self::Gauge => "\u{EC4A}",
             Self::Check => "\u{E73E}",
             Self::Minimize2 => "\u{E923}",
             Self::Move => "\u{E7C2}",
