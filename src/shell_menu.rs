@@ -132,6 +132,7 @@ pub const CMD_VIEW_FILE_EXTENSIONS: u32 = 48;
 pub const CMD_PIN_QUICK_ACCESS: u32 = 50;
 pub const CMD_PIN_START: u32 = 51;
 pub const CMD_FAVORITES: u32 = 52;
+pub const CMD_RUN_AS_ADMIN: u32 = 53;
 
 // Direct "New" submenu actions (Folder, Shortcut, and cached ShellNew / packaged file types).
 pub const CMD_NEW_FOLDER: u32 = 60;
@@ -1122,6 +1123,11 @@ fn should_show_instant_open_with(path: &Path) -> bool {
     )
 }
 
+fn should_show_instant_exe_verbs(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ViewSnapshot {
     pub view_mode: Option<(i32, i32)>,
@@ -1762,6 +1768,8 @@ pub(crate) struct HoistedSlots {
     pub(crate) undo_item: Option<(u32, String, Option<char>)>,
     pub(crate) next_wallpaper_id: Option<u32>,
     pub(crate) open_with: Option<MenuEntry>,
+    #[serde(default)]
+    pub(crate) run_as_admin: Option<MenuEntry>,
     pub(crate) send_to: Option<MenuEntry>,
     pub(crate) compress_to: Option<MenuEntry>,
     pub(crate) open_new_tab: Option<MenuEntry>,
@@ -2088,6 +2096,15 @@ fn build_menu_with_hoisted_mode(
         }
     } else if single {
         match hoisted {
+            None if should_show_instant_exe_verbs(&target.selected[0]) => {
+                entries.push(item(
+                    CMD_RUN_AS_ADMIN,
+                    "Run as &administrator",
+                    None,
+                    false,
+                    "run-as-admin",
+                ));
+            }
             None if should_show_instant_open_with(&target.selected[0]) => {
                 entries.push(MenuEntry::Submenu {
                     label: "Open with".into(),
@@ -2099,12 +2116,40 @@ fn build_menu_with_hoisted_mode(
             }
             None => {}
             Some(h) => {
+                if let Some(ra) = &h.run_as_admin {
+                    entries.push(ra.clone());
+                } else if is_cached_preview && should_show_instant_exe_verbs(&target.selected[0]) {
+                    entries.push(item(
+                        CMD_RUN_AS_ADMIN,
+                        "Run as &administrator",
+                        None,
+                        false,
+                        "run-as-admin",
+                    ));
+                }
                 if let Some(ow) = &h.open_with {
                     entries.push(ow.clone());
                 }
             }
         }
     }
+
+    let copy_as_path_entry = if EXTRA_COPY_PATH_SUBMENU.load(Ordering::Acquire) {
+        build_copy_path_submenu_inner(
+            target,
+            active_copy_path_default(),
+            EXTRA_COPY_PATH_DEV_FORMATS.load(Ordering::Acquire),
+        )
+    } else {
+        item(
+            CMD_COPY_PATH,
+            "Copy as &path",
+            Some("Ctrl+Shift+C"),
+            false,
+            "link",
+        )
+    };
+    let mut copy_as_path_placed = false;
 
     if !single_drive {
         let direct_send_to = crate::shell_send_to::cached_targets_only()
@@ -2129,6 +2174,10 @@ fn build_menu_with_hoisted_mode(
                 }
             }
         }
+
+        // Windows 11 places "Copy as path" between "Send to" and "Compress to".
+        entries.push(copy_as_path_entry.clone());
+        copy_as_path_placed = true;
 
         match hoisted {
             None => {
@@ -2166,8 +2215,6 @@ fn build_menu_with_hoisted_mode(
         }
     }
 
-    entries.push(MenuEntry::Separator);
-
     if single_dir {
         match hoisted {
             None => {
@@ -2201,8 +2248,18 @@ fn build_menu_with_hoisted_mode(
         }
     } else if single {
         match hoisted {
-            None => entries.push(item(CMD_FAVORITES, "Add to &Favorites", None, false, "star")),
+            None => {
+                if should_show_instant_exe_verbs(&target.selected[0]) {
+                    entries.push(item(CMD_PIN_START, "Pin to &Start", None, false, "pin"));
+                }
+                entries.push(item(CMD_FAVORITES, "Add to &Favorites", None, false, "star"));
+            }
             Some(h) => {
+                if let Some(start) = &h.pin_start {
+                    entries.push(start.clone());
+                } else if is_cached_preview && should_show_instant_exe_verbs(&target.selected[0]) {
+                    entries.push(item(CMD_PIN_START, "Pin to &Start", None, false, "pin"));
+                }
                 if let Some(fav) = &h.favorites {
                     entries.push(fav.clone());
                 } else if is_cached_preview {
@@ -2216,20 +2273,8 @@ fn build_menu_with_hoisted_mode(
         entries.extend(h.drive_actions.iter().cloned());
     }
 
-    if EXTRA_COPY_PATH_SUBMENU.load(Ordering::Acquire) {
-        entries.push(build_copy_path_submenu_inner(
-            target,
-            active_copy_path_default(),
-            EXTRA_COPY_PATH_DEV_FORMATS.load(Ordering::Acquire),
-        ));
-    } else {
-        entries.push(item(
-            CMD_COPY_PATH,
-            "Copy as &path",
-            Some("Ctrl+Shift+C"),
-            false,
-            "link",
-        ));
+    if !copy_as_path_placed {
+        entries.push(copy_as_path_entry);
     }
 
     if !single_drive {
@@ -2356,7 +2401,9 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
     let mut primary_top = Vec::new();
     let mut primary_view = Vec::new();
     let mut primary_misc = Vec::new();
+    let mut primary_app_verbs = Vec::new();
     let mut app_extensions = Vec::new();
+    let mut copy_as_path_entry: Option<MenuEntry> = None;
     let mut compress_to = None;
     let mut has_compress_to = false;
     let mut seen_primary: HashSet<String> = HashSet::new();
@@ -2399,6 +2446,7 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
                     | "open"
                     | "open in new tab"
                     | "open in new window"
+                    | "run as administrator"
                     | "edit"
                     | "empty recycle bin"
                     | "open with"
@@ -2414,10 +2462,12 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
                     ..
                 } = &mut entry
                 {
-                    if is_recycle_item && norm == "restore" && icon.is_none() {
+                    if norm == "run as administrator" {
+                        *icon = Some(MenuIcon::Named("run-as-admin".into()));
+                    } else if is_recycle_item && norm == "restore" && icon.is_none() {
                         *icon = Some(MenuIcon::Named("restore-item".into()));
-                    } else if has_recycle_empty && norm == "open" {
-                        if icon.is_none() {
+                    } else if norm == "open" {
+                        if has_recycle_empty && icon.is_none() {
                             *icon = Some(MenuIcon::Named("folder-open".into()));
                         }
                         if shortcut.is_none() {
@@ -2492,13 +2542,22 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
                 | "properties"
         ) {
             if seen_primary.insert(norm.clone()) {
-                if norm == "properties"
+                if norm == "copy as path"
+                    && let MenuEntry::Item { shortcut, .. } = &mut entry
+                    && shortcut.is_none()
+                {
+                    *shortcut = Some("Ctrl+Shift+C".into());
+                } else if norm == "properties"
                     && let MenuEntry::Item { shortcut, .. } = &mut entry
                     && shortcut.is_none()
                 {
                     *shortcut = Some("Alt+Enter".into());
                 }
-                primary_misc.push(entry);
+                if norm == "copy as path" {
+                    copy_as_path_entry = Some(entry);
+                } else {
+                    primary_misc.push(entry);
+                }
             }
             continue;
         }
@@ -2508,13 +2567,44 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
             continue;
         }
 
-        if seen_ext.insert(norm) {
-            app_extensions.push(entry);
+        if seen_ext.insert(norm.clone()) {
+            if primary_app_verbs.is_empty()
+                && norm.starts_with("edit with ")
+                && matches!(entry, MenuEntry::Item { .. })
+            {
+                primary_app_verbs.push(entry);
+            } else {
+                app_extensions.push(entry);
+            }
         }
     }
 
+    if let Some(copy_path) = copy_as_path_entry {
+        if let Some(idx) = primary_top.iter().position(|e| {
+            matches!(e, MenuEntry::Submenu { label, .. } if normalize_label(label) == "send to")
+        }) {
+            primary_top.insert(idx + 1, copy_path);
+        } else {
+            primary_misc.insert(0, copy_path);
+        }
+    }
     if !has_compress_to && let Some(comp) = compress_to {
-        primary_top.push(comp);
+        if let Some(idx) = primary_top.iter().position(|e| {
+            matches!(e, MenuEntry::Item { label, .. } if normalize_label(label) == "copy as path")
+        }) {
+            primary_top.insert(idx + 1, comp);
+        } else {
+            primary_top.push(comp);
+        }
+    }
+    // Keep "Pin to Start" above "Add to Favorites" matching Windows 11.
+    if let (Some(pin_idx), Some(fav_idx)) = (
+        primary_misc.iter().position(|e| matches!(e, MenuEntry::Item { label, .. } if matches!(normalize_label(label).as_str(), "pin to start" | "unpin from start"))),
+        primary_misc.iter().position(|e| matches!(e, MenuEntry::Item { label, .. } if matches!(normalize_label(label).as_str(), "add to favorites" | "remove from favorites"))),
+    ) && pin_idx > fav_idx
+    {
+        let pin = primary_misc.remove(pin_idx);
+        primary_misc.insert(fav_idx, pin);
     }
 
     // Drop a lone disabled Paste button on empty folder backgrounds when clipboard has no files.
@@ -2526,10 +2616,10 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
     let app_extensions = tidy_entries(app_extensions);
     let has_app_ext = !app_extensions.is_empty();
     let mut items = Vec::new();
-    let merge_recycle_groups = is_recycle_bin && primary_view.is_empty();
+    let _ = is_recycle_bin;
     if !primary_top.is_empty() {
         items.extend(primary_top);
-        if !merge_recycle_groups {
+        if !primary_view.is_empty() {
             items.push(MenuEntry::Separator);
         }
     }
@@ -2546,6 +2636,7 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
         items.extend(primary_misc);
         items.push(MenuEntry::Separator);
     }
+    items.extend(primary_app_verbs);
     let s = crate::i18n::active_language().strings();
     if has_app_ext {
         items.push(MenuEntry::Submenu {
@@ -2629,6 +2720,10 @@ pub fn execute_action(
         }
         CMD_FAVORITES => {
             backend.invoke_pending_extension(seq, "add to favorites".into());
+            return;
+        }
+        CMD_RUN_AS_ADMIN => {
+            backend.invoke_pending_extension(seq, "run as administrator".into());
             return;
         }
         _ => {}
@@ -5925,6 +6020,7 @@ fn is_builtin_or_classic_verb(verb: &str) -> bool {
             | "opennewwindow"
             | "opennewprocess"
             | "openas"
+            | "runas"
             | "sendto"
             | "cut"
             | "copy"
@@ -5989,6 +6085,7 @@ fn is_builtin_or_classic_label(norm: &str) -> bool {
             | "open in new window"
             | "open in new process"
             | "open with"
+            | "run as administrator"
             | "send to"
             | "cut"
             | "copy"
@@ -6175,6 +6272,17 @@ pub(crate) fn partition_ext_entries(target: &ExplorerTarget, tagged: Vec<TaggedE
             && hoisted.open_with.is_none()
         {
             hoisted.open_with = Some(with_slot_defaults(entry, "app-window", 'h'));
+            continue;
+        }
+        if single_file
+            && (verb_str == "runas" || norm == "run as administrator")
+            && hoisted.run_as_admin.is_none()
+        {
+            let mut slot = with_slot_defaults(entry, "run-as-admin", 'a');
+            if let MenuEntry::Item { icon, .. } = &mut slot {
+                *icon = Some(MenuIcon::Named("run-as-admin".into()));
+            }
+            hoisted.run_as_admin = Some(slot);
             continue;
         }
         if (verb_str == "sendto" || verb_str == "windows.sendto" || norm == "send to")
@@ -7075,6 +7183,88 @@ mod tests {
         assert!(file_menu.items.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "Send to")));
         assert!(file_menu.items.iter().any(|e| matches!(e, MenuEntry::Submenu { label, .. } if label == "Compress to")));
         assert!(file_menu.items.iter().any(|e| matches!(e, MenuEntry::Item { label, .. } if label == "Add to Favorites")));
+
+        // Executable menu matches Windows 11 order: Run as administrator, Pin to Start,
+        // Copy as path between Send to and Compress to, and only one divider (after Properties).
+        let exe = ExplorerTarget {
+            folder: PathBuf::from(r"C:\Temp"),
+            selected: vec![PathBuf::from(r"C:\Temp\demo.exe")],
+            is_desktop: false,
+            defview_hwnd: 0,
+            top_hwnd: 0,
+            source_hwnd: 0,
+            lparam: 0,
+            view: ViewSnapshot::default(),
+        };
+        let exe_instant = build_instant_menu(&exe, false);
+        let exe_labels: Vec<&str> = exe_instant
+            .items
+            .iter()
+            .map(|e| match e {
+                MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => label.as_str(),
+                MenuEntry::Separator => "---",
+            })
+            .collect();
+        assert_eq!(
+            exe_labels,
+            vec![
+                "Open",
+                "Run as administrator",
+                "Send to",
+                "Copy as path",
+                "Compress to",
+                "Pin to Start",
+                "Add to Favorites",
+                "Properties",
+                "---",
+                APP_EXTENSIONS_LABEL,
+                "Show more options",
+            ]
+        );
+        let exe_hoisted = partition_ext_entries(
+            &exe,
+            vec![
+                TaggedEntry {
+                    entry: item(CMD_SHELL_EXT_BASE + 1, "Run as &administrator", None, false, "wrench"),
+                    verb: Some("runas".into()),
+                },
+                TaggedEntry {
+                    entry: item(CMD_SHELL_EXT_BASE + 2, "Pin to &Start", None, false, "pin"),
+                    verb: Some("pintostartscreen".into()),
+                },
+            ],
+        );
+        assert!(matches!(
+            exe_hoisted.run_as_admin,
+            Some(MenuEntry::Item {
+                icon: Some(MenuIcon::Named(ref n)),
+                mnemonic: Some('a'),
+                ..
+            }) if n == "run-as-admin"
+        ));
+        assert!(exe_hoisted.pin_start.is_some());
+        assert!(exe_hoisted.app_extensions.is_empty());
+        let exe_live = build_menu_with_hoisted(&exe, false, Some(&exe_hoisted));
+        let exe_live_labels: Vec<&str> = exe_live
+            .items
+            .iter()
+            .map(|e| match e {
+                MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => label.as_str(),
+                MenuEntry::Separator => "---",
+            })
+            .collect();
+        assert_eq!(
+            exe_live_labels,
+            vec![
+                "Open",
+                "Run as administrator",
+                "Copy as path",
+                "Pin to Start",
+                "Properties",
+                "---",
+                "Show more options",
+            ]
+        );
 
         // Cached primary "Edit with ..." verb appears in instant menu with its mnemonic preserved
         // and a fast-click placeholder ID mapped to its normalized label.

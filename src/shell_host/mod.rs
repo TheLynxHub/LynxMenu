@@ -1280,6 +1280,9 @@ fn index_live_items(hoisted: &HoistedSlots, classic_items: &[MenuEntry]) -> Hash
     if let Some(e) = &hoisted.open_with {
         index_entries(std::slice::from_ref(e), "", &mut map);
     }
+    if let Some(e) = &hoisted.run_as_admin {
+        index_entries(std::slice::from_ref(e), "", &mut map);
+    }
     if let Some(e) = &hoisted.compress_to {
         index_entries(std::slice::from_ref(e), "", &mut map);
     }

@@ -88,6 +88,7 @@ embedded_pack_assets!(
         "scissors",
         "settings",
         "share",
+        "shield",
         "sort-vertical",
         "speedometer-middle",
         "square-bottom-up",
@@ -263,6 +264,7 @@ pub enum MenuIconKind {
     DisconnectDrive,
     Ban,
     Important,
+    RunAsAdmin,
 }
 
 /// Representative menu icons shown in the Appearance settings live preview strip.
@@ -290,7 +292,7 @@ macro_rules! solar_path_for_style {
 
 impl MenuIconKind {
     #[cfg(test)]
-    pub const ALL: [Self; 67] = [
+    pub const ALL: [Self; 68] = [
         Self::LayoutGrid,
         Self::ArrowUpDown,
         Self::ImagePlay,
@@ -358,6 +360,7 @@ impl MenuIconKind {
         Self::DisconnectDrive,
         Self::Ban,
         Self::Important,
+        Self::RunAsAdmin,
     ];
 
     /// Maps a `MenuIcon::Named` wire key to a canonical `MenuIconKind`.
@@ -430,6 +433,7 @@ impl MenuIconKind {
             "disconnect-drive" => Self::DisconnectDrive,
             "ban" => Self::Ban,
             "important" | "circle-alert" => Self::Important,
+            "run-as-admin" | "shield" => Self::RunAsAdmin,
             _ => return None,
         })
     }
@@ -456,6 +460,7 @@ impl MenuIconKind {
             "select" => Self::Check,
             "next desktop background" => Self::ImagePlay,
             "open" | "open in new window" => Self::ExternalLink,
+            "run as administrator" => Self::RunAsAdmin,
             "open in new tab" | "show more options" => Self::SquareArrowOutUpRight,
             "open with" => Self::AppWindow,
             "send to" => Self::Forward,
@@ -564,6 +569,7 @@ impl MenuIconKind {
             Self::DisconnectDrive => IconName::Link,
             Self::Ban => IconName::Ban,
             Self::Important => IconName::CircleAlert,
+            Self::RunAsAdmin => IconName::Shield,
         }
     }
 
@@ -634,6 +640,7 @@ impl MenuIconKind {
             Self::DisconnectDrive => solar_path_for_style!(style, "link-minimalistic-2"),
             Self::Ban => solar_path_for_style!(style, "forbidden-circle"),
             Self::Important => solar_path_for_style!(style, "danger-circle"),
+            Self::RunAsAdmin => solar_path_for_style!(style, "shield"),
         }
     }
 
@@ -706,6 +713,7 @@ impl MenuIconKind {
             Self::DisconnectDrive => "icons/pixelarticons/link.svg",
             Self::Ban => "icons/pixelarticons/close.svg",
             Self::Important => "icons/pixelarticons/notification.svg",
+            Self::RunAsAdmin => "icons/pixelarticons/blocks.svg",
         }
     }
 
@@ -731,6 +739,8 @@ impl MenuIconKind {
             Self::Forward => "windows.sendto.svg",
             Self::FolderArchive | Self::FileArchive => "Windows.Zip.Action.svg",
             Self::Pin => "windows.pintohome.svg",
+            Self::Star => "windows.pintohomefile.svg",
+            Self::RunAsAdmin => "RunAsAdmin.svg",
             Self::Wrench => "windows.properties.svg",
             Self::FolderOpen => "windows.openfolder.svg",
             Self::ExternalLink => "windows.openinnewwindow.svg",
@@ -830,6 +840,7 @@ impl MenuIconKind {
             Self::DisconnectDrive => "\u{E8CD}",
             Self::Ban => "\u{F140}",
             Self::Important => "\u{E8C9}",
+            Self::RunAsAdmin => "\u{EA18}",
         }
     }
 

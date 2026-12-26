@@ -85,6 +85,10 @@ struct KindSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     open_with: Option<CachedEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    run_as_admin: Option<CachedEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pin_start: Option<CachedEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     compress_to: Option<CachedEntry>,
     #[serde(default, skip_serializing_if = "is_false")]
     has_share: bool,
@@ -492,6 +496,14 @@ impl CacheState {
                 .open_with
                 .as_ref()
                 .and_then(|e| to_cached_entry(e, &mut self.icons, 0)),
+            run_as_admin: hoisted
+                .run_as_admin
+                .as_ref()
+                .and_then(|e| to_cached_entry(e, &mut self.icons, 0)),
+            pin_start: hoisted
+                .pin_start
+                .as_ref()
+                .and_then(|e| to_cached_entry(e, &mut self.icons, 0)),
             compress_to: hoisted
                 .compress_to
                 .as_ref()
@@ -604,6 +616,12 @@ impl CacheState {
             if let Some(e) = &k.open_with {
                 collect_one_entry_icons(e, &mut keep_icon);
             }
+            if let Some(e) = &k.run_as_admin {
+                collect_one_entry_icons(e, &mut keep_icon);
+            }
+            if let Some(e) = &k.pin_start {
+                collect_one_entry_icons(e, &mut keep_icon);
+            }
             if let Some(e) = &k.compress_to {
                 collect_one_entry_icons(e, &mut keep_icon);
             }
@@ -652,6 +670,14 @@ impl KindSnapshot {
                 .collect(),
             open_with: self
                 .open_with
+                .as_ref()
+                .and_then(|e| from_cached_entry(e, icons, "", cached_labels)),
+            run_as_admin: self
+                .run_as_admin
+                .as_ref()
+                .and_then(|e| from_cached_entry(e, icons, "", cached_labels)),
+            pin_start: self
+                .pin_start
                 .as_ref()
                 .and_then(|e| from_cached_entry(e, icons, "", cached_labels)),
             compress_to: self
