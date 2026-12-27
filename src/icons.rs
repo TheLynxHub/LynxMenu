@@ -110,11 +110,17 @@ embedded_pack_assets!(
     ],
     packs: {
         "solar/linear": [
+            "cloud-download",
+            "compass",
             "minimalistic-magnifier",
             "panel-left-close",
             "panel-left-open",
             "panel-right-close",
             "panel-right-open",
+        ],
+        "solar/bold-duotone": [
+            "cloud-download",
+            "compass",
         ],
         "pixelarticons": [
             "add-box",

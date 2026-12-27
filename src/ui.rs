@@ -7,11 +7,11 @@ use gpui_kit::base::{
 };
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, Theme, TitleBar, WindowExt as _,
-    button::ButtonVariant, h_flex, input::Input, notification::Notification, slider::SliderState,
-    tooltip::Tooltip, v_flex,
+    button::ButtonVariant, dialog::Dialog, h_flex, input::Input, notification::Notification,
+    slider::SliderState, tooltip::Tooltip, v_flex,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, Bounds, Context, ElementId, Entity, FontStyle,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, Context, ElementId, Entity, FontStyle,
     FontWeight, HighlightStyle, Hsla, InteractiveElement as _, InteractiveText, IntoElement,
     KeyDownEvent, ObjectFit, ParentElement as _, Pixels, Rgba, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, StyledImage as _,
@@ -27,8 +27,8 @@ use crate::heroui::{
     HeroTokens, HeroTooltip,
 };
 use crate::{
-    FocusSearch, LynxMenuApp, NavAppearance, NavExtraFeatures, NavGeneral, NavShortcuts, NavSystem,
-    QuitApp, ToggleSidebar,
+    FocusSearch, LynxMenuApp, NavAppearance, NavExtensions, NavGeneral, NavGoTo, NavMenuTools,
+    NavSystem, NavUpdates, OpenShortcuts, QuitApp, ToggleSidebar,
     i18n::{Language, Strings},
     icons, registry, updater,
 };
@@ -38,9 +38,11 @@ pub(crate) enum AppPage {
     #[default]
     General,
     Appearance,
-    Shortcuts,
-    ExtraFeatures,
-    Integration,
+    MenuTools,
+    GoTo,
+    Extensions,
+    System,
+    Updates,
 }
 
 impl AppPage {
@@ -48,9 +50,11 @@ impl AppPage {
         match self {
             Self::General => s.page_general_title,
             Self::Appearance => s.page_appearance_title,
-            Self::Shortcuts => s.page_shortcuts_title,
-            Self::ExtraFeatures => s.page_extra_features_title,
-            Self::Integration => s.page_integration_title,
+            Self::MenuTools => s.page_menu_tools_title,
+            Self::GoTo => s.page_go_to_title,
+            Self::Extensions => s.page_extensions_title,
+            Self::System => s.page_system_title,
+            Self::Updates => s.page_updates_title,
         }
     }
 
@@ -58,9 +62,11 @@ impl AppPage {
         match self {
             Self::General => s.page_general_subtitle,
             Self::Appearance => s.page_appearance_subtitle,
-            Self::Shortcuts => s.page_shortcuts_subtitle,
-            Self::ExtraFeatures => s.page_extra_features_subtitle,
-            Self::Integration => s.page_integration_subtitle,
+            Self::MenuTools => s.page_menu_tools_subtitle,
+            Self::GoTo => s.page_go_to_subtitle,
+            Self::Extensions => s.page_extensions_subtitle,
+            Self::System => s.page_system_subtitle,
+            Self::Updates => s.page_updates_subtitle,
         }
     }
 
@@ -68,9 +74,11 @@ impl AppPage {
         match self {
             Self::General => "tuning-2",
             Self::Appearance => "palette",
-            Self::ExtraFeatures => "widget-2",
-            Self::Shortcuts => "keyboard",
-            Self::Integration => "monitor-cog",
+            Self::MenuTools => "widget-2",
+            Self::GoTo => "compass",
+            Self::Extensions => "blocks",
+            Self::System => "monitor-cog",
+            Self::Updates => "cloud-download",
         }
     }
 
@@ -78,9 +86,34 @@ impl AppPage {
         match self {
             Self::General => "Ctrl+1",
             Self::Appearance => "Ctrl+2",
-            Self::ExtraFeatures => "Ctrl+3",
-            Self::Shortcuts => "Ctrl+4",
-            Self::Integration => "Ctrl+5",
+            Self::MenuTools => "Ctrl+3",
+            Self::GoTo => "Ctrl+4",
+            Self::Extensions => "Ctrl+5",
+            Self::System => "Ctrl+6",
+            Self::Updates => "Ctrl+7",
+        }
+    }
+}
+
+/// Destination opened when selecting a sidebar search hit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SearchTarget {
+    Page(AppPage),
+    ShortcutsDialog,
+}
+
+impl SearchTarget {
+    fn solar_icon_slug(self) -> &'static str {
+        match self {
+            Self::Page(page) => page.solar_icon_slug(),
+            Self::ShortcutsDialog => "keyboard",
+        }
+    }
+
+    fn subtitle(self, s: &'static Strings) -> &'static str {
+        match self {
+            Self::Page(page) => page.title(s),
+            Self::ShortcutsDialog => s.page_shortcuts_title,
         }
     }
 }
@@ -89,7 +122,7 @@ impl AppPage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SearchSettingHit {
     pub(crate) id: &'static str,
-    pub(crate) page: AppPage,
+    pub(crate) target: SearchTarget,
     pub(crate) label: &'static str,
 }
 
@@ -102,10 +135,10 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
     let needle = trimmed.to_lowercase();
     let s = lang.strings();
 
-    let catalog: [(&'static str, AppPage, &'static str, &[&'static str], &'static str); 23] = [
+    let catalog: [(&'static str, SearchTarget, &'static str, &[&'static str], &'static str); 21] = [
         (
             "hit-context-menu",
-            AppPage::General,
+            SearchTarget::Page(AppPage::General),
             s.card_context_menu,
             &[
                 s.page_general_title,
@@ -119,25 +152,26 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
         ),
         (
             "hit-startup-tray",
-            AppPage::General,
+            SearchTarget::Page(AppPage::General),
             s.card_startup_tray,
             &[
                 s.auto_startup_title,
                 s.start_in_tray_title,
                 s.close_to_tray_title,
+                s.show_edit_button_title,
             ],
-            "startup boot autostart tray minimize close background",
+            "startup boot autostart tray minimize close background behavior edit mode button hold ctrl",
         ),
         (
             "hit-language",
-            AppPage::General,
+            SearchTarget::Page(AppPage::General),
             s.card_language,
             &[s.language_title, s.rtl_layout_title],
             "language locale rtl persian arabic english chinese spanish french german japanese korean",
         ),
         (
             "hit-theme-glass",
-            AppPage::Appearance,
+            SearchTarget::Page(AppPage::Appearance),
             s.card_theme_glass,
             &[
                 s.page_appearance_title,
@@ -150,15 +184,8 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
             "appearance theme dark light system acrylic glass liquid spatial bento material minimalist terminal accent color opacity transparency",
         ),
         (
-            "hit-font",
-            AppPage::Appearance,
-            s.card_font,
-            &[s.font_title, s.font_file_title],
-            "font typography typeface ttf otf custom font",
-        ),
-        (
             "hit-icons",
-            AppPage::Appearance,
+            SearchTarget::Page(AppPage::Appearance),
             s.card_icons,
             &[
                 s.icon_pack_title,
@@ -168,8 +195,15 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
             "icons pack solar duotone fluent lucide pixelarticons",
         ),
         (
+            "hit-font",
+            SearchTarget::Page(AppPage::Appearance),
+            s.card_font,
+            &[s.font_title, s.font_file_title],
+            "font typography typeface ttf otf custom font",
+        ),
+        (
             "hit-menu-layout",
-            AppPage::Appearance,
+            SearchTarget::Page(AppPage::Appearance),
             s.card_menu_layout,
             &[
                 s.menu_density_title,
@@ -177,38 +211,25 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
                 s.hotkey_hints_title,
                 s.open_animation_title,
                 s.animation_speed_title,
-                s.show_edit_button_title,
             ],
-            "layout density compact standard quick bar icons only hotkey hints keycaps underline animation fade slide staggered speed edit mode",
+            "layout density compact standard quick bar icons only hotkey hints keycaps underline animation fade slide staggered speed",
         ),
         (
-            "hit-copy-path",
-            AppPage::ExtraFeatures,
-            s.card_extra_copy_path,
+            "hit-clipboard",
+            SearchTarget::Page(AppPage::MenuTools),
+            s.card_extra_clipboard,
             &[
-                s.page_extra_features_title,
+                s.page_menu_tools_title,
                 s.extra_copy_path_title,
                 s.extra_copy_relative_title,
+                s.extra_copy_hash_title,
+                s.extra_copy_contents_title,
             ],
-            "copy path quoted unquoted forward uri wsl relative path developer",
-        ),
-        (
-            "hit-copy-hash",
-            AppPage::ExtraFeatures,
-            s.card_extra_copy_hash,
-            &[s.extra_copy_hash_title],
-            "hash checksum md5 sha1 sha256 sha512 crc32",
-        ),
-        (
-            "hit-copy-contents",
-            AppPage::ExtraFeatures,
-            s.card_extra_copy_contents,
-            &[s.extra_copy_contents_title],
-            "copy file contents clipboard text image",
+            "menu tools extra clipboard copy path quoted unquoted forward uri wsl relative path developer hash checksum md5 sha1 sha256 sha512 crc32 file contents text image",
         ),
         (
             "hit-view-menu",
-            AppPage::ExtraFeatures,
+            SearchTarget::Page(AppPage::MenuTools),
             s.card_extra_view_menu,
             &[
                 s.extra_view_toggles_title,
@@ -219,14 +240,14 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
         ),
         (
             "hit-selection",
-            AppPage::ExtraFeatures,
+            SearchTarget::Page(AppPage::MenuTools),
             s.card_extra_select,
             &[s.extra_select_title, s.extra_select_same_type_title],
             "select all invert none same type extension",
         ),
         (
             "hit-attributes",
-            AppPage::ExtraFeatures,
+            SearchTarget::Page(AppPage::MenuTools),
             s.card_extra_attr,
             &[
                 s.extra_attr_title,
@@ -237,14 +258,14 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
         ),
         (
             "hit-folder-size",
-            AppPage::ExtraFeatures,
+            SearchTarget::Page(AppPage::MenuTools),
             s.card_extra_folder_size,
             &[s.extra_folder_size_title],
             "folder size file count item count scan",
         ),
         (
             "hit-utilities",
-            AppPage::ExtraFeatures,
+            SearchTarget::Page(AppPage::MenuTools),
             s.card_extra_utils,
             &[
                 s.extra_utils_title,
@@ -255,22 +276,59 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
             "utilities change extension templates folder options take ownership register dll unblock",
         ),
         (
-            "hit-go-to",
-            AppPage::ExtraFeatures,
-            s.card_extra_go_to,
-            &[s.extra_go_to_title, s.extra_go_to_custom_title],
-            "go to navigate folders drives quick access pin shortcuts links",
-        ),
-        (
             "hit-taskbar-power",
-            AppPage::ExtraFeatures,
+            SearchTarget::Page(AppPage::MenuTools),
             s.card_extra_taskbar_power,
             &[s.extra_tb_power_title, s.extra_tb_restart_explorer_title],
             "taskbar power cascade tile minimize restart explorer lock end unresponsive",
         ),
         (
+            "hit-go-to",
+            SearchTarget::Page(AppPage::GoTo),
+            s.page_go_to_title,
+            &[s.extra_go_to_title, s.extra_go_to_custom_title, s.extra_go_to_builtins_title],
+            "go to navigate folders drives quick access pin shortcuts links bookmarks",
+        ),
+        (
+            "hit-shell-extensions",
+            SearchTarget::Page(AppPage::Extensions),
+            s.page_extensions_title,
+            &[s.section_shell_extensions, s.ext_status_slow, s.ext_status_blocked],
+            "shell extensions profiler timing slow block disable enable com uwp",
+        ),
+        (
+            "hit-shell-hook",
+            SearchTarget::Page(AppPage::System),
+            s.card_shell_hook,
+            &[s.page_system_title, s.per_user_reg_title, s.section_diagnostics],
+            "system integration shell hook install uninstall reattach restart explorer diagnostics dll com pipe",
+        ),
+        (
+            "hit-cache-troubleshooting",
+            SearchTarget::Page(AppPage::System),
+            s.card_cache,
+            &[
+                s.card_troubleshooting,
+                s.trace_logging_title,
+                s.reset_prefs_title,
+            ],
+            "cache clear snapshots icons troubleshooting debug trace log reset preferences",
+        ),
+        (
+            "hit-updates",
+            SearchTarget::Page(AppPage::Updates),
+            s.page_updates_title,
+            &[
+                s.card_updates,
+                s.update_auto_check_title,
+                s.update_auto_download_title,
+                s.update_release_notes_title,
+            ],
+            "updates version check download install github release notes changelog",
+        ),
+        (
             "hit-shell-triggers",
-            AppPage::Shortcuts,
+            SearchTarget::ShortcutsDialog,
             s.card_shell_triggers,
             &[
                 s.page_shortcuts_title,
@@ -282,56 +340,20 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
         ),
         (
             "hit-app-shortcuts",
-            AppPage::Shortcuts,
+            SearchTarget::ShortcutsDialog,
             s.card_app_shortcuts,
             &[s.shortcut_search_title, s.shortcut_sidebar_title, s.shortcut_quit_title],
-            "keyboard shortcuts hotkeys keybindings ctrl+k ctrl+b quit",
-        ),
-        (
-            "hit-updates",
-            AppPage::Integration,
-            s.card_updates,
-            &[
-                s.update_auto_check_title,
-                s.update_auto_download_title,
-                s.update_release_notes_title,
-            ],
-            "updates version check download install github release notes",
-        ),
-        (
-            "hit-shell-hook",
-            AppPage::Integration,
-            s.card_shell_hook,
-            &[s.page_integration_title, s.per_user_reg_title, s.section_diagnostics],
-            "integration shell hook install uninstall reattach restart explorer diagnostics dll com pipe",
-        ),
-        (
-            "hit-shell-extensions",
-            AppPage::Integration,
-            s.section_shell_extensions,
-            &[s.ext_status_slow, s.ext_status_blocked],
-            "shell extensions profiler timing slow block disable enable com",
-        ),
-        (
-            "hit-cache-troubleshooting",
-            AppPage::Integration,
-            s.card_cache,
-            &[
-                s.card_troubleshooting,
-                s.trace_logging_title,
-                s.reset_prefs_title,
-            ],
-            "cache clear snapshots icons troubleshooting debug trace log reset preferences",
+            "keyboard shortcuts hotkeys keybindings ctrl+k ctrl+b ctrl+/ quit",
         ),
     ];
 
     let mut matches = Vec::new();
-    for (id, page, label, extras, keywords) in catalog {
+    for (id, target, label, extras, keywords) in catalog {
         let hit = label.to_lowercase().contains(&needle)
             || keywords.contains(&needle)
             || extras.iter().any(|t| t.to_lowercase().contains(&needle));
         if hit {
-            matches.push(SearchSettingHit { id, page, label });
+            matches.push(SearchSettingHit { id, target, label });
         }
     }
     matches
@@ -376,14 +398,21 @@ pub(crate) fn render_app(
             cx.listener(|this, _: &NavAppearance, _, cx| this.select_page(AppPage::Appearance, cx)),
         )
         .on_action(
-            cx.listener(|this, _: &NavShortcuts, _, cx| this.select_page(AppPage::Shortcuts, cx)),
+            cx.listener(|this, _: &NavMenuTools, _, cx| this.select_page(AppPage::MenuTools, cx)),
         )
-        .on_action(cx.listener(|this, _: &NavExtraFeatures, _, cx| {
-            this.select_page(AppPage::ExtraFeatures, cx);
+        .on_action(cx.listener(|this, _: &NavGoTo, _, cx| this.select_page(AppPage::GoTo, cx)))
+        .on_action(cx.listener(|this, _: &NavExtensions, _, cx| {
+            this.select_page(AppPage::Extensions, cx);
         }))
         .on_action(
-            cx.listener(|this, _: &NavSystem, _, cx| this.select_page(AppPage::Integration, cx)),
+            cx.listener(|this, _: &NavSystem, _, cx| this.select_page(AppPage::System, cx)),
         )
+        .on_action(
+            cx.listener(|this, _: &NavUpdates, _, cx| this.select_page(AppPage::Updates, cx)),
+        )
+        .on_action(cx.listener(|this, _: &OpenShortcuts, window, cx| {
+            this.open_shortcuts_dialog(window, cx);
+        }))
         .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
             this.focus_sidebar_search(window, cx);
         }))
@@ -789,14 +818,14 @@ fn render_sidebar(
             let highlighted_ix = app.sidebar_search_highlight.min(hits.len() - 1);
             let mut results = HeroListBox::new("lynxmenu-sidebar-search-results");
             for (ix, hit) in hits.into_iter().enumerate() {
-                let target_page = hit.page;
+                let target = hit.target;
                 results = results.child(
                     HeroListBoxItem::new(hit.id, hit.label)
-                        .icon(icons::solar_ui_icon(target_page.solar_icon_slug(), false))
-                        .description(target_page.title(s))
+                        .icon(icons::solar_ui_icon(target.solar_icon_slug(), false))
+                        .description(target.subtitle(s))
                         .highlighted(ix == highlighted_ix)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.commit_sidebar_search_result(target_page, window, cx);
+                            this.commit_sidebar_search_result(target, window, cx);
                         })),
                 );
             }
@@ -806,22 +835,14 @@ fn render_sidebar(
         let primary_section = HeroListBoxSection::new()
             .child(nav_item("nav-general", AppPage::General, false, cx))
             .child(nav_item("nav-appearance", AppPage::Appearance, false, cx))
-            .child(nav_item(
-                "nav-extra-features",
-                AppPage::ExtraFeatures,
-                false,
-                cx,
-            ));
+            .child(nav_item("nav-menu-tools", AppPage::MenuTools, false, cx))
+            .child(nav_item("nav-go-to", AppPage::GoTo, false, cx));
 
         let utility_section = HeroListBoxSection::new()
             .separator_before(true)
-            .child(nav_item("nav-shortcuts", AppPage::Shortcuts, false, cx))
-            .child(nav_item(
-                "nav-integration",
-                AppPage::Integration,
-                has_update,
-                cx,
-            ));
+            .child(nav_item("nav-extensions", AppPage::Extensions, false, cx))
+            .child(nav_item("nav-system", AppPage::System, false, cx))
+            .child(nav_item("nav-updates", AppPage::Updates, has_update, cx));
 
         div()
             .w_full()
@@ -913,6 +934,18 @@ fn render_sidebar(
         let rail_side_tip = is_status_hovered.then(|| {
             HeroTooltip::side_anchored("sidebar-status-rail-tip", rail_bounds, tip, None, cx)
         });
+        let shortcuts_rail_btn = sidebar_icon_btn(
+            "sidebar-shortcuts-rail",
+            icons::solar_linear_icon("keyboard"),
+            SharedString::from(s.page_shortcuts_title),
+            Some("Ctrl+/"),
+            false,
+            cx.listener(|this, _, window, cx| {
+                this.open_shortcuts_dialog(window, cx);
+            }),
+            window,
+            cx,
+        );
         v_flex()
             .flex_shrink_0()
             .w_full()
@@ -920,13 +953,14 @@ fn render_sidebar(
             .px_2()
             .pt_2()
             .pb_3()
-            .gap_2()
+            .gap_1p5()
             .child(
                 div()
                     .w_full()
                     .px_1()
                     .child(HeroSeparator::horizontal().opacity(0.65)),
             )
+            .child(shortcuts_rail_btn)
             .child(
                 div()
                     .id("sidebar-status-rail")
@@ -957,7 +991,7 @@ fn render_sidebar(
                         });
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.select_page(AppPage::Integration, cx);
+                        this.select_page(AppPage::System, cx);
                     }))
                     .when_some(rail_side_tip, |this, tip| this.child(tip))
                     .child(
@@ -981,6 +1015,47 @@ fn render_sidebar(
         } else {
             None
         };
+        let shortcuts_hover = window.use_keyed_state("sidebar-shortcuts-hover", cx, |_, _| false);
+        let shortcuts_hovered = *shortcuts_hover.read(cx);
+        let shortcuts_bounds_state =
+            window.use_keyed_state("sidebar-shortcuts-bounds", cx, |_, _| {
+                Bounds::<Pixels>::default()
+            });
+        let shortcuts_bounds = *shortcuts_bounds_state.read(cx);
+        let shortcuts_bs = shortcuts_bounds_state.clone();
+        let shortcuts_hs = shortcuts_hover.clone();
+        let shortcuts_bg = HeroMotion::transition_color(
+            "sidebar-shortcuts-bg",
+            if shortcuts_hovered {
+                hero.fill_hover
+            } else {
+                gpui_kit::transparent_black()
+            },
+            HeroMotion::color_smooth(120),
+            window,
+            cx,
+        );
+        let shortcuts_fg = if shortcuts_hovered {
+            hero.foreground
+        } else {
+            hero.muted
+        };
+        let shortcuts_tip = shortcuts_hovered.then(|| {
+            HeroTooltip::side_anchored(
+                "sidebar-shortcuts-tip",
+                shortcuts_bounds,
+                SharedString::from(s.page_shortcuts_title),
+                Some(SharedString::from("Ctrl+/")),
+                cx,
+            )
+        });
+        let shortcuts_focus = window
+            .use_keyed_state("sidebar-shortcuts-focus", cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let shortcuts_focus_visible = shortcuts_focus.is_focused(window)
+            && window.last_input_was_keyboard()
+            && cx.theme().focus_ring;
 
         v_flex()
             .flex_shrink_0()
@@ -988,7 +1063,7 @@ fn render_sidebar(
             .px_3()
             .pt_2()
             .pb_3()
-            .gap_2p5()
+            .gap_2()
             .child(HeroSeparator::horizontal().opacity(0.65))
             .child(
                 h_flex()
@@ -1018,7 +1093,7 @@ fn render_sidebar(
                         });
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.select_page(AppPage::Integration, cx);
+                        this.select_page(AppPage::System, cx);
                     }))
                     .child(
                         h_flex()
@@ -1076,35 +1151,79 @@ fn render_sidebar(
                     .justify_between()
                     .px_1()
                     .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(hero.muted.opacity(0.72))
-                            .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
-                    )
-                    .when_some(update_hint, |this, label| {
-                        this.child(
-                            h_flex()
-                                .id("sidebar-footer-update")
-                                .flex_row_dir(cx)
-                                .items_center()
-                                .gap_1p5()
-                                .cursor_pointer()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(hero.accent_soft_foreground)
-                                .hover(|s| s.opacity(0.8))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.select_page(AppPage::Integration, cx);
-                                }))
-                                .child(
-                                    HeroBadge::dot()
-                                        .color(HeroBadgeColor::Accent)
-                                        .dot_size(px(6.)),
+                        h_flex()
+                            .id("sidebar-footer-version")
+                            .flex_row_dir(cx)
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .hover(|st| st.opacity(0.8))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.select_page(AppPage::Updates, cx);
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(hero.muted.opacity(0.78))
+                                    .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                            )
+                            .when_some(update_hint, |this, label| {
+                                this.child(
+                                    h_flex()
+                                        .flex_row_dir(cx)
+                                        .items_center()
+                                        .gap_1p5()
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(hero.accent_soft_foreground)
+                                        .child(
+                                            HeroBadge::dot()
+                                                .color(HeroBadgeColor::Accent)
+                                                .dot_size(px(6.)),
+                                        )
+                                        .child(label),
                                 )
-                                .child(label),
-                        )
-                    }),
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("sidebar-shortcuts-btn")
+                            .size(px(28.))
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .rounded(hero.radius.lg)
+                            .bg(shortcuts_bg)
+                            .when(shortcuts_focus_visible, |this| {
+                                this.shadow(hero.focus_ring_shadows())
+                            })
+                            .track_focus(&shortcuts_focus.tab_stop(true))
+                            .cursor_pointer()
+                            .on_prepaint(move |bounds, _, cx| {
+                                if *shortcuts_bs.read(cx) != bounds {
+                                    shortcuts_bs.update(cx, |b, _| *b = bounds);
+                                }
+                            })
+                            .on_hover(move |hovered, _, cx| {
+                                shortcuts_hs.update(cx, |h, cx| {
+                                    if *h != *hovered {
+                                        *h = *hovered;
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_shortcuts_dialog(window, cx);
+                            }))
+                            .when_some(shortcuts_tip, |this, tip| this.child(tip))
+                            .child(
+                                icons::solar_linear_icon("keyboard")
+                                    .size(px(15.))
+                                    .text_color(shortcuts_fg),
+                            ),
+                    ),
             )
             .into_any_element()
     };
@@ -1150,7 +1269,7 @@ fn render_main_pane(
     let s = app.language.strings();
     let rtl = app.is_rtl();
 
-    let header_action = (page == AppPage::Integration).then(|| {
+    let header_action = (page == AppPage::System).then(|| {
         HeroButton::new("refresh-diagnostics")
             .sm()
             .outline()
@@ -1160,7 +1279,7 @@ fn render_main_pane(
                 this.refresh_diagnostics(cx);
                 let s = this.language.strings();
                 window.push_notification(
-                    Notification::info(s.diagnostics_updated).title(s.page_integration_title),
+                    Notification::info(s.diagnostics_updated).title(s.page_system_title),
                     cx,
                 );
             }))
@@ -1169,9 +1288,11 @@ fn render_main_pane(
     let page_body = match page {
         AppPage::General => render_general_page(app, cx).into_any_element(),
         AppPage::Appearance => render_appearance_page(app, cx).into_any_element(),
-        AppPage::Shortcuts => render_shortcuts_page(app, cx).into_any_element(),
-        AppPage::ExtraFeatures => render_extra_features_page(app, cx).into_any_element(),
-        AppPage::Integration => render_integration_page(app, window, cx).into_any_element(),
+        AppPage::MenuTools => render_menu_tools_page(app, cx).into_any_element(),
+        AppPage::GoTo => render_go_to_page(app, cx).into_any_element(),
+        AppPage::Extensions => render_extensions_page(app, cx).into_any_element(),
+        AppPage::System => render_system_page(app, window, cx).into_any_element(),
+        AppPage::Updates => render_updates_page(app, cx).into_any_element(),
     };
 
     let reduce_motion = cx.reduce_motion();
@@ -1192,7 +1313,7 @@ fn render_main_pane(
         })
         .read(cx)
         .clone();
-    let ready_update_banner = (page != AppPage::Integration)
+    let ready_update_banner = (page != AppPage::Updates)
         .then(|| {
             app.update_state
                 .ready_info()
@@ -1230,7 +1351,7 @@ fn render_main_pane(
                         .sm()
                         .label(s.update_release_notes_title)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.select_page(AppPage::Integration, cx);
+                            this.select_page(AppPage::Updates, cx);
                         })),
                 )
                 .child(
@@ -1512,6 +1633,45 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
                     rtl,
                 )
                 .into_any_element(),
+                setting_row(
+                    s.show_edit_button_title,
+                    s.show_edit_button_desc,
+                    HeroTabs::new("edit-button-mode")
+                        .compact(true)
+                        .child(
+                            HeroTabItem::new("edit-hold-ctrl", s.edit_mode_hold_ctrl).selected(
+                                app.edit_button_mode == crate::config::EditButtonMode::HoldCtrl,
+                            ),
+                        )
+                        .child(
+                            HeroTabItem::new("edit-always", s.edit_mode_always).selected(
+                                app.edit_button_mode == crate::config::EditButtonMode::Always,
+                            ),
+                        )
+                        .child(
+                            HeroTabItem::new("edit-hotkey", s.edit_mode_hotkey).selected(
+                                app.edit_button_mode == crate::config::EditButtonMode::HotkeyOnly,
+                            ),
+                        )
+                        .child(
+                            HeroTabItem::new("edit-disabled", s.edit_mode_disabled).selected(
+                                app.edit_button_mode == crate::config::EditButtonMode::Disabled,
+                            ),
+                        )
+                        .on_select(cx.listener(|this, idx, _, cx| {
+                            let mode = match idx {
+                                0 => crate::config::EditButtonMode::HoldCtrl,
+                                1 => crate::config::EditButtonMode::Always,
+                                2 => crate::config::EditButtonMode::HotkeyOnly,
+                                3 => crate::config::EditButtonMode::Disabled,
+                                _ => return,
+                            };
+                            this.set_edit_button_mode(mode, cx);
+                        })),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
             ],
             theme,
             rtl,
@@ -1769,82 +1929,6 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
             rtl,
             app.window_opacity,
         ))
-        .child(settings_card(
-            s.card_font,
-            vec![
-                setting_row(
-                    s.font_title,
-                    s.font_desc,
-                    HeroSelect::new(&app.font_select)
-                        .searchable(true)
-                        .search_placeholder(s.font_search_placeholder)
-                        .empty_label(s.font_no_results)
-                        .w(rems(15.0))
-                        .menu_max_h(px(300.)),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
-                {
-                    let (file_desc, has_custom_file): (String, bool) = match &app.font_pref {
-                        crate::config::FontPreference::File { path, family } => {
-                            let file_name = std::path::Path::new(path)
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or(path.as_str());
-                            let label = if family.trim().is_empty() {
-                                file_name.to_string()
-                            } else {
-                                format!("{family} · {file_name}")
-                            };
-                            (label, true)
-                        }
-                        _ => (s.font_file_desc.to_string(), false),
-                    };
-                    setting_row_owned(
-                        s.font_file_title,
-                        file_desc,
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .when(rtl, |this| this.flex_row_reverse())
-                            .when(has_custom_file, |this| {
-                                this.child(
-                                    HeroButton::new("reset-font-file")
-                                        .sm()
-                                        .ghost()
-                                        .icon(IconName::RotateCcw)
-                                        .label(s.font_reset_default)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.set_font_preference(
-                                                crate::config::FontPreference::Default,
-                                                Some(window),
-                                                cx,
-                                            );
-                                        })),
-                                )
-                            })
-                            .child(
-                                HeroButton::new("choose-font-file")
-                                    .sm()
-                                    .outline()
-                                    .icon(IconName::FolderOpen)
-                                    .label(s.font_choose_file)
-                                    .disabled(app.picking_font_file)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.choose_font_file(window, cx);
-                                    })),
-                            ),
-                        theme,
-                        rtl,
-                    )
-                    .into_any_element()
-                },
-            ],
-            theme,
-            rtl,
-            app.window_opacity,
-        ))
         .child({
             let mut icon_rows = vec![
                 setting_row(
@@ -2076,6 +2160,82 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
             settings_card(s.card_icons, icon_rows, theme, rtl, app.window_opacity)
         })
         .child(settings_card(
+            s.card_font,
+            vec![
+                setting_row(
+                    s.font_title,
+                    s.font_desc,
+                    HeroSelect::new(&app.font_select)
+                        .searchable(true)
+                        .search_placeholder(s.font_search_placeholder)
+                        .empty_label(s.font_no_results)
+                        .w(rems(15.0))
+                        .menu_max_h(px(300.)),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
+                {
+                    let (file_desc, has_custom_file): (String, bool) = match &app.font_pref {
+                        crate::config::FontPreference::File { path, family } => {
+                            let file_name = std::path::Path::new(path)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or(path.as_str());
+                            let label = if family.trim().is_empty() {
+                                file_name.to_string()
+                            } else {
+                                format!("{family} · {file_name}")
+                            };
+                            (label, true)
+                        }
+                        _ => (s.font_file_desc.to_string(), false),
+                    };
+                    setting_row_owned(
+                        s.font_file_title,
+                        file_desc,
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .when(rtl, |this| this.flex_row_reverse())
+                            .when(has_custom_file, |this| {
+                                this.child(
+                                    HeroButton::new("reset-font-file")
+                                        .sm()
+                                        .ghost()
+                                        .icon(IconName::RotateCcw)
+                                        .label(s.font_reset_default)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.set_font_preference(
+                                                crate::config::FontPreference::Default,
+                                                Some(window),
+                                                cx,
+                                            );
+                                        })),
+                                )
+                            })
+                            .child(
+                                HeroButton::new("choose-font-file")
+                                    .sm()
+                                    .outline()
+                                    .icon(IconName::FolderOpen)
+                                    .label(s.font_choose_file)
+                                    .disabled(app.picking_font_file)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.choose_font_file(window, cx);
+                                    })),
+                            ),
+                        theme,
+                        rtl,
+                    )
+                    .into_any_element()
+                },
+            ],
+            theme,
+            rtl,
+            app.window_opacity,
+        ))
+        .child(settings_card(
             s.card_menu_layout,
             vec![
                 setting_row(
@@ -2262,45 +2422,6 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                     rtl,
                 )
                 .into_any_element(),
-                setting_row(
-                    s.show_edit_button_title,
-                    s.show_edit_button_desc,
-                    HeroTabs::new("edit-button-mode")
-                        .compact(true)
-                        .child(
-                            HeroTabItem::new("edit-hold-ctrl", s.edit_mode_hold_ctrl).selected(
-                                app.edit_button_mode == crate::config::EditButtonMode::HoldCtrl,
-                            ),
-                        )
-                        .child(
-                            HeroTabItem::new("edit-always", s.edit_mode_always).selected(
-                                app.edit_button_mode == crate::config::EditButtonMode::Always,
-                            ),
-                        )
-                        .child(
-                            HeroTabItem::new("edit-hotkey", s.edit_mode_hotkey).selected(
-                                app.edit_button_mode == crate::config::EditButtonMode::HotkeyOnly,
-                            ),
-                        )
-                        .child(
-                            HeroTabItem::new("edit-disabled", s.edit_mode_disabled).selected(
-                                app.edit_button_mode == crate::config::EditButtonMode::Disabled,
-                            ),
-                        )
-                        .on_select(cx.listener(|this, idx, _, cx| {
-                            let mode = match idx {
-                                0 => crate::config::EditButtonMode::HoldCtrl,
-                                1 => crate::config::EditButtonMode::Always,
-                                2 => crate::config::EditButtonMode::HotkeyOnly,
-                                3 => crate::config::EditButtonMode::Disabled,
-                                _ => return,
-                            };
-                            this.set_edit_button_mode(mode, cx);
-                        })),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
             ],
             theme,
             rtl,
@@ -2308,14 +2429,22 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
         ))
 }
 
-fn render_shortcuts_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
+pub(crate) fn build_shortcuts_dialog(
+    dialog: Dialog,
+    app_entity: Entity<LynxMenuApp>,
+    _window: &mut Window,
+    cx: &mut App,
+) -> Dialog {
+    let (s, rtl, window_opacity) = {
+        let app = app_entity.read(cx);
+        (app.language.strings(), app.is_rtl(), app.window_opacity)
+    };
     let theme = cx.theme();
-    let s = app.language.strings();
-    let rtl = app.is_rtl();
+    let hero = HeroTokens::for_theme(theme);
 
-    v_flex()
+    let body = v_flex()
         .w_full()
-        .gap_6()
+        .gap_5()
         .child(settings_card(
             s.card_shell_triggers,
             vec![
@@ -2354,7 +2483,7 @@ fn render_shortcuts_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl I
             ],
             theme,
             rtl,
-            app.window_opacity,
+            window_opacity,
         ))
         .child(settings_card(
             s.card_app_shortcuts,
@@ -2376,25 +2505,41 @@ fn render_shortcuts_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl I
                 )
                 .into_any_element(),
                 setting_row(
-                    s.page_extra_features_title,
-                    s.shortcut_extra_features_desc,
+                    s.page_menu_tools_title,
+                    s.shortcut_menu_tools_desc,
                     HeroKbd::from_stroke("ctrl-3"),
                     theme,
                     rtl,
                 )
                 .into_any_element(),
                 setting_row(
-                    s.page_shortcuts_title,
-                    s.shortcut_shortcuts_desc,
+                    s.page_go_to_title,
+                    s.shortcut_go_to_desc,
                     HeroKbd::from_stroke("ctrl-4"),
                     theme,
                     rtl,
                 )
                 .into_any_element(),
                 setting_row(
-                    s.page_integration_title,
-                    s.shortcut_integration_desc,
+                    s.page_extensions_title,
+                    s.shortcut_extensions_desc,
                     HeroKbd::from_stroke("ctrl-5"),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
+                setting_row(
+                    s.page_system_title,
+                    s.shortcut_system_desc,
+                    HeroKbd::from_stroke("ctrl-6"),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
+                setting_row(
+                    s.page_updates_title,
+                    s.shortcut_updates_desc,
+                    HeroKbd::from_stroke("ctrl-7"),
                     theme,
                     rtl,
                 )
@@ -2416,6 +2561,14 @@ fn render_shortcuts_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl I
                 )
                 .into_any_element(),
                 setting_row(
+                    s.page_shortcuts_title,
+                    s.shortcut_shortcuts_desc,
+                    HeroKbd::from_stroke("ctrl-/"),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
+                setting_row(
                     s.shortcut_quit_title,
                     s.shortcut_quit_desc,
                     HeroKbd::from_stroke("ctrl-q"),
@@ -2426,16 +2579,24 @@ fn render_shortcuts_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl I
             ],
             theme,
             rtl,
-            app.window_opacity,
-        ))
+            window_opacity,
+        ));
+
+    dialog
+        .centered()
+        .w(px(580.))
+        .bg(hero.overlay)
+        .rounded(hero.radius.xxxl)
+        .title(s.page_shortcuts_title)
+        .child(body)
 }
 
-fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
+fn render_menu_tools_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
     let theme = cx.theme();
     let s = app.language.strings();
     let rtl = app.is_rtl();
 
-    let mut copy_path_rows = vec![
+    let mut clipboard_rows = vec![
         setting_row(
             s.extra_copy_path_title,
             s.extra_copy_path_desc,
@@ -2450,7 +2611,7 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         .into_any_element(),
     ];
     if app.extra_features.copy_path_submenu {
-        copy_path_rows.push(
+        clipboard_rows.push(
             setting_row(
                 s.extra_copy_path_default_title,
                 s.extra_copy_path_default_desc,
@@ -2488,7 +2649,7 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
             )
             .into_any_element(),
         );
-        copy_path_rows.push(
+        clipboard_rows.push(
             setting_row(
                 s.extra_copy_path_dev_title,
                 s.extra_copy_path_dev_desc,
@@ -2503,7 +2664,7 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
             .into_any_element(),
         );
     }
-    copy_path_rows.push(
+    clipboard_rows.push(
         setting_row(
             s.extra_copy_relative_title,
             s.extra_copy_relative_desc,
@@ -2517,8 +2678,7 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         )
         .into_any_element(),
     );
-
-    let copy_hash_rows = vec![
+    clipboard_rows.push(
         setting_row(
             s.extra_copy_hash_title,
             s.extra_copy_hash_desc,
@@ -2531,9 +2691,8 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
             rtl,
         )
         .into_any_element(),
-    ];
-
-    let copy_contents_rows = vec![
+    );
+    clipboard_rows.push(
         setting_row(
             s.extra_copy_contents_title,
             s.extra_copy_contents_desc,
@@ -2546,7 +2705,7 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
             rtl,
         )
         .into_any_element(),
-    ];
+    );
 
     let mut view_menu_rows = vec![
         setting_row(
@@ -2948,6 +3107,186 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
             .into_any_element(),
         );
     }
+
+    let mut tb_power_rows = vec![
+        setting_row(
+            s.extra_tb_power_title,
+            s.extra_tb_power_desc,
+            HeroSwitch::new("extra-taskbar-power-actions")
+                .checked(app.extra_features.taskbar_power_actions)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_extra_taskbar_power_actions(*next, cx);
+                })),
+            theme,
+            rtl,
+        )
+        .into_any_element(),
+    ];
+    if !app.taskbar_menus {
+        let hero = HeroTokens::for_theme(theme);
+        tb_power_rows.push(
+            h_flex()
+                .flex_row_dir(cx)
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(hero.muted)
+                        .text_start(cx)
+                        .child(s.extra_tb_requires_taskbar_note),
+                )
+                .child(
+                    HeroButton::new("taskbar-power-open-general")
+                        .ghost()
+                        .sm()
+                        .label(s.extra_tb_open_general)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.select_page(AppPage::General, cx);
+                        })),
+                )
+                .into_any_element(),
+        );
+    }
+    if app.extra_features.taskbar_power_actions {
+        tb_power_rows.push(
+            setting_row(
+                s.extra_tb_window_actions_title,
+                s.extra_tb_window_actions_desc,
+                HeroSwitch::new("extra-taskbar-window-actions")
+                    .checked(app.extra_features.taskbar_window_actions)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_taskbar_window_actions(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        if app.extra_features.taskbar_window_actions {
+            tb_power_rows.push(
+                setting_row(
+                    s.extra_tb_window_submenu_title,
+                    s.extra_tb_window_submenu_desc,
+                    HeroSwitch::new("extra-taskbar-window-submenu")
+                        .checked(app.extra_features.taskbar_window_submenu)
+                        .on_change(cx.listener(|this, next, _, cx| {
+                            this.toggle_extra_taskbar_window_submenu(*next, cx);
+                        })),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
+            );
+        }
+        tb_power_rows.push(
+            setting_row(
+                s.extra_tb_restart_explorer_title,
+                s.extra_tb_restart_explorer_desc,
+                HeroSwitch::new("extra-taskbar-restart-explorer")
+                    .checked(app.extra_features.taskbar_restart_explorer)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_taskbar_restart_explorer(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+        if app.extra_features.taskbar_restart_explorer {
+            tb_power_rows.push(
+                setting_row(
+                    s.extra_tb_restart_always_title,
+                    s.extra_tb_restart_always_desc,
+                    HeroSwitch::new("extra-taskbar-restart-explorer-always")
+                        .checked(app.extra_features.taskbar_restart_explorer_always)
+                        .on_change(cx.listener(|this, next, _, cx| {
+                            this.toggle_extra_taskbar_restart_explorer_always(*next, cx);
+                        })),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
+            );
+        }
+        tb_power_rows.push(
+            setting_row(
+                s.extra_tb_power_group_title,
+                s.extra_tb_power_group_desc,
+                HeroSwitch::new("extra-taskbar-power-group")
+                    .checked(app.extra_features.taskbar_power_group)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_taskbar_power_group(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        );
+    }
+
+    v_flex()
+        .w_full()
+        .gap_6()
+        .child(settings_card(
+            s.card_extra_clipboard,
+            clipboard_rows,
+            theme,
+            rtl,
+            app.window_opacity,
+        ))
+        .child(settings_card(
+            s.card_extra_view_menu,
+            view_menu_rows,
+            theme,
+            rtl,
+            app.window_opacity,
+        ))
+        .child(settings_card(
+            s.card_extra_select,
+            select_rows,
+            theme,
+            rtl,
+            app.window_opacity,
+        ))
+        .child(settings_card(
+            s.card_extra_attr,
+            attr_rows,
+            theme,
+            rtl,
+            app.window_opacity,
+        ))
+        .child(settings_card(
+            s.card_extra_folder_size,
+            folder_size_rows,
+            theme,
+            rtl,
+            app.window_opacity,
+        ))
+        .child(settings_card(
+            s.card_extra_utils,
+            util_rows,
+            theme,
+            rtl,
+            app.window_opacity,
+        ))
+        .child(settings_card(
+            s.card_extra_taskbar_power,
+            tb_power_rows,
+            theme,
+            rtl,
+            app.window_opacity,
+        ))
+}
+
+fn render_go_to_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
+    let theme = cx.theme();
+    let s = app.language.strings();
+    let rtl = app.is_rtl();
 
     let mut go_to_rows = vec![
         setting_row(
@@ -3596,173 +3935,33 @@ fn render_extra_features_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> i
         go_to_rows.push(builtins_box.into_any_element());
     }
 
-    let mut tb_power_rows = vec![
-        setting_row(
-            s.extra_tb_power_title,
-            s.extra_tb_power_desc,
-            HeroSwitch::new("extra-taskbar-power-actions")
-                .checked(app.extra_features.taskbar_power_actions)
-                .on_change(cx.listener(|this, next, _, cx| {
-                    this.toggle_extra_taskbar_power_actions(*next, cx);
-                })),
-            theme,
-            rtl,
-        )
-        .into_any_element(),
-    ];
-    if app.extra_features.taskbar_power_actions {
-        tb_power_rows.push(
-            setting_row(
-                s.extra_tb_window_actions_title,
-                s.extra_tb_window_actions_desc,
-                HeroSwitch::new("extra-taskbar-window-actions")
-                    .checked(app.extra_features.taskbar_window_actions)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_taskbar_window_actions(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        if app.extra_features.taskbar_window_actions {
-            tb_power_rows.push(
-                setting_row(
-                    s.extra_tb_window_submenu_title,
-                    s.extra_tb_window_submenu_desc,
-                    HeroSwitch::new("extra-taskbar-window-submenu")
-                        .checked(app.extra_features.taskbar_window_submenu)
-                        .on_change(cx.listener(|this, next, _, cx| {
-                            this.toggle_extra_taskbar_window_submenu(*next, cx);
-                        })),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
-            );
-        }
-        tb_power_rows.push(
-            setting_row(
-                s.extra_tb_restart_explorer_title,
-                s.extra_tb_restart_explorer_desc,
-                HeroSwitch::new("extra-taskbar-restart-explorer")
-                    .checked(app.extra_features.taskbar_restart_explorer)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_taskbar_restart_explorer(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        if app.extra_features.taskbar_restart_explorer {
-            tb_power_rows.push(
-                setting_row(
-                    s.extra_tb_restart_always_title,
-                    s.extra_tb_restart_always_desc,
-                    HeroSwitch::new("extra-taskbar-restart-explorer-always")
-                        .checked(app.extra_features.taskbar_restart_explorer_always)
-                        .on_change(cx.listener(|this, next, _, cx| {
-                            this.toggle_extra_taskbar_restart_explorer_always(*next, cx);
-                        })),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
-            );
-        }
-        tb_power_rows.push(
-            setting_row(
-                s.extra_tb_power_group_title,
-                s.extra_tb_power_group_desc,
-                HeroSwitch::new("extra-taskbar-power-group")
-                    .checked(app.extra_features.taskbar_power_group)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_taskbar_power_group(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-    }
+    v_flex().w_full().gap_6().child(settings_card(
+        s.card_extra_go_to,
+        go_to_rows,
+        theme,
+        rtl,
+        app.window_opacity,
+    ))
+}
 
+fn render_extensions_page(app: &LynxMenuApp, cx: &mut Context<LynxMenuApp>) -> impl IntoElement {
+    let rtl = app.is_rtl();
+    let card_alpha = card_surface_alpha(cx.theme(), app.window_opacity);
     v_flex()
         .w_full()
         .gap_6()
-        .child(settings_card(
-            s.card_extra_copy_path,
-            copy_path_rows,
-            theme,
-            rtl,
-            app.window_opacity,
-        ))
-        .child(settings_card(
-            s.card_extra_copy_hash,
-            copy_hash_rows,
-            theme,
-            rtl,
-            app.window_opacity,
-        ))
-        .child(settings_card(
-            s.card_extra_copy_contents,
-            copy_contents_rows,
-            theme,
-            rtl,
-            app.window_opacity,
-        ))
-        .child(settings_card(
-            s.card_extra_view_menu,
-            view_menu_rows,
-            theme,
-            rtl,
-            app.window_opacity,
-        ))
-        .child(settings_card(
-            s.card_extra_select,
-            select_rows,
-            theme,
-            rtl,
-            app.window_opacity,
-        ))
-        .child(settings_card(
-            s.card_extra_attr,
-            attr_rows,
-            theme,
-            rtl,
-            app.window_opacity,
-        ))
-        .child(settings_card(
-            s.card_extra_folder_size,
-            folder_size_rows,
-            theme,
-            rtl,
-            app.window_opacity,
-        ))
-        .child(settings_card(
-            s.card_extra_utils,
-            util_rows,
-            theme,
-            rtl,
-            app.window_opacity,
-        ))
-        .child(settings_card(
-            s.card_extra_go_to,
-            go_to_rows,
-            theme,
-            rtl,
-            app.window_opacity,
-        ))
-        .child(settings_card(
-            s.card_extra_taskbar_power,
-            tb_power_rows,
-            theme,
-            rtl,
-            app.window_opacity,
-        ))
+        .child(render_shell_extensions_section(app, card_alpha, rtl, cx))
 }
 
-fn render_integration_page(
+fn render_updates_page(app: &LynxMenuApp, cx: &mut Context<LynxMenuApp>) -> impl IntoElement {
+    let rtl = app.is_rtl();
+    v_flex()
+        .w_full()
+        .gap_6()
+        .child(render_updates_card(app, rtl, cx))
+}
+
+fn render_system_page(
     app: &LynxMenuApp,
     _window: &mut Window,
     cx: &mut Context<LynxMenuApp>,
@@ -3770,10 +3969,7 @@ fn render_integration_page(
     let lang = app.language;
     let s = lang.strings();
     let rtl = app.is_rtl();
-    let updates_card = render_updates_card(app, rtl, cx).into_any_element();
     let card_alpha = card_surface_alpha(cx.theme(), app.window_opacity);
-    let shell_ext_section =
-        render_shell_extensions_section(app, card_alpha, rtl, cx).into_any_element();
     let cache_section = render_cache_section(app, card_alpha, rtl, cx).into_any_element();
     let theme = cx.theme();
     let diag = &app.diagnostics;
@@ -3842,7 +4038,6 @@ fn render_integration_page(
                     })),
             )
         })
-        .child(updates_card)
         .child(settings_card(
             s.card_shell_hook,
             vec![
@@ -3988,7 +4183,6 @@ fn render_integration_page(
             theme,
             rtl,
         ))
-        .child(shell_ext_section)
         .child(cache_section)
         .child(settings_card(
             s.card_troubleshooting,
@@ -5612,16 +5806,57 @@ mod tests {
     #[test]
     fn sidebar_search_matches_english_and_localized_queries() {
         use crate::i18n::Language;
+        use super::{AppPage, SearchTarget};
         assert!(super::search_settings_entries("   ", Language::English).is_empty());
 
         let font_hits = super::search_settings_entries("font", Language::English);
-        assert!(font_hits.iter().any(|h| h.page == super::AppPage::Appearance));
+        assert!(
+            font_hits
+                .iter()
+                .any(|h| h.target == SearchTarget::Page(AppPage::Appearance))
+        );
 
         let hash_hits = super::search_settings_entries("sha256", Language::Persian);
-        assert!(hash_hits.iter().any(|h| h.page == super::AppPage::ExtraFeatures));
+        assert!(
+            hash_hits
+                .iter()
+                .any(|h| h.target == SearchTarget::Page(AppPage::MenuTools))
+        );
+
+        let go_to_hits = super::search_settings_entries("go to", Language::English);
+        assert!(
+            go_to_hits
+                .iter()
+                .any(|h| h.target == SearchTarget::Page(AppPage::GoTo))
+        );
+
+        let ext_hits = super::search_settings_entries("profiler", Language::English);
+        assert!(
+            ext_hits
+                .iter()
+                .any(|h| h.target == SearchTarget::Page(AppPage::Extensions))
+        );
+
+        let upd_hits = super::search_settings_entries("updates", Language::English);
+        assert!(
+            upd_hits
+                .iter()
+                .any(|h| h.target == SearchTarget::Page(AppPage::Updates))
+        );
+
+        let sc_hits = super::search_settings_entries("bypass", Language::English);
+        assert!(
+            sc_hits
+                .iter()
+                .any(|h| h.target == SearchTarget::ShortcutsDialog)
+        );
 
         let fa_hits = super::search_settings_entries("زبان", Language::Persian);
-        assert!(fa_hits.iter().any(|h| h.page == super::AppPage::General));
+        assert!(
+            fa_hits
+                .iter()
+                .any(|h| h.target == SearchTarget::Page(AppPage::General))
+        );
 
         assert!(super::search_settings_entries("zzznomatch999", Language::English).is_empty());
     }

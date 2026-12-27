@@ -65,9 +65,12 @@ actions!(
     [
         NavGeneral,
         NavAppearance,
-        NavShortcuts,
-        NavExtraFeatures,
+        NavMenuTools,
+        NavGoTo,
+        NavExtensions,
         NavSystem,
+        NavUpdates,
+        OpenShortcuts,
         FocusSearch,
         ToggleSidebar,
         QuitApp,
@@ -545,6 +548,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) sidebar_search_query: String,
     pub(crate) sidebar_search_highlight: usize,
     pub(crate) sidebar_scroll: gpui_kit::ScrollHandle,
+    shortcuts_dialog_id: Option<gpui_kit::component::dialog::DialogId>,
     pub(crate) installed: bool,
     pub(crate) enabled: bool,
     pub(crate) taskbar_menus: bool,
@@ -1061,7 +1065,7 @@ impl LynxMenuApp {
                         .get(this.sidebar_search_highlight)
                         .or_else(|| matches.first())
                     {
-                        let target = hit.page;
+                        let target = hit.target;
                         this.commit_sidebar_search_result(target, window, cx);
                     }
                 }
@@ -1207,7 +1211,7 @@ impl LynxMenuApp {
                     cx,
                 );
             });
-            ui::AppPage::Integration
+            ui::AppPage::Updates
         } else {
             ui::AppPage::General
         };
@@ -1218,8 +1222,7 @@ impl LynxMenuApp {
             None
         };
 
-        let cache_sizes = if active_page == ui::AppPage::Integration {
-            shell_backend.set_profiling(true);
+        let cache_sizes = if active_page == ui::AppPage::System {
             CacheSizes::collect()
         } else {
             CacheSizes::default()
@@ -1245,6 +1248,7 @@ impl LynxMenuApp {
             sidebar_search_query: String::new(),
             sidebar_search_highlight: 0,
             sidebar_scroll: gpui_kit::ScrollHandle::new(),
+            shortcuts_dialog_id: None,
             installed,
             enabled,
             taskbar_menus,
@@ -1385,14 +1389,45 @@ impl LynxMenuApp {
     pub(crate) fn select_page(&mut self, page: ui::AppPage, cx: &mut Context<Self>) {
         if self.active_page != page {
             self.active_page = page;
-            if page == ui::AppPage::Integration {
-                self.diagnostics = registry::collect_diagnostics();
-                self.cache_sizes = CacheSizes::collect();
-                self.sync_blocked_extension_rows();
+            match page {
+                ui::AppPage::System => {
+                    self.diagnostics = registry::collect_diagnostics();
+                    self.cache_sizes = CacheSizes::collect();
+                }
+                ui::AppPage::Extensions => {
+                    self.sync_blocked_extension_rows();
+                }
+                _ => {}
             }
             self.sync_profiling_state();
             cx.notify();
         }
+    }
+
+    pub(crate) fn open_shortcuts_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.shortcuts_dialog_id.take()
+            && window.has_active_dialog(cx)
+        {
+            window.close_dialog_by_id(id, cx);
+            return;
+        }
+        let entity = cx.entity().clone();
+        let entity_close = entity.clone();
+        let id = window.open_dialog(cx, move |dialog, window, cx| {
+            let close_entity = entity_close.clone();
+            ui::build_shortcuts_dialog(dialog, entity.clone(), window, cx).on_close(
+                move |_, _, cx| {
+                    close_entity.update(cx, |this, _| {
+                        this.shortcuts_dialog_id = None;
+                    });
+                },
+            )
+        });
+        self.shortcuts_dialog_id = Some(id);
     }
 
     pub(crate) fn toggle_sidebar_collapsed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1440,17 +1475,20 @@ impl LynxMenuApp {
 
     pub(crate) fn commit_sidebar_search_result(
         &mut self,
-        page: ui::AppPage,
+        target: ui::SearchTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select_page(page, cx);
         self.clear_sidebar_search(window, cx);
+        match target {
+            ui::SearchTarget::Page(page) => self.select_page(page, cx),
+            ui::SearchTarget::ShortcutsDialog => self.open_shortcuts_dialog(window, cx),
+        }
     }
 
     pub(crate) fn sync_profiling_state(&self) {
         self.shell_backend
-            .set_profiling(self.active_page == ui::AppPage::Integration && self.window_visible);
+            .set_profiling(self.active_page == ui::AppPage::Extensions && self.window_visible);
     }
 
     fn sort_extension_rows(&mut self) {
@@ -1701,9 +1739,7 @@ impl LynxMenuApp {
                         app.install_ready_update(cx);
                     } else {
                         app.window_visible = true;
-                        app.active_page = ui::AppPage::Integration;
-                        app.diagnostics = registry::collect_diagnostics();
-                        app.sync_blocked_extension_rows();
+                        app.active_page = ui::AppPage::Updates;
                         app.sync_profiling_state();
                         cx.notify();
                         show_main_window(app.main_window, app.main_hwnd_raw, cx);
@@ -1711,9 +1747,7 @@ impl LynxMenuApp {
                 }
                 ID_CHECK_UPDATES => {
                     app.window_visible = true;
-                    app.active_page = ui::AppPage::Integration;
-                    app.diagnostics = registry::collect_diagnostics();
-                    app.sync_blocked_extension_rows();
+                    app.active_page = ui::AppPage::Updates;
                     app.sync_profiling_state();
                     show_main_window(app.main_window, app.main_hwnd_raw, cx);
                     app.check_for_updates(true, cx);
@@ -2563,8 +2597,9 @@ impl LynxMenuApp {
     }
 
     pub(crate) fn reveal_go_to_settings(&mut self, cx: &mut Context<Self>) {
-        self.active_page = ui::AppPage::ExtraFeatures;
+        self.active_page = ui::AppPage::GoTo;
         self.window_visible = true;
+        self.sync_profiling_state();
         cx.notify();
     }
 
@@ -4007,7 +4042,7 @@ impl LynxMenuApp {
             self._attach_poll_task = Some(Self::spawn_attach_poll(cx));
         }
         window.push_notification(
-            Notification::info(s.notif_scanned_explorer).title(s.page_integration_title),
+            Notification::info(s.notif_scanned_explorer).title(s.page_system_title),
             cx,
         );
         cx.notify();
@@ -4053,7 +4088,7 @@ impl LynxMenuApp {
                 let s = i18n::active_language().strings();
                 let _ = handle.update(cx, |_, window, cx| {
                     window.push_notification(
-                        Notification::info(s.notif_explorer_restarted).title(s.page_integration_title),
+                        Notification::info(s.notif_explorer_restarted).title(s.page_system_title),
                         cx,
                     );
                 });
@@ -4265,9 +4300,12 @@ fn main() {
             cx.bind_keys([
                 KeyBinding::new("ctrl-1", NavGeneral, Some("LynxMenuApp")),
                 KeyBinding::new("ctrl-2", NavAppearance, Some("LynxMenuApp")),
-                KeyBinding::new("ctrl-3", NavExtraFeatures, Some("LynxMenuApp")),
-                KeyBinding::new("ctrl-4", NavShortcuts, Some("LynxMenuApp")),
-                KeyBinding::new("ctrl-5", NavSystem, Some("LynxMenuApp")),
+                KeyBinding::new("ctrl-3", NavMenuTools, Some("LynxMenuApp")),
+                KeyBinding::new("ctrl-4", NavGoTo, Some("LynxMenuApp")),
+                KeyBinding::new("ctrl-5", NavExtensions, Some("LynxMenuApp")),
+                KeyBinding::new("ctrl-6", NavSystem, Some("LynxMenuApp")),
+                KeyBinding::new("ctrl-7", NavUpdates, Some("LynxMenuApp")),
+                KeyBinding::new("ctrl-/", OpenShortcuts, Some("LynxMenuApp")),
                 KeyBinding::new("ctrl-k", FocusSearch, Some("LynxMenuApp")),
                 KeyBinding::new("ctrl-f", FocusSearch, Some("LynxMenuApp")),
                 KeyBinding::new("ctrl-b", ToggleSidebar, Some("LynxMenuApp")),
