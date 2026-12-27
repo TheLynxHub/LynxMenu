@@ -178,15 +178,6 @@ pub enum SolarDuotoneColor {
     Custom,
 }
 
-impl SolarDuotoneColor {
-    pub const ALL: [Self; 4] = [
-        Self::CurrentColor,
-        Self::Accent,
-        Self::WindowsBlue,
-        Self::Custom,
-    ];
-}
-
 fn default_solar_duotone_custom_color() -> [u8; 3] {
     crate::ui_tweaks::LYNX_BLUE_RGB
 }

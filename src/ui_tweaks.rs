@@ -50,6 +50,12 @@ pub const DISCLOSURE_ANIM_MS: u64 = 200;
 /// Animation duration (ms) for `HeroRadioCard` border/fill selection transitions.
 pub const RADIO_CARD_ANIM_MS: u64 = 150;
 
+/// Animation duration (ms) for `HeroToggleButtonGroup` button hover/selection transitions.
+pub const TOGGLE_GROUP_ANIM_MS: u64 = 120;
+
+/// Animation duration (ms) for directional Settings sub-page enter transitions.
+pub const SUBPAGE_TRANSITION_MS: u64 = 180;
+
 /// Sidebar expanded width (px) in the Settings window.
 pub const SIDEBAR_WIDTH_PX: f32 = 260.0;
 

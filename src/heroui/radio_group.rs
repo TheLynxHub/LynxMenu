@@ -114,6 +114,8 @@ pub struct HeroRadioCard {
     title: SharedString,
     description: Option<SharedString>,
     leading_icon: Option<Icon>,
+    leading: Option<AnyElement>,
+    preview: Option<AnyElement>,
     selected: bool,
     disabled: bool,
     surface_opacity: Option<f32>,
@@ -129,6 +131,8 @@ impl HeroRadioCard {
             title: title.into(),
             description: None,
             leading_icon: None,
+            leading: None,
+            preview: None,
             selected: false,
             disabled: false,
             surface_opacity: None,
@@ -143,6 +147,19 @@ impl HeroRadioCard {
 
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
         self.leading_icon = Some(icon.into());
+        self
+    }
+
+    /// Custom leading visual element rendered before the title (e.g. a mini theme thumbnail).
+    pub fn leading(mut self, leading: impl IntoElement) -> Self {
+        self.leading = Some(leading.into_any_element());
+        self
+    }
+
+    /// Optional top preview block rendered above the title/radio indicator row (e.g. a visual
+    /// menu theme or icon pack preview).
+    pub fn preview(mut self, preview: impl IntoElement) -> Self {
+        self.preview = Some(preview.into_any_element());
         self
     }
 
@@ -289,6 +306,12 @@ impl gpui_kit::RenderOnce for HeroRadioCard {
             _ => self.title.clone(),
         };
 
+        let has_preview = self.preview.is_some();
+        let has_desc = self
+            .description
+            .as_ref()
+            .is_some_and(|d| !d.is_empty());
+
         let on_select = self.on_select;
         let mut radio = BaseRadio::new(self.id.clone())
             .checked(selected)
@@ -297,10 +320,13 @@ impl gpui_kit::RenderOnce for HeroRadioCard {
             .accessibility_label(a11y_label)
             .w_full()
             .flex()
-            .flex_row_dir(cx)
-            .items_start()
-            .justify_between()
-            .gap_3()
+            .when(has_preview, |this| this.flex_col().gap_2p5())
+            .when(!has_preview, |this| {
+                this.flex_row_dir(cx)
+                    .when(has_desc, |r| r.items_start().gap_3())
+                    .when(!has_desc, |r| r.items_center().gap_2())
+                    .justify_between()
+            })
             .px_3p5()
             .py_3()
             .rounded(tokens.radius.xl)
@@ -339,7 +365,7 @@ impl gpui_kit::RenderOnce for HeroRadioCard {
         let dot_size = px(7.0 * dot_t);
         let indicator = div()
             .size(px(18.))
-            .mt(px(1.))
+            .when(has_desc, |this| this.mt(px(1.)))
             .flex_shrink_0()
             .rounded_full()
             .border_1()
@@ -365,52 +391,71 @@ impl gpui_kit::RenderOnce for HeroRadioCard {
             .filter(|d| !d.is_empty())
             .map(|d| crate::i18n::rtl_text(d.clone(), rtl));
 
-        radio
+        let label_block = h_flex()
+            .flex_row_dir(cx)
+            .flex_1()
+            .min_w_0()
+            .when(has_desc, |this| this.items_start())
+            .when(!has_desc, |this| this.items_center())
+            .gap_2p5()
+            .when_some(self.leading, |this, leading| this.child(leading))
+            .when_some(self.leading_icon, |this, icon| {
+                this.child(
+                    icon.size(px(16.))
+                        .when(has_desc, |i| i.mt(px(2.)))
+                        .flex_shrink_0()
+                        .text_color(if selected {
+                            tokens.accent
+                        } else {
+                            tokens.muted
+                        }),
+                )
+            })
             .child(
-                h_flex()
-                    .flex_row_dir(cx)
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .items_start()
-                    .gap_2p5()
-                    .when_some(self.leading_icon, |this, icon| {
-                        this.child(
-                            icon.size(px(16.))
-                                .mt(px(2.))
-                                .flex_shrink_0()
-                                .text_color(if selected {
-                                    tokens.accent
-                                } else {
-                                    tokens.muted
-                                }),
-                        )
-                    })
+                    .gap_0p5()
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_medium()
-                                    .text_color(tokens.foreground)
-                                    .text_start(cx)
-                                    .child(display_title),
-                            )
-                            .when_some(display_desc, |this, desc| {
-                                this.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(tokens.muted)
-                                        .text_start(cx)
-                                        .child(desc),
-                                )
-                            }),
-                    ),
-            )
-            .child(indicator)
-            .refine_style(&self.style)
+                        div()
+                            .text_sm()
+                            .font_medium()
+                            .text_color(tokens.foreground)
+                            .text_start(cx)
+                            .child(display_title),
+                    )
+                    .when_some(display_desc, |this, desc| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(tokens.muted)
+                                .text_start(cx)
+                                .child(desc),
+                        )
+                    }),
+            );
+
+        if let Some(preview) = self.preview {
+            radio
+                .child(preview)
+                .child(
+                    h_flex()
+                        .flex_row_dir(cx)
+                        .w_full()
+                        .when(has_desc, |this| this.items_start())
+                        .when(!has_desc, |this| this.items_center())
+                        .justify_between()
+                        .gap_3()
+                        .child(label_block)
+                        .child(indicator),
+                )
+                .refine_style(&self.style)
+        } else {
+            radio
+                .child(label_block)
+                .child(indicator)
+                .refine_style(&self.style)
+        }
     }
 }
 

@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{
-    ElementExt as _, InteractiveElementExt as _, LogicalStyledExt as _, Scrollbar,
-    ScrollbarPlacement, StyledExt as _, motion::transition,
+    Button as BaseButton, Collapsible, ElementExt as _, InteractiveElementExt as _,
+    LogicalStyledExt as _, Scrollbar, ScrollbarPlacement, StyledExt as _, motion::transition,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, Theme, TitleBar, WindowExt as _,
@@ -11,24 +11,26 @@ use gpui_kit::component::{
     slider::SliderState, tooltip::Tooltip, v_flex,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, Bounds, Context, ElementId, Entity, FontStyle,
-    FontWeight, HighlightStyle, Hsla, InteractiveElement as _, InteractiveText, IntoElement,
-    KeyDownEvent, ObjectFit, ParentElement as _, Pixels, Rgba, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, StyledImage as _,
-    StyledText, UnderlineStyle, Window, div, img, prelude::FluentBuilder as _, px, relative, rems,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, Context, ElementId, Entity,
+    FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, InteractiveText,
+    IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Pixels, Rgba, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _,
+    StyledImage as _, StyledText, UnderlineStyle, Window, div, hsla, img,
+    prelude::FluentBuilder as _, px, relative, rems,
 };
 
 use crate::heroui::{
-    HeroAlert, HeroBadge, HeroBadgeAnchor, HeroBadgeColor, HeroButton, HeroCard, HeroCheckbox,
-    HeroChip, HeroChipColor, HeroChipVariant, HeroColorPicker, HeroColorSwatchPicker,
-    HeroDescriptionList, HeroDisclosure, HeroKbd, HeroListBox, HeroListBoxItem,
-    HeroListBoxSection, HeroMotion, HeroProgressBar, HeroProgressColor, HeroRadioCard,
-    HeroRadioGroup, HeroScrollShadow, HeroSearchField, HeroSelect, HeroSeparator, HeroSize,
-    HeroSlider, HeroSwatchSize, HeroSwitch, HeroTabItem, HeroTabs, HeroTokens, HeroTooltip,
+    HeroAlert, HeroBadge, HeroBadgeAnchor, HeroBadgeColor, HeroBreadcrumbItem, HeroBreadcrumbs,
+    HeroButton, HeroCard, HeroCheckbox, HeroChip, HeroChipColor, HeroChipVariant, HeroColorPicker,
+    HeroColorSwatchPicker, HeroDescriptionList, HeroDisclosure, HeroKbd, HeroListBox,
+    HeroListBoxItem, HeroListBoxSection, HeroMotion, HeroProgressBar, HeroProgressColor,
+    HeroRadioCard, HeroRadioGroup, HeroScrollShadow, HeroSearchField, HeroSelect, HeroSeparator,
+    HeroSize, HeroSlider, HeroSwatchSize, HeroSwitch, HeroTabItem, HeroTabs, HeroToggleButton,
+    HeroToggleButtonGroup, HeroTokens, HeroTooltip,
 };
 use crate::{
-    FocusSearch, LynxMenuApp, NavAppearance, NavExtensions, NavGeneral, NavGoTo, NavMenuTools,
-    NavSystem, NavUpdates, OpenShortcuts, QuitApp, ToggleSidebar,
+    FocusSearch, LynxMenuApp, NavAppearance, NavBack, NavExtensions, NavGeneral, NavGoTo,
+    NavMenuTools, NavSystem, NavUpdates, OpenShortcuts, QuitApp, ToggleSidebar,
     i18n::{Language, Strings},
     icons, registry, updater,
 };
@@ -95,11 +97,54 @@ impl AppPage {
     }
 }
 
+/// Focused drill-down sub-pages nested inside [`AppPage::Appearance`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum AppearanceSubPage {
+    MenuTheme,
+    Icons,
+    LayoutMotion,
+}
+
+impl AppearanceSubPage {
+    fn title(self, s: &'static Strings) -> &'static str {
+        match self {
+            Self::MenuTheme => s.menu_theme_title,
+            Self::Icons => s.card_icons,
+            Self::LayoutMotion => s.layout_motion_title,
+        }
+    }
+
+    fn subtitle(self, s: &'static Strings) -> &'static str {
+        match self {
+            Self::MenuTheme => s.menu_theme_desc,
+            Self::Icons => s.icon_pack_desc,
+            Self::LayoutMotion => s.layout_motion_subtitle,
+        }
+    }
+
+    fn solar_icon_slug(self) -> &'static str {
+        match self {
+            Self::MenuTheme => "palette",
+            Self::Icons => "paint-brush",
+            Self::LayoutMotion => "tuning-2",
+        }
+    }
+
+    fn scroll_key(self) -> usize {
+        match self {
+            Self::MenuTheme => 1,
+            Self::Icons => 2,
+            Self::LayoutMotion => 3,
+        }
+    }
+}
+
 /// Destination opened when selecting a sidebar search hit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SearchTarget {
     Page(AppPage),
     GeneralSurfaces,
+    AppearanceSub(AppearanceSubPage),
     ShortcutsDialog,
 }
 
@@ -108,6 +153,7 @@ impl SearchTarget {
         match self {
             Self::Page(page) => page.solar_icon_slug(),
             Self::GeneralSurfaces => "layers-minimalistic",
+            Self::AppearanceSub(sub) => sub.solar_icon_slug(),
             Self::ShortcutsDialog => "keyboard",
         }
     }
@@ -116,6 +162,7 @@ impl SearchTarget {
         match self {
             Self::Page(page) => page.title(s),
             Self::GeneralSurfaces => s.page_general_title,
+            Self::AppearanceSub(_) => s.page_appearance_title,
             Self::ShortcutsDialog => s.page_shortcuts_title,
         }
     }
@@ -138,7 +185,7 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
     let needle = trimmed.to_lowercase();
     let s = lang.strings();
 
-    let catalog: [(&'static str, SearchTarget, &'static str, &[&'static str], &'static str); 23] = [
+    let catalog: [(&'static str, SearchTarget, &'static str, &[&'static str], &'static str); 24] = [
         (
             "hit-context-menu",
             SearchTarget::Page(AppPage::General),
@@ -195,20 +242,35 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
         (
             "hit-theme-glass",
             SearchTarget::Page(AppPage::Appearance),
-            s.card_theme_glass,
+            s.card_colors_glass,
             &[
                 s.page_appearance_title,
                 s.color_theme_title,
-                s.menu_theme_title,
                 s.adapt_accent_title,
                 s.window_opacity_title,
                 s.menu_opacity_title,
             ],
-            "appearance theme dark light system acrylic glass liquid spatial bento material minimalist terminal accent color opacity transparency",
+            "appearance theme dark light system acrylic glass accent color opacity transparency",
+        ),
+        (
+            "hit-menu-theme",
+            SearchTarget::AppearanceSub(AppearanceSubPage::MenuTheme),
+            s.menu_theme_title,
+            &[
+                s.menu_theme_windows11,
+                s.menu_theme_lynx,
+                s.menu_theme_liquid_glass,
+                s.menu_theme_spatial_ui,
+                s.menu_theme_material3_expressive,
+                s.menu_theme_bento_grid,
+                s.menu_theme_minimalist,
+                s.menu_theme_terminal_mono,
+            ],
+            "menu theme style windows 11 lynx liquid glass spatial ui material 3 expressive bento grid minimalist terminal mono",
         ),
         (
             "hit-icons",
-            SearchTarget::Page(AppPage::Appearance),
+            SearchTarget::AppearanceSub(AppearanceSubPage::Icons),
             s.card_icons,
             &[
                 s.icon_pack_title,
@@ -226,16 +288,17 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
         ),
         (
             "hit-menu-layout",
-            SearchTarget::Page(AppPage::Appearance),
-            s.card_menu_layout,
+            SearchTarget::AppearanceSub(AppearanceSubPage::LayoutMotion),
+            s.layout_motion_title,
             &[
+                s.card_menu_layout,
                 s.menu_density_title,
                 s.quick_bar_icon_only_title,
                 s.hotkey_hints_title,
                 s.open_animation_title,
                 s.animation_speed_title,
             ],
-            "layout density compact standard quick bar icons only hotkey hints keycaps underline animation fade slide staggered speed",
+            "layout motion density compact standard quick bar icons only hotkey hints keycaps underline animation fade slide staggered speed",
         ),
         (
             "hit-clipboard",
@@ -433,6 +496,7 @@ pub(crate) fn render_app(
         .on_action(
             cx.listener(|this, _: &NavUpdates, _, cx| this.select_page(AppPage::Updates, cx)),
         )
+        .on_action(cx.listener(|this, _: &NavBack, _, cx| this.navigate_back(cx)))
         .on_action(cx.listener(|this, _: &OpenShortcuts, window, cx| {
             this.open_shortcuts_dialog(window, cx);
         }))
@@ -1289,6 +1353,9 @@ fn render_main_pane(
     cx: &mut Context<LynxMenuApp>,
 ) -> impl IntoElement {
     let page = app.active_page;
+    let subpage = (page == AppPage::Appearance)
+        .then_some(app.appearance_subpage)
+        .flatten();
     let s = app.language.strings();
     let rtl = app.is_rtl();
 
@@ -1310,7 +1377,7 @@ fn render_main_pane(
 
     let page_body = match page {
         AppPage::General => render_general_page(app, cx).into_any_element(),
-        AppPage::Appearance => render_appearance_page(app, cx).into_any_element(),
+        AppPage::Appearance => render_appearance_page(app, window, cx),
         AppPage::MenuTools => render_menu_tools_page(app, cx).into_any_element(),
         AppPage::GoTo => render_go_to_page(app, cx).into_any_element(),
         AppPage::Extensions => render_extensions_page(app, cx).into_any_element(),
@@ -1319,19 +1386,31 @@ fn render_main_pane(
     };
 
     let reduce_motion = cx.reduce_motion();
-    let page_epoch = window.use_keyed_state("lynx-page-epoch", cx, |_, _| (page, 0u64));
-    let anim_epoch = {
+    let route_key = (page, subpage);
+    // Direction: 0 = top-level page switch (vertical), +1 = drill-in to sub-page, -1 = pop back.
+    let page_epoch = window.use_keyed_state("lynx-page-epoch", cx, |_, _| (route_key, 0u64, 0i8));
+    let (anim_epoch, anim_dir) = {
         let current = *page_epoch.read(cx);
-        if current.0 != page {
+        if current.0 != route_key {
+            let dir = if current.0.0 == route_key.0 {
+                match (current.0.1, route_key.1) {
+                    (None, Some(_)) => 1i8,
+                    (Some(_), None) => -1i8,
+                    _ => 1i8,
+                }
+            } else {
+                0i8
+            };
             let next_epoch = current.1.wrapping_add(1);
-            page_epoch.update(cx, |v, _| *v = (page, next_epoch));
-            next_epoch
+            page_epoch.update(cx, |v, _| *v = (route_key, next_epoch, dir));
+            (next_epoch, dir)
         } else {
-            current.1
+            (current.1, current.2)
         }
     };
+    let scroll_slot = (page as usize) * 8 + subpage.map_or(0, AppearanceSubPage::scroll_key);
     let page_scroll = window
-        .use_keyed_state(("lynx-page-scroll", page as usize), cx, |_, _| {
+        .use_keyed_state(("lynx-page-scroll", scroll_slot), cx, |_, _| {
             ScrollHandle::new()
         })
         .read(cx)
@@ -1418,7 +1497,67 @@ fn render_main_pane(
                         .px_6()
                         .py_3p5()
                         .when(rtl, |this| this.flex_row_reverse())
-                        .child(
+                        .child(if let Some(sub) = subpage {
+                            let back_slug = if rtl {
+                                "alt-arrow-right"
+                            } else {
+                                "alt-arrow-left"
+                            };
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap_2p5()
+                                .when(rtl, |this| this.flex_row_reverse())
+                                .child(
+                                    HeroButton::new("subpage-back-btn")
+                                        .ghost()
+                                        .sm()
+                                        .icon_only()
+                                        .icon(icons::solar_linear_icon(back_slug))
+                                        .accessibility_label(s.nav_back)
+                                        .tooltip(s.nav_back)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.navigate_back(cx);
+                                        })),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .gap_0p5()
+                                        .min_w_0()
+                                        .when(rtl, |this| this.items_end().text_right())
+                                        .child(
+                                            HeroBreadcrumbs::new()
+                                                .item(
+                                                    HeroBreadcrumbItem::new(
+                                                        "crumb-appearance-root",
+                                                        page.title(s),
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.select_appearance_subpage(None, cx);
+                                                    })),
+                                                )
+                                                .item(
+                                                    HeroBreadcrumbItem::new(
+                                                        "crumb-appearance-sub",
+                                                        sub.title(s),
+                                                    )
+                                                    .current(true),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(hero.muted)
+                                                .child(crate::i18n::rtl_text(
+                                                    sub.subtitle(s),
+                                                    rtl,
+                                                )),
+                                        ),
+                                )
+                                .into_any_element()
+                        } else {
                             v_flex()
                                 .gap_0p5()
                                 .min_w_0()
@@ -1428,15 +1567,16 @@ fn render_main_pane(
                                         .text_xl()
                                         .font_semibold()
                                         .text_color(hero.foreground)
-                                        .child(page.title(s)),
+                                        .child(crate::i18n::rtl_text(page.title(s), rtl)),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(hero.muted)
-                                        .child(page.subtitle(s)),
-                                ),
-                        )
+                                        .child(crate::i18n::rtl_text(page.subtitle(s), rtl)),
+                                )
+                                .into_any_element()
+                        })
                         .when_some(header_action, |this, btn| this.child(btn)),
                 ),
         )
@@ -1448,7 +1588,7 @@ fn render_main_pane(
                 .w_full()
                 .child(
                     v_flex()
-                        .id(("page-scroll", page as usize))
+                        .id(("page-scroll", scroll_slot))
                         .flex_1()
                         .min_h_0()
                         .w_full()
@@ -1465,12 +1605,28 @@ fn render_main_pane(
                                 .when_some(ready_banner_el, |col, banner| col.child(banner))
                                 .child(page_body);
                             if !reduce_motion {
+                                let duration_ms = if anim_dir == 0 {
+                                    200
+                                } else {
+                                    crate::ui_tweaks::SUBPAGE_TRANSITION_MS
+                                };
+                                let slide_sign = if rtl { -1.0_f32 } else { 1.0_f32 };
                                 page_container
                                     .with_animation(
                                         ElementId::NamedInteger("lynx-page-enter".into(), anim_epoch),
-                                        Animation::new(Duration::from_millis(200))
+                                        Animation::new(Duration::from_millis(duration_ms))
                                             .with_easing(HeroMotion::ease_out_fluid_fn()),
-                                        |this, delta| this.opacity(delta).mt(px(6.0 * (1.0 - delta))),
+                                        move |this, delta| {
+                                            if anim_dir == 0 {
+                                                this.opacity(delta).mt(px(6.0 * (1.0 - delta)))
+                                            } else {
+                                                let dx = 12.0
+                                                    * f32::from(anim_dir)
+                                                    * slide_sign
+                                                    * (1.0 - delta);
+                                                this.relative().left(px(dx)).opacity(delta)
+                                            }
+                                        },
                                     )
                                     .into_any_element()
                             } else {
@@ -1485,7 +1641,7 @@ fn render_main_pane(
                 )
                 .child(
                     Scrollbar::vertical(&page_scroll)
-                        .id(("page-scrollbar", page as usize))
+                        .id(("page-scrollbar", scroll_slot))
                         .placement(if rtl {
                             ScrollbarPlacement::BottomLeft
                         } else {
@@ -1901,13 +2057,1029 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
         })
 }
 
-fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
+fn appearance_menu_theme_desc(
+    menu_theme: crate::config::MenuTheme,
+    s: &'static Strings,
+) -> &'static str {
+    match menu_theme {
+        crate::config::MenuTheme::Windows11 => s.menu_theme_windows11_desc,
+        crate::config::MenuTheme::Lynx => s.menu_theme_lynx_desc,
+        crate::config::MenuTheme::LiquidGlass => s.menu_theme_liquid_glass_desc,
+        crate::config::MenuTheme::SpatialUi => s.menu_theme_spatial_ui_desc,
+        crate::config::MenuTheme::Material3Expressive => s.menu_theme_material3_desc,
+        crate::config::MenuTheme::BentoGrid => s.menu_theme_bento_grid_desc,
+        crate::config::MenuTheme::Minimalist => s.menu_theme_minimalist_desc,
+        crate::config::MenuTheme::TerminalMono => s.menu_theme_terminal_mono_desc,
+    }
+}
+
+fn solar_style_label(style: crate::config::SolarIconStyle, s: &'static Strings) -> &'static str {
+    match style {
+        crate::config::SolarIconStyle::Bold => s.solar_style_bold,
+        crate::config::SolarIconStyle::BoldDuotone => s.solar_style_bold_duotone,
+        crate::config::SolarIconStyle::Linear => s.solar_style_linear,
+        crate::config::SolarIconStyle::LineDuotone => s.solar_style_line_duotone,
+    }
+}
+
+fn appearance_icons_summary(
+    pack: crate::config::IconPack,
+    solar_style: crate::config::SolarIconStyle,
+    s: &'static Strings,
+) -> String {
+    match pack {
+        crate::config::IconPack::Solar => format!("Solar · {}", solar_style_label(solar_style, s)),
+        _ => pack.display_label(s).to_string(),
+    }
+}
+
+fn appearance_layout_summary(
+    density: registry::MenuDensity,
+    animation: crate::config::MenuAnimation,
+    speed: crate::config::AnimationSpeed,
+    s: &'static Strings,
+) -> String {
+    let density_label = match density {
+        registry::MenuDensity::Standard => s.density_standard,
+        registry::MenuDensity::Compact => s.density_compact,
+    };
+    let anim_label = match animation {
+        crate::config::MenuAnimation::None => s.anim_none,
+        crate::config::MenuAnimation::Windows => s.anim_windows,
+        crate::config::MenuAnimation::Fade => s.anim_fade,
+        crate::config::MenuAnimation::Slide => s.anim_slide,
+        crate::config::MenuAnimation::Staggered => s.anim_staggered,
+    };
+    if animation == crate::config::MenuAnimation::None {
+        format!("{density_label} · {anim_label}")
+    } else {
+        let speed_label = match speed {
+            crate::config::AnimationSpeed::Snappy => s.speed_snappy,
+            crate::config::AnimationSpeed::Smooth => s.speed_smooth,
+            crate::config::AnimationSpeed::Relaxed => s.speed_relaxed,
+        };
+        format!("{density_label} · {anim_label} · {speed_label}")
+    }
+}
+
+fn nav_setting_row(
+    id: impl Into<ElementId>,
+    icon_slug: &'static str,
+    title: &'static str,
+    description: impl Into<SharedString>,
+    trailing: Option<AnyElement>,
+    round_top: bool,
+    round_bottom: bool,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let id = id.into();
+    let (tokens, focus_ring_enabled, rtl) = {
+        let theme = cx.theme();
+        (
+            HeroTokens::for_theme(theme),
+            theme.focus_ring,
+            gpui_kit::base::LayoutDirection::global(cx).is_rtl(),
+        )
+    };
+    let hover_state = window.use_keyed_state((id.clone(), "nav-row-hover"), cx, |_, _| false);
+    let focus_handle = window
+        .use_keyed_state((id.clone(), "nav-row-focus"), cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone();
+    let is_hovered = *hover_state.read(cx);
+    let focus_visible =
+        focus_ring_enabled && focus_handle.is_focused(window) && window.last_input_was_keyboard();
+
+    let bg = HeroMotion::transition_color(
+        (id.clone(), "nav-row-bg"),
+        HeroDisclosure::trigger_bg(&tokens, is_hovered),
+        HeroMotion::color_smooth(120),
+        window,
+        cx,
+    );
+    let chevron_slug = if rtl {
+        "alt-arrow-left"
+    } else {
+        "alt-arrow-right"
+    };
+    let card_radius = px(crate::ui_tweaks::SETTINGS_CARD_RADIUS_PX);
+    let desc_text: SharedString = description.into();
+
+    BaseButton::new(id)
+        .track_focus(&focus_handle)
+        .accessibility_label(title)
+        .w_full()
+        .flex()
+        .flex_row_dir(cx)
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .px_4()
+        .py_3()
+        .bg(bg)
+        .when(round_top, |this| {
+            this.rounded_tl(card_radius).rounded_tr(card_radius)
+        })
+        .when(round_bottom, |this| {
+            this.rounded_bl(card_radius).rounded_br(card_radius)
+        })
+        .when(focus_visible, |this| {
+            this.shadow(tokens.focus_ring_shadows())
+        })
+        .on_hover(move |hovered, _, cx| {
+            hover_state.update(cx, |s, cx| {
+                if *s != *hovered {
+                    *s = *hovered;
+                    cx.notify();
+                }
+            });
+        })
+        .on_click(on_click)
+        .child(
+            h_flex()
+                .flex_row_dir(cx)
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_3()
+                .child(setting_icon_badge(
+                    icons::solar_linear_icon(icon_slug),
+                    false,
+                    cx.theme(),
+                ))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .when(rtl, |this| this.items_end().text_right())
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(tokens.foreground)
+                                .child(crate::i18n::rtl_text(title, rtl)),
+                        )
+                        .when(!desc_text.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .line_height(relative(1.45))
+                                    .text_color(tokens.muted)
+                                    .child(crate::i18n::rtl_text(desc_text, rtl)),
+                            )
+                        }),
+                ),
+        )
+        .child(
+            h_flex()
+                .flex_row_dir(cx)
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .when_some(trailing, |this, el| this.child(el))
+                .child(
+                    icons::solar_linear_icon(chevron_slug)
+                        .size(px(15.))
+                        .flex_shrink_0()
+                        .text_color(if is_hovered {
+                            tokens.foreground
+                        } else {
+                            tokens.muted
+                        }),
+                ),
+        )
+        .into_any_element()
+}
+
+fn color_theme_swatch_thumb(pref: registry::ThemePreference, theme: &Theme) -> AnyElement {
+    let light = HeroTokens::light();
+    let dark = HeroTokens::dark();
+    let hero = HeroTokens::for_theme(theme);
+    let dot = |color: Hsla| div().size(px(2.5)).rounded_full().bg(color);
+
+    let inner = match pref {
+        registry::ThemePreference::Light => div()
+            .size_full()
+            .rounded(px(5.))
+            .bg(light.surface)
+            .p(px(4.))
+            .flex()
+            .items_start()
+            .gap(px(2.))
+            .child(dot(light.muted.opacity(0.65)))
+            .child(dot(light.muted.opacity(0.45)))
+            .child(dot(light.muted.opacity(0.30)))
+            .into_any_element(),
+        registry::ThemePreference::Dark => div()
+            .size_full()
+            .rounded(px(5.))
+            .bg(dark.background)
+            .p(px(4.))
+            .flex()
+            .items_start()
+            .gap(px(2.))
+            .child(dot(dark.muted.opacity(0.80)))
+            .child(dot(dark.muted.opacity(0.50)))
+            .child(dot(dark.muted.opacity(0.35)))
+            .into_any_element(),
+        registry::ThemePreference::System => h_flex()
+            .size_full()
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .rounded_tl(px(5.))
+                    .rounded_bl(px(5.))
+                    .bg(light.surface)
+                    .p(px(4.))
+                    .flex()
+                    .items_start()
+                    .gap(px(2.))
+                    .child(dot(light.muted.opacity(0.70)))
+                    .child(dot(light.muted.opacity(0.45))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .rounded_tr(px(5.))
+                    .rounded_br(px(5.))
+                    .bg(dark.background),
+            )
+            .into_any_element(),
+    };
+
+    div()
+        .w(px(28.))
+        .h(px(20.))
+        .flex_shrink_0()
+        .rounded(px(5.))
+        .border_1()
+        .border_color(hero.border_secondary.opacity(if theme.is_dark() { 0.9 } else { 0.85 }))
+        .child(inner)
+        .into_any_element()
+}
+
+fn preview_hotkey_label(
+    label: &'static str,
+    mnemonic: char,
+    style: crate::config::HotkeyHintStyle,
+    accent: Hsla,
+    rtl: bool,
+) -> AnyElement {
+    let display = crate::i18n::rtl_text(label, rtl);
+    match style {
+        crate::config::HotkeyHintStyle::Underline | crate::config::HotkeyHintStyle::Accent => {
+            let text_str = display.to_string();
+            let hit = text_str
+                .char_indices()
+                .find(|&(_, c)| c.eq_ignore_ascii_case(&mnemonic))
+                .or_else(|| {
+                    text_str
+                        .char_indices()
+                        .find(|&(_, c)| !matches!(c, '\u{202B}' | '\u{202C}') && !c.is_whitespace())
+                });
+            if let Some((start, ch)) = hit {
+                let range = start..(start + ch.len_utf8());
+                let hl = if style == crate::config::HotkeyHintStyle::Underline {
+                    HighlightStyle {
+                        underline: Some(UnderlineStyle {
+                            thickness: px(1.),
+                            color: None,
+                            wavy: false,
+                        }),
+                        ..Default::default()
+                    }
+                } else {
+                    HighlightStyle {
+                        color: Some(accent),
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        ..Default::default()
+                    }
+                };
+                StyledText::new(display)
+                    .with_highlights([(range, hl)])
+                    .into_any_element()
+            } else {
+                div().child(display).into_any_element()
+            }
+        }
+        crate::config::HotkeyHintStyle::Off | crate::config::HotkeyHintStyle::Keycaps => {
+            div().child(display).into_any_element()
+        }
+    }
+}
+
+fn render_menu_preview(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> AnyElement {
     let theme = cx.theme();
+    let is_dark = theme.is_dark();
     let hero = HeroTokens::for_theme(theme);
     let s = app.language.strings();
     let rtl = app.is_rtl();
+    let compact = app.menu_density.is_compact();
+    let menu_theme = app.menu_theme;
+    let (surface_accent, effective_accent) = if app.adapt_accent {
+        let to_hsla = |(r, g, b): (u8, u8, u8)| {
+            Hsla::from(Rgba {
+                r: f32::from(r) / 255.0,
+                g: f32::from(g) / 255.0,
+                b: f32::from(b) / 255.0,
+                a: 1.0,
+            })
+        };
+        app.diagnostics
+            .accent_palette
+            .map(|p| {
+                let glass_tint = to_hsla(if is_dark { p.dark } else { p.light });
+                let fg_accent = to_hsla(if is_dark { p.hint_light } else { p.hint_dark });
+                (glass_tint, fg_accent)
+            })
+            .unwrap_or((hero.accent, hero.accent))
+    } else {
+        (hero.accent, hero.accent)
+    };
+    let solar_secondary = crate::icons::resolve_solar_duotone_secondary(
+        app.solar_duotone_color,
+        app.solar_duotone_custom_color,
+        app.diagnostics.accent_palette,
+        is_dark,
+        theme.primary,
+    );
+
+    let opacity_alpha = if menu_theme.supports_menu_opacity() {
+        (0.55 + 0.45 * (f32::from(app.menu_opacity.min(100)) / 100.0)).clamp(0.55, 1.0)
+    } else {
+        1.0
+    };
+
+    let (menu_radius, item_radius, menu_bg, menu_border, hover_bg, hover_rim, divider_bg, shadows) =
+        match menu_theme {
+            crate::config::MenuTheme::Windows11 => {
+                let base = if is_dark {
+                    hero.surface
+                } else {
+                    hero.overlay
+                };
+                let bg = if app.adapt_accent {
+                    crate::heroui::tokens::mix_weighted(base, 88.0, surface_accent, 12.0)
+                } else {
+                    base
+                }
+                .opacity(opacity_alpha);
+                (
+                    px(8.),
+                    px(4.),
+                    bg,
+                    hero.border_secondary.opacity(if is_dark { 0.85 } else { 0.90 }),
+                    hero.foreground.opacity(if is_dark { 0.08 } else { 0.06 }),
+                    None,
+                    hero.separator.opacity(0.65),
+                    hero.overlay_shadow(),
+                )
+            }
+            crate::config::MenuTheme::Lynx => {
+                let base = hero.overlay;
+                let bg = if app.adapt_accent {
+                    crate::heroui::tokens::mix_weighted(base, 90.0, surface_accent, 10.0)
+                } else {
+                    base
+                }
+                .opacity(opacity_alpha);
+                (
+                    px(14.),
+                    px(8.),
+                    bg,
+                    hero.border.opacity(0.90),
+                    effective_accent.opacity(if is_dark { 0.20 } else { 0.14 }),
+                    Some(effective_accent.opacity(if is_dark { 0.32 } else { 0.24 })),
+                    hero.separator.opacity(0.55),
+                    hero.overlay_shadow(),
+                )
+            }
+            crate::config::MenuTheme::LiquidGlass => {
+                let base = if is_dark {
+                    hero.surface_secondary
+                } else {
+                    hero.overlay
+                };
+                let bg = if app.adapt_accent {
+                    crate::heroui::tokens::mix_weighted(base, 84.0, surface_accent, 16.0)
+                } else {
+                    base
+                }
+                .opacity((opacity_alpha * 0.84).clamp(0.45, 0.92));
+                (
+                    px(16.),
+                    px(10.),
+                    bg,
+                    if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.26)
+                    } else {
+                        hsla(0.0, 0.0, 1.0, 0.92)
+                    },
+                    if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.14)
+                    } else {
+                        hsla(0.0, 0.0, 0.10, 0.08)
+                    },
+                    Some(if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.24)
+                    } else {
+                        hsla(0.0, 0.0, 1.0, 0.85)
+                    }),
+                    hero.foreground.opacity(0.12),
+                    vec![
+                        BoxShadow::new(px(0.), px(8.), hsla(0., 0., 0., if is_dark { 0.42 } else { 0.14 }))
+                            .blur_radius(px(14.)),
+                    ],
+                )
+            }
+            crate::config::MenuTheme::SpatialUi => {
+                let base = if is_dark {
+                    hero.surface_tertiary
+                } else {
+                    hero.overlay
+                };
+                let bg = base.opacity((opacity_alpha * 0.80).clamp(0.42, 0.88));
+                (
+                    px(18.),
+                    px(12.),
+                    bg,
+                    if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.20)
+                    } else {
+                        hero.border_secondary.opacity(0.75)
+                    },
+                    if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.12)
+                    } else {
+                        hero.foreground.opacity(0.07)
+                    },
+                    Some(hero.foreground.opacity(if is_dark { 0.16 } else { 0.10 })),
+                    hero.foreground.opacity(0.10),
+                    vec![
+                        BoxShadow::new(px(0.), px(10.), hsla(0., 0., 0., if is_dark { 0.45 } else { 0.16 }))
+                            .blur_radius(px(16.)),
+                    ],
+                )
+            }
+            crate::config::MenuTheme::Material3Expressive => {
+                let bg = crate::heroui::tokens::mix_weighted(
+                    hero.surface,
+                    if is_dark { 86.0 } else { 91.0 },
+                    effective_accent,
+                    if is_dark { 14.0 } else { 9.0 },
+                );
+                (
+                    px(18.),
+                    px(999.),
+                    bg,
+                    effective_accent.opacity(if is_dark { 0.28 } else { 0.22 }),
+                    effective_accent.opacity(if is_dark { 0.24 } else { 0.16 }),
+                    None,
+                    effective_accent.opacity(0.28),
+                    hero.overlay_shadow(),
+                )
+            }
+            crate::config::MenuTheme::BentoGrid => {
+                let tray = if is_dark {
+                    hero.background
+                } else {
+                    hero.default
+                };
+                (
+                    px(14.),
+                    px(7.),
+                    tray,
+                    hero.border_secondary.opacity(0.80),
+                    effective_accent.opacity(if is_dark { 0.16 } else { 0.12 }),
+                    Some(effective_accent.opacity(0.26)),
+                    hero.separator.opacity(0.0),
+                    hero.overlay_shadow(),
+                )
+            }
+            crate::config::MenuTheme::Minimalist => {
+                let bg = if is_dark {
+                    hsla(0.0, 0.0, 0.07, 1.0)
+                } else {
+                    hsla(0.0, 0.0, 1.0, 1.0)
+                };
+                (
+                    px(6.),
+                    px(4.),
+                    bg,
+                    hero.border_secondary,
+                    hero.foreground.opacity(if is_dark { 0.09 } else { 0.06 }),
+                    None,
+                    hero.border,
+                    vec![
+                        BoxShadow::new(px(0.), px(4.), hsla(0., 0., 0., if is_dark { 0.30 } else { 0.08 }))
+                            .blur_radius(px(8.)),
+                    ],
+                )
+            }
+            crate::config::MenuTheme::TerminalMono => {
+                let bg = if is_dark {
+                    hsla(0.0, 0.0, 0.05, 1.0)
+                } else {
+                    hsla(0.0, 0.0, 0.98, 1.0)
+                };
+                (
+                    px(0.),
+                    px(0.),
+                    bg,
+                    hero.foreground.opacity(if is_dark { 0.50 } else { 0.55 }),
+                    effective_accent.opacity(if is_dark { 0.22 } else { 0.15 }),
+                    Some(effective_accent.opacity(0.70)),
+                    hero.foreground.opacity(0.30),
+                    vec![BoxShadow::new(
+                        px(4.),
+                        px(4.),
+                        hsla(0., 0., 0., if is_dark { 0.55 } else { 0.22 }),
+                    )
+                    .blur_radius(px(0.))],
+                )
+            }
+        };
+
+    let quick_actions: [(icons::MenuIconKind, &'static str); 5] = [
+        (icons::MenuIconKind::Scissors, s.preview_cut),
+        (icons::MenuIconKind::Copy, s.preview_copy),
+        (icons::MenuIconKind::ClipboardPaste, s.preview_paste),
+        (icons::MenuIconKind::TextCursorInput, s.preview_rename),
+        (icons::MenuIconKind::Trash, s.preview_delete),
+    ];
+
+    let quick_bar = h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap_1()
+        .px_1()
+        .py(if compact { px(3.) } else { px(4.) })
+        .when(rtl, |this| this.flex_row_reverse())
+        .children(quick_actions.into_iter().map(|(kind, label)| {
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .justify_center()
+                .gap(px(2.))
+                .py(if compact { px(3.) } else { px(4.) })
+                .rounded(item_radius)
+                .child(icons::render_menu_icon(
+                    kind,
+                    app.icon_pack,
+                    app.solar_icon_style,
+                    px(if compact { 13. } else { 14. }),
+                    hero.foreground,
+                    solar_secondary,
+                    cx,
+                ))
+                .when(!app.quick_bar_icon_only, |this| {
+                    this.child(
+                        div()
+                            .w_full()
+                            .truncate()
+                            .text_center()
+                            .text_size(px(9.5))
+                            .line_height(relative(1.25))
+                            .text_color(hero.muted)
+                            .child(crate::i18n::rtl_text(label, rtl)),
+                    )
+                })
+        }));
+
+    let preview_rows: [(icons::MenuIconKind, &'static str, char, bool); 3] = [
+        (icons::MenuIconKind::SquareArrowOutUpRight, s.preview_open, 'O', false),
+        (icons::MenuIconKind::SquareTerminal, s.preview_open_terminal, 'T', true),
+        (icons::MenuIconKind::SlidersHorizontal, s.preview_properties, 'P', false),
+    ];
+
+    let row_pad_y = if compact { px(3.) } else { px(5.) };
+    let row_font_px = if compact { px(11.5) } else { px(12.5) };
+    let is_terminal = menu_theme == crate::config::MenuTheme::TerminalMono;
+
+    let items_list = v_flex()
+        .w_full()
+        .gap(px(2.))
+        .children(preview_rows.into_iter().map(|(kind, label, mnemonic, active)| {
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_2p5()
+                .py(row_pad_y)
+                .rounded(item_radius)
+                .when(active, |this| {
+                    this.bg(hover_bg)
+                        .when_some(hover_rim, |r, rim| r.border_1().border_color(rim))
+                })
+                .when(rtl, |this| this.flex_row_reverse())
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap_2()
+                        .when(rtl, |this| this.flex_row_reverse())
+                        .child(icons::render_menu_icon(
+                            kind,
+                            app.icon_pack,
+                            app.solar_icon_style,
+                            px(if compact { 13. } else { 14. }),
+                            if active {
+                                hero.foreground
+                            } else {
+                                hero.foreground.opacity(0.88)
+                            },
+                            solar_secondary,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(row_font_px)
+                                .line_height(relative(1.35))
+                                .text_color(hero.foreground)
+                                .when(rtl, |this| this.text_right())
+                                .child(preview_hotkey_label(
+                                    label,
+                                    mnemonic,
+                                    app.hotkey_hint_style,
+                                    effective_accent,
+                                    rtl,
+                                )),
+                        ),
+                )
+                .when(
+                    app.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps,
+                    |this| {
+                        this.child(
+                            HeroKbd::label(mnemonic.to_string())
+                                .h(px(18.))
+                                .min_w(px(18.))
+                                .px(px(5.))
+                                .text_size(px(10.5))
+                                .border_1()
+                                .border_color(
+                                    hero.foreground.opacity(if is_dark { 0.16 } else { 0.12 }),
+                                )
+                                .when(is_terminal, |k| k.rounded(px(0.))),
+                        )
+                    },
+                )
+        }));
+
+    let menu_card = if menu_theme == crate::config::MenuTheme::BentoGrid {
+        let bento_tile_bg = if is_dark { hero.surface } else { hero.overlay };
+        let bento_tile_border = hero.border.opacity(0.75);
+        v_flex()
+            .w(px(248.))
+            .p_1p5()
+            .gap_1p5()
+            .rounded(menu_radius)
+            .bg(menu_bg)
+            .border_1()
+            .border_color(menu_border)
+            .shadow(shadows)
+            .child(
+                div()
+                    .w_full()
+                    .rounded(px(10.))
+                    .bg(bento_tile_bg)
+                    .border_1()
+                    .border_color(bento_tile_border)
+                    .p_1()
+                    .child(quick_bar),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .rounded(px(10.))
+                    .bg(bento_tile_bg)
+                    .border_1()
+                    .border_color(bento_tile_border)
+                    .p_1()
+                    .child(items_list),
+            )
+            .into_any_element()
+    } else {
+        let divider = match menu_theme {
+            crate::config::MenuTheme::Material3Expressive => div()
+                .mx(px(18.))
+                .h(px(2.))
+                .my_1()
+                .rounded_full()
+                .bg(divider_bg),
+            crate::config::MenuTheme::Lynx
+            | crate::config::MenuTheme::LiquidGlass
+            | crate::config::MenuTheme::SpatialUi => div()
+                .mx(px(10.))
+                .h(px(1.))
+                .my_1()
+                .rounded_full()
+                .bg(divider_bg),
+            _ => div().w_full().h(px(1.)).my_1().bg(divider_bg),
+        };
+        v_flex()
+            .w(px(248.))
+            .p_1p5()
+            .rounded(menu_radius)
+            .bg(menu_bg)
+            .border_1()
+            .border_color(menu_border)
+            .shadow(shadows)
+            .when(is_terminal, |this| {
+                this.font_family(theme.mono_font_family.clone())
+            })
+            .child(quick_bar)
+            .child(divider)
+            .child(items_list)
+            .into_any_element()
+    };
+
+    let stage_bg = if is_dark {
+        hero.surface_secondary
+            .opacity(scaled_surface_opacity(app.window_opacity, 0.72))
+    } else {
+        hero.default
+            .opacity(scaled_surface_opacity(app.window_opacity, 0.42))
+    };
+
+    div()
+        .relative()
+        .w_full()
+        .min_h(px(136.))
+        .px_5()
+        .py_3p5()
+        .rounded(px(crate::ui_tweaks::SETTINGS_CARD_RADIUS_PX))
+        .bg(stage_bg)
+        .border_1()
+        .border_color(hero.border.opacity(crate::ui_tweaks::SETTINGS_BORDER_OPACITY))
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(menu_card)
+        .into_any_element()
+}
+
+fn menu_theme_mini_thumb(
+    menu_theme: crate::config::MenuTheme,
+    theme: &Theme,
+    accent: Hsla,
+) -> AnyElement {
+    let is_dark = theme.is_dark();
+    let hero = HeroTokens::for_theme(theme);
+    let stage_bg = if is_dark {
+        hero.background.opacity(0.68)
+    } else {
+        hero.default.opacity(0.55)
+    };
+    let bar = |w_px: f32, color: Hsla| div().w(px(w_px)).h(px(3.)).rounded_full().bg(color);
+
+    let miniature = match menu_theme {
+        crate::config::MenuTheme::BentoGrid => {
+            let tile_bg = if is_dark { hero.surface } else { hero.overlay };
+            v_flex()
+                .w(px(86.))
+                .p(px(3.))
+                .gap(px(3.))
+                .rounded(px(8.))
+                .bg(if is_dark { hero.background } else { hero.default })
+                .border_1()
+                .border_color(hero.border_secondary.opacity(0.8))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .px(px(5.))
+                        .py(px(3.))
+                        .rounded(px(5.))
+                        .bg(tile_bg)
+                        .border_1()
+                        .border_color(hero.border.opacity(0.65))
+                        .child(div().size(px(4.)).rounded_full().bg(hero.muted))
+                        .child(div().size(px(4.)).rounded_full().bg(hero.muted))
+                        .child(div().size(px(4.)).rounded_full().bg(hero.muted))
+                        .child(div().size(px(4.)).rounded_full().bg(hero.muted)),
+                )
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(3.))
+                        .p(px(4.))
+                        .rounded(px(5.))
+                        .bg(tile_bg)
+                        .border_1()
+                        .border_color(hero.border.opacity(0.65))
+                        .child(bar(44., hero.foreground.opacity(0.65)))
+                        .child(bar(34., accent.opacity(0.80))),
+                )
+                .into_any_element()
+        }
+        crate::config::MenuTheme::TerminalMono => {
+            let surface = if is_dark {
+                hsla(0.0, 0.0, 0.05, 1.0)
+            } else {
+                hsla(0.0, 0.0, 0.98, 1.0)
+            };
+            v_flex()
+                .w(px(86.))
+                .p(px(5.))
+                .gap(px(4.))
+                .rounded(px(0.))
+                .bg(surface)
+                .border_1()
+                .border_color(hero.foreground.opacity(0.55))
+                .shadow(vec![BoxShadow::new(
+                    px(3.),
+                    px(3.),
+                    hsla(0.0, 0.0, 0.0, if is_dark { 0.55 } else { 0.20 }),
+                )
+                .blur_radius(px(0.))])
+                .child(
+                    div()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(px(9.))
+                        .line_height(relative(1.0))
+                        .text_color(accent)
+                        .child(">_ OPEN"),
+                )
+                .child(div().w_full().h(px(1.)).bg(hero.foreground.opacity(0.28)))
+                .child(div().w(px(48.)).h(px(3.)).bg(hero.foreground.opacity(0.55)))
+                .into_any_element()
+        }
+        _ => {
+            let (radius, bg, border, active_bg, active_radius) = match menu_theme {
+                crate::config::MenuTheme::Windows11 => (
+                    px(6.),
+                    if is_dark { hero.surface } else { hero.overlay },
+                    hero.border_secondary.opacity(0.85),
+                    hero.foreground.opacity(0.10),
+                    px(3.),
+                ),
+                crate::config::MenuTheme::Lynx => (
+                    px(9.),
+                    hero.overlay,
+                    hero.border,
+                    accent.opacity(0.24),
+                    px(5.),
+                ),
+                crate::config::MenuTheme::LiquidGlass => (
+                    px(11.),
+                    if is_dark {
+                        hero.surface_secondary.opacity(0.85)
+                    } else {
+                        hero.overlay.opacity(0.85)
+                    },
+                    if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.34)
+                    } else {
+                        hsla(0.0, 0.0, 1.0, 0.95)
+                    },
+                    if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.18)
+                    } else {
+                        hero.foreground.opacity(0.10)
+                    },
+                    px(6.),
+                ),
+                crate::config::MenuTheme::SpatialUi => (
+                    px(12.),
+                    if is_dark {
+                        hero.surface_tertiary.opacity(0.82)
+                    } else {
+                        hero.overlay.opacity(0.88)
+                    },
+                    if is_dark {
+                        hsla(0.0, 0.0, 1.0, 0.22)
+                    } else {
+                        hero.border_secondary.opacity(0.75)
+                    },
+                    hero.foreground.opacity(0.12),
+                    px(8.),
+                ),
+                crate::config::MenuTheme::Material3Expressive => (
+                    px(11.),
+                    crate::heroui::tokens::mix_weighted(
+                        hero.surface,
+                        if is_dark { 84.0 } else { 90.0 },
+                        accent,
+                        if is_dark { 16.0 } else { 10.0 },
+                    ),
+                    accent.opacity(0.28),
+                    accent.opacity(0.26),
+                    px(999.),
+                ),
+                crate::config::MenuTheme::Minimalist => (
+                    px(4.),
+                    if is_dark {
+                        hsla(0.0, 0.0, 0.07, 1.0)
+                    } else {
+                        hsla(0.0, 0.0, 1.0, 1.0)
+                    },
+                    hero.border_secondary,
+                    hero.foreground.opacity(0.10),
+                    px(3.),
+                ),
+                crate::config::MenuTheme::BentoGrid | crate::config::MenuTheme::TerminalMono => {
+                    unreachable!()
+                }
+            };
+            v_flex()
+                .w(px(86.))
+                .p(px(5.))
+                .gap(px(3.))
+                .rounded(radius)
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .px(px(3.))
+                        .pb(px(2.))
+                        .child(div().size(px(4.)).rounded_full().bg(hero.muted))
+                        .child(div().size(px(4.)).rounded_full().bg(hero.muted))
+                        .child(div().size(px(4.)).rounded_full().bg(hero.muted))
+                        .child(div().size(px(4.)).rounded_full().bg(hero.muted)),
+                )
+                .child(div().w_full().h(px(1.)).bg(hero.separator.opacity(0.55)))
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(4.))
+                        .py(px(3.))
+                        .rounded(active_radius)
+                        .bg(active_bg)
+                        .child(bar(44., hero.foreground.opacity(0.75))),
+                )
+                .child(
+                    div()
+                        .px(px(4.))
+                        .child(bar(34., hero.muted.opacity(0.75))),
+                )
+                .into_any_element()
+        }
+    };
+
+    div()
+        .w_full()
+        .h(px(68.))
+        .rounded(hero.radius.lg)
+        .bg(stage_bg)
+        .border_1()
+        .border_color(hero.border.opacity(0.45))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(miniature)
+        .into_any_element()
+}
+
+fn render_appearance_page(
+    app: &LynxMenuApp,
+    window: &mut Window,
+    cx: &mut Context<LynxMenuApp>,
+) -> AnyElement {
+    match app.appearance_subpage {
+        None => render_appearance_root(app, window, cx),
+        Some(AppearanceSubPage::MenuTheme) => render_appearance_menu_theme_subpage(app, cx),
+        Some(AppearanceSubPage::Icons) => render_appearance_icons_subpage(app, cx),
+        Some(AppearanceSubPage::LayoutMotion) => render_appearance_layout_motion_subpage(app, cx),
+    }
+}
+
+fn render_appearance_root(
+    app: &LynxMenuApp,
+    window: &mut Window,
+    cx: &mut Context<LynxMenuApp>,
+) -> AnyElement {
+    let s = app.language.strings();
+    let rtl = app.is_rtl();
+    let (hero, is_dark, theme_primary, card_alpha) = {
+        let theme = cx.theme();
+        (
+            HeroTokens::for_theme(theme),
+            theme.is_dark(),
+            theme.primary,
+            card_surface_alpha(theme, app.window_opacity),
+        )
+    };
     let accent_swatch = app.diagnostics.accent_palette.map(|p| {
-        let (r, g, b) = if theme.is_dark() { p.dark } else { p.light };
+        let (r, g, b) = if is_dark { p.dark } else { p.light };
         // Audited data color: directly displays the user's Windows AccentPalette stop.
         Rgba {
             r: f32::from(r) / 255.0,
@@ -1916,613 +3088,794 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
             a: 1.0,
         }
     });
+    let solar_secondary = crate::icons::resolve_solar_duotone_secondary(
+        app.solar_duotone_color,
+        app.solar_duotone_custom_color,
+        app.diagnostics.accent_palette,
+        is_dark,
+        theme_primary,
+    );
 
-    v_flex()
-        .w_full()
-        .gap_6()
-        .child(settings_card(
-            s.card_theme_glass,
-            {
-                let mut rows = vec![
-                    setting_row(
-                        s.color_theme_title,
-                        s.color_theme_desc,
-                    HeroTabs::new("theme-mode")
-                        .compact(true)
-                        .child(
-                            HeroTabItem::new("theme-system", s.theme_system)
-                                .selected(app.theme_pref == registry::ThemePreference::System),
-                        )
-                        .child(
-                            HeroTabItem::new("theme-light", s.theme_light)
-                                .selected(app.theme_pref == registry::ThemePreference::Light),
-                        )
-                        .child(
-                            HeroTabItem::new("theme-dark", s.theme_dark)
-                                .selected(app.theme_pref == registry::ThemePreference::Dark),
-                        )
-                        .on_select(cx.listener(|this, idx, window, cx| {
-                            let pref = match idx {
-                                0 => registry::ThemePreference::System,
-                                1 => registry::ThemePreference::Light,
-                                2 => registry::ThemePreference::Dark,
-                                _ => return,
-                            };
-                            this.set_theme_preference(pref, window, cx);
-                        })),
-                    theme,
-                    rtl,
+    let mini_icons_preview = h_flex()
+        .items_center()
+        .gap_1p5()
+        .when(rtl, |this| this.flex_row_reverse())
+        .children(
+            [
+                icons::MenuIconKind::Scissors,
+                icons::MenuIconKind::Copy,
+                icons::MenuIconKind::FolderPlus,
+                icons::MenuIconKind::Wrench,
+            ]
+            .into_iter()
+            .map(|kind| {
+                icons::render_menu_icon(
+                    kind,
+                    app.icon_pack,
+                    app.solar_icon_style,
+                    px(14.),
+                    hero.muted,
+                    solar_secondary,
+                    cx,
                 )
-                .into_any_element(),
-                setting_row(
-                    s.menu_theme_title,
-                    s.menu_theme_desc,
-                    HeroSelect::new(&app.menu_theme_select)
-                        .w(rems(13.5))
-                        .menu_max_h(px(350.)),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
-                {
-                    let presets = crate::ui_tweaks::DEFAULT_PRESET_COLORS;
-                    let selected_custom_accent = app.adapt_accent_custom_color;
-                    let is_custom_non_preset = selected_custom_accent
-                        .is_some_and(|rgb| !presets.contains(&rgb));
-                    let system_accent_dot = registry::windows_accent_palette().map(|p| {
-                        let (r, g, b) = if theme.is_dark() { p.dark } else { p.light };
-                        Rgba {
-                            r: f32::from(r) / 255.0,
-                            g: f32::from(g) / 255.0,
-                            b: f32::from(b) / 255.0,
-                            a: 1.0,
-                        }
-                    });
-                    v_flex()
-                        .w_full()
-                        .gap_3()
-                        .child(setting_row(
-                            s.adapt_accent_title,
-                            s.adapt_accent_desc,
-                            h_flex()
-                                .gap_2p5()
-                                .items_center()
-                                .when(rtl, |this| this.flex_row_reverse())
-                                .when_some(accent_swatch, |this, swatch| {
-                                    this.child(
-                                        div()
-                                            .size_4()
-                                            .rounded_full()
-                                            .bg(swatch)
-                                            .border_1()
-                                            .border_color(hero.border)
-                                            .when(!app.adapt_accent, |s| s.opacity(0.45)),
-                                    )
-                                })
-                                .child(
-                                    HeroSwitch::new("adapt-accent")
-                                        .checked(app.adapt_accent)
-                                        .on_change(cx.listener(|this, next, _, cx| {
-                                            this.toggle_adapt_accent(*next, cx);
-                                        })),
-                                ),
-                            theme,
-                            rtl,
-                        ))
-                        .when(app.adapt_accent, |this| {
-                            this.child(
-                                h_flex()
-                                    .w_full()
-                                    .flex_wrap()
-                                    .gap_2p5()
-                                    .items_center()
-                                    .justify_between()
-                                    .when(rtl, |this| this.flex_row_reverse())
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_medium()
-                                            .text_color(hero.muted)
-                                            .child(s.adapt_accent_color_label),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .flex_wrap()
-                                            .gap_2()
-                                            .items_center()
-                                            .when(rtl, |this| this.flex_row_reverse())
-                                            .child(
-                                                HeroButton::new("adapt-accent-system")
-                                                    .sm()
-                                                    .outline()
-                                                    .selected(selected_custom_accent.is_none())
-                                                    .when_some(system_accent_dot, |btn, dot| {
-                                                        btn.child(
-                                                            div()
-                                                                .size_3()
-                                                                .rounded_full()
-                                                                .bg(dot)
-                                                                .border_1()
-                                                                .border_color(hero.border),
-                                                        )
-                                                    })
-                                                    .label(s.adapt_accent_system)
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.set_adapt_accent_custom_color(None, cx);
-                                                    })),
-                                            )
-                                            .child(
-                                                HeroColorSwatchPicker::new("adapt-accent-swatches")
-                                                    .colors(presets)
-                                                    .selected(selected_custom_accent)
-                                                    .with_size(HeroSwatchSize::Sm)
-                                                    .on_change(cx.listener(
-                                                        |this, rgb, window, cx| {
-                                                            this.adapt_accent_picker.update(
-                                                                cx,
-                                                                |p, cx| p.set_color(*rgb, window, cx),
-                                                            );
-                                                            this.set_adapt_accent_custom_color(
-                                                                Some(*rgb),
-                                                                cx,
-                                                            );
-                                                        },
-                                                    ))
-                                                    .trailing(
-                                                        HeroColorPicker::new(
-                                                            "adapt-accent-picker",
-                                                            &app.adapt_accent_picker,
-                                                        )
-                                                        .presets(presets)
-                                                        .swatch_size(HeroSwatchSize::Sm)
-                                                        .trigger_label(s.color_custom)
-                                                        .hue_label(s.color_hue)
-                                                        .custom_active(is_custom_non_preset),
-                                                    ),
-                                            ),
-                                    ),
-                            )
-                        })
-                        .into_any_element()
-                },
-                setting_row(
-                    s.window_opacity_title,
-                    s.window_opacity_desc,
-                    opacity_slider_control(
-                        &app.window_opacity_slider,
-                        app.window_opacity,
+            }),
+        )
+        .into_any_element();
+
+    let menu_theme_value = div()
+        .max_w(rems(10.5))
+        .truncate()
+        .text_xs()
+        .font_medium()
+        .text_color(hero.muted)
+        .child(crate::i18n::rtl_text(app.menu_theme.display_label(s), rtl))
+        .into_any_element();
+
+    let menu_theme_nav = nav_setting_row(
+        "nav-appearance-menu-theme",
+        "palette",
+        s.menu_theme_title,
+        s.menu_theme_desc,
+        Some(menu_theme_value),
+        true,
+        false,
+        cx.listener(|this, _, _, cx| {
+            this.select_appearance_subpage(Some(AppearanceSubPage::MenuTheme), cx);
+        }),
+        window,
+        cx,
+    );
+    let icons_nav = nav_setting_row(
+        "nav-appearance-icons",
+        "paint-brush",
+        s.card_icons,
+        appearance_icons_summary(app.icon_pack, app.solar_icon_style, s),
+        Some(mini_icons_preview),
+        false,
+        false,
+        cx.listener(|this, _, _, cx| {
+            this.select_appearance_subpage(Some(AppearanceSubPage::Icons), cx);
+        }),
+        window,
+        cx,
+    );
+    let layout_nav = nav_setting_row(
+        "nav-appearance-layout-motion",
+        "tuning-2",
+        s.layout_motion_title,
+        appearance_layout_summary(app.menu_density, app.menu_animation, app.animation_speed, s),
+        None,
+        false,
+        true,
+        cx.listener(|this, _, _, cx| {
+            this.select_appearance_subpage(Some(AppearanceSubPage::LayoutMotion), cx);
+        }),
+        window,
+        cx,
+    );
+
+    let accent_reveal_t = transition(
+        "appearance-accent-swatches-reveal",
+        if app.adapt_accent { 1.0_f32 } else { 0.0_f32 },
+        HeroMotion::fluid(crate::ui_tweaks::DISCLOSURE_ANIM_MS),
+        window,
+        cx,
+    );
+
+    let preview_el = render_menu_preview(app, cx);
+    let theme = cx.theme();
+
+    let color_theme_section = section_block(
+        s.color_theme_title,
+        HeroRadioGroup::new("color-theme-cards")
+            .columns(3)
+            .child(
+                HeroRadioCard::new("theme-card-system", s.theme_system)
+                    .leading(color_theme_swatch_thumb(
+                        registry::ThemePreference::System,
                         theme,
-                        rtl,
+                    ))
+                    .selected(app.theme_pref == registry::ThemePreference::System)
+                    .surface_opacity(card_alpha)
+                    .px_2p5()
+                    .py_2p5()
+                    .on_select(cx.listener(|this, _, window, cx| {
+                        this.set_theme_preference(registry::ThemePreference::System, window, cx);
+                    })),
+            )
+            .child(
+                HeroRadioCard::new("theme-card-light", s.theme_light)
+                    .leading(color_theme_swatch_thumb(
+                        registry::ThemePreference::Light,
+                        theme,
+                    ))
+                    .selected(app.theme_pref == registry::ThemePreference::Light)
+                    .surface_opacity(card_alpha)
+                    .px_2p5()
+                    .py_2p5()
+                    .on_select(cx.listener(|this, _, window, cx| {
+                        this.set_theme_preference(registry::ThemePreference::Light, window, cx);
+                    })),
+            )
+            .child(
+                HeroRadioCard::new("theme-card-dark", s.theme_dark)
+                    .leading(color_theme_swatch_thumb(
+                        registry::ThemePreference::Dark,
+                        theme,
+                    ))
+                    .selected(app.theme_pref == registry::ThemePreference::Dark)
+                    .surface_opacity(card_alpha)
+                    .px_2p5()
+                    .py_2p5()
+                    .on_select(cx.listener(|this, _, window, cx| {
+                        this.set_theme_preference(registry::ThemePreference::Dark, window, cx);
+                    })),
+            ),
+        theme,
+        rtl,
+    );
+
+    let menu_style_card = section_block(
+        s.card_menu_style,
+        HeroCard::new()
+            .surface_opacity(card_alpha)
+            .flush_row(menu_theme_nav)
+            .flush_row(icons_nav)
+            .flush_row(layout_nav),
+        theme,
+        rtl,
+    );
+
+    let colors_glass_rows = {
+        let presets = crate::ui_tweaks::DEFAULT_PRESET_COLORS;
+        let selected_custom_accent = app.adapt_accent_custom_color;
+        let is_custom_non_preset =
+            selected_custom_accent.is_some_and(|rgb| !presets.contains(&rgb));
+        let system_accent_dot = registry::windows_accent_palette().map(|p| {
+            let (r, g, b) = if theme.is_dark() { p.dark } else { p.light };
+            Rgba {
+                r: f32::from(r) / 255.0,
+                g: f32::from(g) / 255.0,
+                b: f32::from(b) / 255.0,
+                a: 1.0,
+            }
+        });
+
+        let swatch_bar = h_flex()
+            .w_full()
+            .pt_3()
+            .when(!rtl, |d| d.pl(px(46.)))
+            .when(rtl, |d| d.pr(px(46.)))
+            .flex_wrap()
+            .gap_2p5()
+            .items_center()
+            .justify_between()
+            .when(rtl, |this| this.flex_row_reverse())
+            .child(
+                div()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(hero.muted)
+                    .child(crate::i18n::rtl_text(s.adapt_accent_color_label, rtl)),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .when(rtl, |this| this.flex_row_reverse())
+                    .child(
+                        HeroButton::new("adapt-accent-system")
+                            .sm()
+                            .outline()
+                            .selected(selected_custom_accent.is_none())
+                            .when_some(system_accent_dot, |btn, dot| {
+                                btn.child(
+                                    div()
+                                        .size_3()
+                                        .rounded_full()
+                                        .bg(dot)
+                                        .border_1()
+                                        .border_color(hero.border),
+                                )
+                            })
+                            .label(s.adapt_accent_system)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_adapt_accent_custom_color(None, cx);
+                            })),
+                    )
+                    .child(
+                        HeroColorSwatchPicker::new("adapt-accent-swatches")
+                            .colors(presets)
+                            .selected(selected_custom_accent)
+                            .with_size(HeroSwatchSize::Sm)
+                            .on_change(cx.listener(|this, rgb, window, cx| {
+                                this.adapt_accent_picker
+                                    .update(cx, |p, cx| p.set_color(*rgb, window, cx));
+                                this.set_adapt_accent_custom_color(Some(*rgb), cx);
+                            }))
+                            .trailing(
+                                HeroColorPicker::new(
+                                    "adapt-accent-picker",
+                                    &app.adapt_accent_picker,
+                                )
+                                .presets(presets)
+                                .swatch_size(HeroSwatchSize::Sm)
+                                .trigger_label(s.color_custom)
+                                .hue_label(s.color_hue)
+                                .custom_active(is_custom_non_preset),
+                            ),
                     ),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
-            ];
-            if app.menu_theme.supports_menu_opacity() {
-                rows.push(
-                    setting_row(
-                        s.menu_opacity_title,
-                        s.menu_opacity_desc,
-                        opacity_slider_control(
-                            &app.menu_opacity_slider,
-                            app.menu_opacity,
-                            theme,
-                            rtl,
-                        ),
-                        theme,
-                        rtl,
-                    )
-                    .into_any_element(),
-                );
-            }
-            rows
-            },
-            theme,
-            rtl,
-            app.window_opacity,
-        ))
-        .child({
-            let mut icon_rows = vec![
-                setting_row(
-                    s.icon_pack_title,
-                    s.icon_pack_desc,
-                    HeroSelect::new(&app.icon_pack_select).w(rems(15.0)),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
-            ];
-
-            if app.icon_pack == crate::config::IconPack::Solar {
-                icon_rows.push(
-                    v_flex()
-                        .w_full()
-                        .gap_2p5()
-                        .when(!rtl, |this| this.items_start())
-                        .when(rtl, |this| this.items_end())
-                        .child(
-                            v_flex()
-                                .w_full()
-                                .gap_0p5()
-                                .when(rtl, |this| this.items_end().text_right())
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_medium()
-                                        .text_color(hero.foreground)
-                                        .child(s.solar_icon_style_title),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(hero.muted)
-                                        .child(s.solar_icon_style_desc),
-                                ),
-                        )
-                        .child(
-                            HeroTabs::new("solar-icon-style")
-                                .compact(true)
-                                .child(
-                                    HeroTabItem::new("solar-bold", s.solar_style_bold).selected(
-                                        app.solar_icon_style == crate::config::SolarIconStyle::Bold,
-                                    ),
-                                )
-                                .child(
-                                    HeroTabItem::new(
-                                        "solar-bold-duotone",
-                                        s.solar_style_bold_duotone,
-                                    )
-                                    .selected(
-                                        app.solar_icon_style
-                                            == crate::config::SolarIconStyle::BoldDuotone,
-                                    ),
-                                )
-                                .child(
-                                    HeroTabItem::new("solar-linear", s.solar_style_linear)
-                                        .selected(
-                                            app.solar_icon_style
-                                                == crate::config::SolarIconStyle::Linear,
-                                        ),
-                                )
-                                .child(
-                                    HeroTabItem::new(
-                                        "solar-line-duotone",
-                                        s.solar_style_line_duotone,
-                                    )
-                                    .selected(
-                                        app.solar_icon_style
-                                            == crate::config::SolarIconStyle::LineDuotone,
-                                    ),
-                                )
-                                .on_select(cx.listener(|this, idx, _, cx| {
-                                    if let Some(&style) = crate::config::SolarIconStyle::ALL.get(*idx)
-                                    {
-                                        this.set_solar_icon_style(style, cx);
-                                    }
-                                })),
-                        )
-                        .into_any_element(),
-                );
-
-                if app.solar_icon_style.is_duotone() {
-                    let presets = crate::ui_tweaks::DEFAULT_PRESET_COLORS;
-                    let is_custom_mode =
-                        app.solar_duotone_color == crate::config::SolarDuotoneColor::Custom;
-                    let selected_duotone_preset =
-                        is_custom_mode.then_some(app.solar_duotone_custom_color);
-                    let duotone_custom_non_preset =
-                        is_custom_mode && !presets.contains(&app.solar_duotone_custom_color);
-                    icon_rows.push(
-                        v_flex()
-                            .w_full()
-                            .gap_2p5()
-                            .when(!rtl, |this| this.items_start())
-                            .when(rtl, |this| this.items_end())
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .gap_0p5()
-                                    .when(rtl, |this| this.items_end().text_right())
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_medium()
-                                            .text_color(hero.foreground)
-                                            .child(s.solar_duotone_color_title),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(hero.muted)
-                                            .child(s.solar_duotone_color_desc),
-                                    ),
-                            )
-                            .child(
-                                HeroTabs::new("solar-duotone-color")
-                                    .compact(true)
-                                    .child(
-                                        HeroTabItem::new(
-                                            "solar-duotone-current",
-                                            s.solar_duotone_current,
-                                        )
-                                        .selected(
-                                            app.solar_duotone_color
-                                                == crate::config::SolarDuotoneColor::CurrentColor,
-                                        ),
-                                    )
-                                    .child(
-                                        HeroTabItem::new(
-                                            "solar-duotone-accent",
-                                            s.solar_duotone_accent,
-                                        )
-                                        .selected(
-                                            app.solar_duotone_color
-                                                == crate::config::SolarDuotoneColor::Accent,
-                                        ),
-                                    )
-                                    .child(
-                                        HeroTabItem::new(
-                                            "solar-duotone-windows-blue",
-                                            s.solar_duotone_windows_blue,
-                                        )
-                                        .selected(
-                                            app.solar_duotone_color
-                                                == crate::config::SolarDuotoneColor::WindowsBlue,
-                                        ),
-                                    )
-                                    .child(
-                                        HeroTabItem::new("solar-duotone-custom", s.color_custom)
-                                            .selected(is_custom_mode),
-                                    )
-                                    .on_select(cx.listener(|this, idx, _, cx| {
-                                        if let Some(&color) =
-                                            crate::config::SolarDuotoneColor::ALL.get(*idx)
-                                        {
-                                            this.set_solar_duotone_color(color, cx);
-                                        }
-                                    })),
-                            )
-                            .child(
-                                HeroColorSwatchPicker::new("solar-duotone-swatches")
-                                    .colors(presets)
-                                    .selected(selected_duotone_preset)
-                                    .with_size(HeroSwatchSize::Sm)
-                                    .on_change(cx.listener(|this, rgb, window, cx| {
-                                        this.solar_duotone_picker
-                                            .update(cx, |p, cx| p.set_color(*rgb, window, cx));
-                                        this.set_solar_duotone_custom_color(*rgb, cx);
-                                    }))
-                                    .trailing(
-                                        HeroColorPicker::new(
-                                            "solar-duotone-picker",
-                                            &app.solar_duotone_picker,
-                                        )
-                                        .presets(presets)
-                                        .swatch_size(HeroSwatchSize::Sm)
-                                        .trigger_label(s.color_custom)
-                                        .hue_label(s.color_hue)
-                                        .custom_active(duotone_custom_non_preset),
-                                    ),
-                            )
-                            .into_any_element(),
-                    );
-                }
-            }
-
-            let solar_secondary_color = crate::icons::resolve_solar_duotone_secondary(
-                app.solar_duotone_color,
-                app.solar_duotone_custom_color,
-                app.diagnostics.accent_palette,
-                theme.is_dark(),
-                theme.primary,
             );
-            let preview_strip = h_flex()
-                .gap_2p5()
-                .px_3()
-                .py_2()
-                .rounded(hero.radius.xl)
-                .bg(hero.surface_secondary)
-                .border_1()
-                .border_color(hero.border)
-                .items_center()
-                .when(rtl, |this| this.flex_row_reverse())
-                .children(crate::icons::PREVIEW_ICONS.into_iter().map(|kind| {
-                    crate::icons::render_menu_icon(
-                        kind,
-                        app.icon_pack,
-                        app.solar_icon_style,
-                        px(16.),
-                        hero.foreground,
-                        solar_secondary_color,
-                        cx,
-                    )
-                }));
 
-            icon_rows.push(
-                setting_row(
-                    s.icon_preview_title,
-                    s.icon_preview_desc,
-                    preview_strip,
+        let accent_row = Collapsible::new()
+            .open(app.adapt_accent)
+            .reveal("appearance-accent-swatches", accent_reveal_t)
+            .w_full()
+            .child(icon_setting_row(
+                "pipette",
+                s.adapt_accent_title,
+                s.adapt_accent_desc,
+                h_flex()
+                    .gap_2p5()
+                    .items_center()
+                    .when(rtl, |this| this.flex_row_reverse())
+                    .when_some(accent_swatch, |this, swatch| {
+                        this.child(
+                            div()
+                                .size_3p5()
+                                .rounded_full()
+                                .bg(swatch)
+                                .border_1()
+                                .border_color(hero.border)
+                                .when(!app.adapt_accent, |s| s.opacity(0.45)),
+                        )
+                    })
+                    .child(
+                        HeroSwitch::new("adapt-accent")
+                            .checked(app.adapt_accent)
+                            .on_change(cx.listener(|this, next, _, cx| {
+                                this.toggle_adapt_accent(*next, cx);
+                            })),
+                    ),
+                theme,
+                rtl,
+            ))
+            .content(
+                div()
+                    .w_full()
+                    .opacity(accent_reveal_t.clamp(0.0, 1.0))
+                    .child(swatch_bar),
+            )
+            .into_any_element();
+
+        let mut rows = vec![
+            accent_row,
+            icon_setting_row(
+                "layers-minimalistic",
+                s.window_opacity_title,
+                s.window_opacity_desc,
+                opacity_slider_control(&app.window_opacity_slider, app.window_opacity, theme, rtl),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        ];
+        if app.menu_theme.supports_menu_opacity() {
+            rows.push(
+                icon_setting_row(
+                    "sparkles",
+                    s.menu_opacity_title,
+                    s.menu_opacity_desc,
+                    opacity_slider_control(&app.menu_opacity_slider, app.menu_opacity, theme, rtl),
                     theme,
                     rtl,
                 )
                 .into_any_element(),
             );
+        }
+        rows
+    };
 
-            settings_card(s.card_icons, icon_rows, theme, rtl, app.window_opacity)
-        })
-        .child(settings_card(
+    let typography_card = {
+        let (file_desc, has_custom_file): (String, bool) = match &app.font_pref {
+            crate::config::FontPreference::File { path, family } => {
+                let file_name = std::path::Path::new(path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(path.as_str());
+                let label = if family.trim().is_empty() {
+                    file_name.to_string()
+                } else {
+                    format!("{family} · {file_name}")
+                };
+                (label, true)
+            }
+            _ => (s.font_file_desc.to_string(), false),
+        };
+
+        settings_card(
             s.card_font,
             vec![
-                setting_row(
+                icon_setting_row(
+                    "text-square",
                     s.font_title,
                     s.font_desc,
                     HeroSelect::new(&app.font_select)
                         .searchable(true)
                         .search_placeholder(s.font_search_placeholder)
                         .empty_label(s.font_no_results)
-                        .w(rems(15.0))
+                        .w(rems(14.5))
                         .menu_max_h(px(300.)),
                     theme,
                     rtl,
                 )
                 .into_any_element(),
-                {
-                    let (file_desc, has_custom_file): (String, bool) = match &app.font_pref {
-                        crate::config::FontPreference::File { path, family } => {
-                            let file_name = std::path::Path::new(path)
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or(path.as_str());
-                            let label = if family.trim().is_empty() {
-                                file_name.to_string()
-                            } else {
-                                format!("{family} · {file_name}")
-                            };
-                            (label, true)
-                        }
-                        _ => (s.font_file_desc.to_string(), false),
-                    };
-                    setting_row_owned(
-                        s.font_file_title,
-                        file_desc,
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .when(rtl, |this| this.flex_row_reverse())
-                            .when(has_custom_file, |this| {
-                                this.child(
-                                    HeroButton::new("reset-font-file")
-                                        .sm()
-                                        .ghost()
-                                        .icon(IconName::RotateCcw)
-                                        .label(s.font_reset_default)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.set_font_preference(
-                                                crate::config::FontPreference::Default,
-                                                Some(window),
-                                                cx,
-                                            );
-                                        })),
-                                )
-                            })
-                            .child(
-                                HeroButton::new("choose-font-file")
+                hero_setting_row_owned(
+                    icons::solar_linear_icon("folder-open"),
+                    false,
+                    s.font_file_title,
+                    file_desc,
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .when(rtl, |this| this.flex_row_reverse())
+                        .when(has_custom_file, |this| {
+                            this.child(
+                                HeroButton::new("reset-font-file")
                                     .sm()
-                                    .outline()
-                                    .icon(IconName::FolderOpen)
-                                    .label(s.font_choose_file)
-                                    .disabled(app.picking_font_file)
+                                    .ghost()
+                                    .icon(IconName::RotateCcw)
+                                    .label(s.font_reset_default)
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.choose_font_file(window, cx);
+                                        this.set_font_preference(
+                                            crate::config::FontPreference::Default,
+                                            Some(window),
+                                            cx,
+                                        );
                                     })),
-                            ),
-                        theme,
-                        rtl,
-                    )
-                    .into_any_element()
-                },
+                            )
+                        })
+                        .child(
+                            HeroButton::new("choose-font-file")
+                                .sm()
+                                .outline()
+                                .icon(IconName::FolderOpen)
+                                .label(s.font_choose_file)
+                                .disabled(app.picking_font_file)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.choose_font_file(window, cx);
+                                })),
+                        ),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
             ],
             theme,
             rtl,
             app.window_opacity,
-        ))
+        )
+    };
+
+    v_flex()
+        .w_full()
+        .gap_5()
+        .child(preview_el)
+        .child(color_theme_section)
+        .child(menu_style_card)
         .child(settings_card(
-            s.card_menu_layout,
+            s.card_colors_glass,
+            colors_glass_rows,
+            theme,
+            rtl,
+            app.window_opacity,
+        ))
+        .child(typography_card)
+        .into_any_element()
+}
+
+fn render_appearance_menu_theme_subpage(
+    app: &LynxMenuApp,
+    cx: &Context<LynxMenuApp>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let hero = HeroTokens::for_theme(theme);
+    let s = app.language.strings();
+    let rtl = app.is_rtl();
+    let card_alpha = card_surface_alpha(theme, app.window_opacity);
+    let accent = if app.adapt_accent {
+        app.diagnostics
+            .accent_palette
+            .map(|p| {
+                let (r, g, b) = if theme.is_dark() {
+                    p.hint_light
+                } else {
+                    p.hint_dark
+                };
+                Hsla::from(Rgba {
+                    r: f32::from(r) / 255.0,
+                    g: f32::from(g) / 255.0,
+                    b: f32::from(b) / 255.0,
+                    a: 1.0,
+                })
+            })
+            .unwrap_or(hero.accent)
+    } else {
+        hero.accent
+    };
+
+    let mut group = HeroRadioGroup::new("menu-theme-grid").columns(2);
+    for (ix, &menu_theme) in crate::config::MenuTheme::ALL.iter().enumerate() {
+        group = group.child(
+            HeroRadioCard::new(("menu-theme-card", ix), menu_theme.display_label(s))
+                .description(appearance_menu_theme_desc(menu_theme, s))
+                .preview(menu_theme_mini_thumb(menu_theme, theme, accent))
+                .selected(app.menu_theme == menu_theme)
+                .surface_opacity(card_alpha)
+                .on_select(cx.listener(move |this, _, _, cx| {
+                    this.set_menu_theme(menu_theme, cx);
+                })),
+        );
+    }
+
+    v_flex()
+        .w_full()
+        .gap_5()
+        .child(render_menu_preview(app, cx))
+        .child(section_block(s.menu_theme_title, group, theme, rtl))
+        .into_any_element()
+}
+
+fn render_appearance_icons_subpage(
+    app: &LynxMenuApp,
+    cx: &Context<LynxMenuApp>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let hero = HeroTokens::for_theme(theme);
+    let s = app.language.strings();
+    let rtl = app.is_rtl();
+    let card_alpha = card_surface_alpha(theme, app.window_opacity);
+    let solar_secondary = crate::icons::resolve_solar_duotone_secondary(
+        app.solar_duotone_color,
+        app.solar_duotone_custom_color,
+        app.diagnostics.accent_palette,
+        theme.is_dark(),
+        theme.primary,
+    );
+
+    let pack_preview_icons = [
+        icons::MenuIconKind::Scissors,
+        icons::MenuIconKind::Copy,
+        icons::MenuIconKind::FolderPlus,
+        icons::MenuIconKind::Wrench,
+    ];
+    let stage_bg = if theme.is_dark() {
+        hero.background.opacity(0.62)
+    } else {
+        hero.default.opacity(0.50)
+    };
+
+    let mut pack_group = HeroRadioGroup::new("icon-pack-grid").columns(2);
+    for (ix, &pack) in crate::config::IconPack::ALL.iter().enumerate() {
+        let title = if pack == crate::config::IconPack::Solar {
+            "Solar"
+        } else {
+            pack.display_label(s)
+        };
+        let preview = h_flex()
+            .w_full()
+            .h(px(48.))
+            .rounded(hero.radius.lg)
+            .bg(stage_bg)
+            .border_1()
+            .border_color(hero.border.opacity(0.45))
+            .items_center()
+            .justify_center()
+            .gap_4()
+            .when(rtl, |this| this.flex_row_reverse())
+            .children(pack_preview_icons.into_iter().map(|kind| {
+                icons::render_menu_icon(
+                    kind,
+                    pack,
+                    app.solar_icon_style,
+                    px(18.),
+                    hero.foreground,
+                    if pack == crate::config::IconPack::Solar {
+                        solar_secondary
+                    } else {
+                        None
+                    },
+                    cx,
+                )
+            }));
+        pack_group = pack_group.child(
+            HeroRadioCard::new(("icon-pack-card", ix), title)
+                .preview(preview)
+                .selected(app.icon_pack == pack)
+                .surface_opacity(card_alpha)
+                .on_select(cx.listener(move |this, _, _, cx| {
+                    this.set_icon_pack(pack, cx);
+                })),
+        );
+    }
+
+    let full_preview_strip = h_flex()
+        .w_full()
+        .justify_around()
+        .items_center()
+        .px_3()
+        .py_3()
+        .rounded(hero.radius.xl)
+        .bg(stage_bg)
+        .border_1()
+        .border_color(hero.border.opacity(0.55))
+        .when(rtl, |this| this.flex_row_reverse())
+        .children(crate::icons::PREVIEW_ICONS.into_iter().map(|kind| {
+            icons::render_menu_icon(
+                kind,
+                app.icon_pack,
+                app.solar_icon_style,
+                px(18.),
+                hero.foreground,
+                solar_secondary,
+                cx,
+            )
+        }));
+
+    let preview_card = settings_card(
+        s.icon_preview_title,
+        vec![
+            v_flex()
+                .w_full()
+                .gap_2p5()
+                .when(rtl, |this| this.items_end())
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(hero.muted)
+                        .when(rtl, |this| this.text_right())
+                        .child(crate::i18n::rtl_text(s.icon_preview_desc, rtl)),
+                )
+                .child(full_preview_strip)
+                .into_any_element(),
+        ],
+        theme,
+        rtl,
+        app.window_opacity,
+    );
+
+    let solar_style_section = (app.icon_pack == crate::config::IconPack::Solar).then(|| {
+        let mut style_group = HeroRadioGroup::new("solar-style-grid").columns(2);
+        let style_icons = [
+            icons::MenuIconKind::Scissors,
+            icons::MenuIconKind::FolderPlus,
+            icons::MenuIconKind::Wrench,
+        ];
+        for (ix, &style) in crate::config::SolarIconStyle::ALL.iter().enumerate() {
+            let preview = h_flex()
+                .w_full()
+                .h(px(44.))
+                .rounded(hero.radius.lg)
+                .bg(stage_bg)
+                .border_1()
+                .border_color(hero.border.opacity(0.45))
+                .items_center()
+                .justify_center()
+                .gap_4()
+                .when(rtl, |this| this.flex_row_reverse())
+                .children(style_icons.into_iter().map(|kind| {
+                    icons::render_menu_icon(
+                        kind,
+                        crate::config::IconPack::Solar,
+                        style,
+                        px(18.),
+                        hero.foreground,
+                        if style.is_duotone() {
+                            solar_secondary
+                        } else {
+                            None
+                        },
+                        cx,
+                    )
+                }));
+            style_group = style_group.child(
+                HeroRadioCard::new(("solar-style-card", ix), solar_style_label(style, s))
+                    .preview(preview)
+                    .selected(app.solar_icon_style == style)
+                    .surface_opacity(card_alpha)
+                    .on_select(cx.listener(move |this, _, _, cx| {
+                        this.set_solar_icon_style(style, cx);
+                    })),
+            );
+        }
+        section_block(s.solar_icon_style_title, style_group, theme, rtl)
+    });
+
+    let solar_duotone_section = (app.icon_pack == crate::config::IconPack::Solar
+        && app.solar_icon_style.is_duotone())
+    .then(|| {
+        let presets = crate::ui_tweaks::DEFAULT_PRESET_COLORS;
+        let is_custom_mode = app.solar_duotone_color == crate::config::SolarDuotoneColor::Custom;
+        let selected_duotone_preset = is_custom_mode.then_some(app.solar_duotone_custom_color);
+        let duotone_custom_non_preset =
+            is_custom_mode && !presets.contains(&app.solar_duotone_custom_color);
+
+        let mut mode_toggle = HeroToggleButtonGroup::new("solar-duotone-color").full_width(true);
+        for (ix, color_mode) in [
+            crate::config::SolarDuotoneColor::CurrentColor,
+            crate::config::SolarDuotoneColor::Accent,
+            crate::config::SolarDuotoneColor::WindowsBlue,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let label = match color_mode {
+                crate::config::SolarDuotoneColor::CurrentColor => s.solar_duotone_current,
+                crate::config::SolarDuotoneColor::Accent => s.solar_duotone_accent,
+                crate::config::SolarDuotoneColor::WindowsBlue => s.solar_duotone_windows_blue,
+                crate::config::SolarDuotoneColor::Custom => unreachable!(),
+            };
+            mode_toggle = mode_toggle.item(
+                HeroToggleButton::new(("duotone-mode", ix), label)
+                    .selected(app.solar_duotone_color == color_mode)
+                    .on_select(cx.listener(move |this, _, _, cx| {
+                        this.set_solar_duotone_color(color_mode, cx);
+                    })),
+            );
+        }
+
+        settings_card(
+            s.solar_duotone_color_title,
             vec![
-                setting_row(
-                    s.menu_density_title,
-                    s.menu_density_desc,
-                    HeroTabs::new("menu-density")
-                        .compact(true)
-                        .child(
-                            HeroTabItem::new("density-standard", s.density_standard)
-                                .selected(app.menu_density == registry::MenuDensity::Standard),
-                        )
-                        .child(
-                            HeroTabItem::new("density-compact", s.density_compact)
-                                .selected(app.menu_density == registry::MenuDensity::Compact),
-                        )
-                        .on_select(cx.listener(|this, idx, _, cx| {
-                            let density = match idx {
-                                0 => registry::MenuDensity::Standard,
-                                1 => registry::MenuDensity::Compact,
-                                _ => return,
-                            };
-                            this.set_menu_density(density, cx);
-                        })),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
-                setting_row(
-                    s.quick_bar_icon_only_title,
-                    s.quick_bar_icon_only_desc,
-                    HeroSwitch::new("quick-bar-icon-only")
-                        .checked(app.quick_bar_icon_only)
-                        .on_change(cx.listener(|this, next, _, cx| {
-                            this.toggle_quick_bar_icon_only(*next, cx);
-                        })),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
-                setting_row(
-                    s.hotkey_hints_title,
-                    s.hotkey_hints_desc,
-                    HeroTabs::new("hotkey-hint-style")
-                        .compact(true)
-                        .child(
-                            HeroTabItem::new("hotkey-off", s.hotkey_off).selected(
-                                app.hotkey_hint_style == crate::config::HotkeyHintStyle::Off,
+                v_flex()
+                    .w_full()
+                    .gap_3()
+                    .when(rtl, |this| this.items_end())
+                    .child(
+                        div()
+                            .w_full()
+                            .text_xs()
+                            .text_color(hero.muted)
+                            .when(rtl, |this| this.text_right())
+                            .child(crate::i18n::rtl_text(s.solar_duotone_color_desc, rtl)),
+                    )
+                    .child(mode_toggle)
+                    .child(
+                        HeroColorSwatchPicker::new("solar-duotone-swatches")
+                            .colors(presets)
+                            .selected(selected_duotone_preset)
+                            .with_size(HeroSwatchSize::Sm)
+                            .on_change(cx.listener(|this, rgb, window, cx| {
+                                this.solar_duotone_picker
+                                    .update(cx, |p, cx| p.set_color(*rgb, window, cx));
+                                this.set_solar_duotone_custom_color(*rgb, cx);
+                            }))
+                            .trailing(
+                                HeroColorPicker::new(
+                                    "solar-duotone-picker",
+                                    &app.solar_duotone_picker,
+                                )
+                                .presets(presets)
+                                .swatch_size(HeroSwatchSize::Sm)
+                                .trigger_label(s.color_custom)
+                                .hue_label(s.color_hue)
+                                .custom_active(duotone_custom_non_preset),
                             ),
-                        )
-                        .child(
-                            HeroTabItem::new("hotkey-underline", s.hotkey_underline).selected(
-                                app.hotkey_hint_style == crate::config::HotkeyHintStyle::Underline,
-                            ),
-                        )
-                        .child(
-                            HeroTabItem::new("hotkey-accent", s.hotkey_accent).selected(
-                                app.hotkey_hint_style == crate::config::HotkeyHintStyle::Accent,
-                            ),
-                        )
-                        .child(
-                            HeroTabItem::new("hotkey-keycaps", s.hotkey_keycaps).selected(
-                                app.hotkey_hint_style == crate::config::HotkeyHintStyle::Keycaps,
-                            ),
-                        )
-                        .on_select(cx.listener(|this, idx, _, cx| {
-                            let style = match idx {
-                                0 => crate::config::HotkeyHintStyle::Off,
-                                1 => crate::config::HotkeyHintStyle::Underline,
-                                2 => crate::config::HotkeyHintStyle::Accent,
-                                3 => crate::config::HotkeyHintStyle::Keycaps,
-                                _ => return,
-                            };
-                            this.set_hotkey_hint_style(style, cx);
-                        })),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
-                {
-                    let anim_desc = match app.menu_animation {
-                        crate::config::MenuAnimation::None => s.anim_desc_none,
-                        crate::config::MenuAnimation::Windows => s.anim_desc_windows,
-                        crate::config::MenuAnimation::Fade => s.anim_desc_fade,
-                        crate::config::MenuAnimation::Slide => s.anim_desc_slide,
-                        crate::config::MenuAnimation::Staggered => s.anim_desc_staggered,
-                    };
-                    v_flex()
+                    )
+                    .into_any_element(),
+            ],
+            theme,
+            rtl,
+            app.window_opacity,
+        )
+    });
+
+    v_flex()
+        .w_full()
+        .gap_5()
+        .child(section_block(s.icon_pack_title, pack_group, theme, rtl))
+        .child(preview_card)
+        .when_some(solar_style_section, |this, sec| this.child(sec))
+        .when_some(solar_duotone_section, |this, sec| this.child(sec))
+        .into_any_element()
+}
+
+fn render_appearance_layout_motion_subpage(
+    app: &LynxMenuApp,
+    cx: &Context<LynxMenuApp>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let hero = HeroTokens::for_theme(theme);
+    let s = app.language.strings();
+    let rtl = app.is_rtl();
+    let anim_disabled = app.menu_animation == crate::config::MenuAnimation::None;
+
+    let anim_desc = match app.menu_animation {
+        crate::config::MenuAnimation::None => s.anim_desc_none,
+        crate::config::MenuAnimation::Windows => s.anim_desc_windows,
+        crate::config::MenuAnimation::Fade => s.anim_desc_fade,
+        crate::config::MenuAnimation::Slide => s.anim_desc_slide,
+        crate::config::MenuAnimation::Staggered => s.anim_desc_staggered,
+    };
+
+    let layout_card = settings_card(
+        s.card_menu_layout,
+        vec![
+            icon_setting_row(
+                "rows-3",
+                s.menu_density_title,
+                s.menu_density_desc,
+                HeroToggleButtonGroup::new("menu-density-group")
+                    .item(
+                        HeroToggleButton::new("density-standard", s.density_standard)
+                            .selected(app.menu_density == registry::MenuDensity::Standard)
+                            .on_select(cx.listener(|this, _, _, cx| {
+                                this.set_menu_density(registry::MenuDensity::Standard, cx);
+                            })),
+                    )
+                    .item(
+                        HeroToggleButton::new("density-compact", s.density_compact)
+                            .selected(app.menu_density == registry::MenuDensity::Compact)
+                            .on_select(cx.listener(|this, _, _, cx| {
+                                this.set_menu_density(registry::MenuDensity::Compact, cx);
+                            })),
+                    ),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+            icon_setting_row(
+                "widget-2",
+                s.quick_bar_icon_only_title,
+                s.quick_bar_icon_only_desc,
+                HeroSwitch::new("quick-bar-icon-only")
+                    .checked(app.quick_bar_icon_only)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_quick_bar_icon_only(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+            v_flex()
+                .w_full()
+                .gap_3()
+                .child(
+                    h_flex()
                         .w_full()
-                        .gap_2p5()
-                        .when(!rtl, |this| this.items_start())
-                        .when(rtl, |this| this.items_end())
+                        .items_center()
+                        .gap_3()
+                        .when(rtl, |this| this.flex_row_reverse())
+                        .child(setting_icon_badge(
+                            icons::solar_linear_icon("keyboard"),
+                            false,
+                            theme,
+                        ))
                         .child(
                             v_flex()
-                                .w_full()
+                                .flex_1()
+                                .min_w_0()
                                 .gap_0p5()
                                 .when(rtl, |this| this.items_end().text_right())
                                 .child(
@@ -2530,96 +3883,237 @@ fn render_appearance_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                                         .text_sm()
                                         .font_medium()
                                         .text_color(hero.foreground)
-                                        .child(s.open_animation_title),
+                                        .child(crate::i18n::rtl_text(s.hotkey_hints_title, rtl)),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(hero.muted)
-                                        .child(anim_desc),
+                                        .child(crate::i18n::rtl_text(s.hotkey_hints_desc, rtl)),
                                 ),
-                        )
-                        .child(
-                            HeroTabs::new("menu-animation")
-                                .compact(true)
-                                .child(
-                                    HeroTabItem::new("anim-none", s.anim_none).selected(
-                                        app.menu_animation == crate::config::MenuAnimation::None,
-                                    ),
+                        ),
+                )
+                .child(
+                    HeroToggleButtonGroup::new("hotkey-hint-group")
+                        .full_width(true)
+                        .item(
+                            HeroToggleButton::new("hotkey-off", s.hotkey_off)
+                                .selected(
+                                    app.hotkey_hint_style == crate::config::HotkeyHintStyle::Off,
                                 )
-                                .child(
-                                    HeroTabItem::new("anim-windows", s.anim_windows).selected(
-                                        app.menu_animation == crate::config::MenuAnimation::Windows,
-                                    ),
-                                )
-                                .child(
-                                    HeroTabItem::new("anim-fade", s.anim_fade).selected(
-                                        app.menu_animation == crate::config::MenuAnimation::Fade,
-                                    ),
-                                )
-                                .child(
-                                    HeroTabItem::new("anim-slide", s.anim_slide).selected(
-                                        app.menu_animation == crate::config::MenuAnimation::Slide,
-                                    ),
-                                )
-                                .child(
-                                    HeroTabItem::new("anim-staggered", s.anim_staggered).selected(
-                                        app.menu_animation
-                                            == crate::config::MenuAnimation::Staggered,
-                                    ),
-                                )
-                                .on_select(cx.listener(|this, idx, _, cx| {
-                                    let animation = match idx {
-                                        0 => crate::config::MenuAnimation::None,
-                                        1 => crate::config::MenuAnimation::Windows,
-                                        2 => crate::config::MenuAnimation::Fade,
-                                        3 => crate::config::MenuAnimation::Slide,
-                                        4 => crate::config::MenuAnimation::Staggered,
-                                        _ => return,
-                                    };
-                                    this.set_menu_animation(animation, cx);
+                                .on_select(cx.listener(|this, _, _, cx| {
+                                    this.set_hotkey_hint_style(
+                                        crate::config::HotkeyHintStyle::Off,
+                                        cx,
+                                    );
                                 })),
                         )
-                        .into_any_element()
-                },
-                setting_row(
-                    s.animation_speed_title,
-                    s.animation_speed_desc,
-                    HeroTabs::new("animation-speed")
-                        .compact(true)
-                        .child(
-                            HeroTabItem::new("speed-snappy", s.speed_snappy).selected(
-                                app.animation_speed == crate::config::AnimationSpeed::Snappy,
-                            ),
+                        .item(
+                            HeroToggleButton::new("hotkey-underline", s.hotkey_underline)
+                                .selected(
+                                    app.hotkey_hint_style
+                                        == crate::config::HotkeyHintStyle::Underline,
+                                )
+                                .on_select(cx.listener(|this, _, _, cx| {
+                                    this.set_hotkey_hint_style(
+                                        crate::config::HotkeyHintStyle::Underline,
+                                        cx,
+                                    );
+                                })),
                         )
-                        .child(
-                            HeroTabItem::new("speed-smooth", s.speed_smooth).selected(
-                                app.animation_speed == crate::config::AnimationSpeed::Smooth,
-                            ),
+                        .item(
+                            HeroToggleButton::new("hotkey-accent", s.hotkey_accent)
+                                .selected(
+                                    app.hotkey_hint_style
+                                        == crate::config::HotkeyHintStyle::Accent,
+                                )
+                                .on_select(cx.listener(|this, _, _, cx| {
+                                    this.set_hotkey_hint_style(
+                                        crate::config::HotkeyHintStyle::Accent,
+                                        cx,
+                                    );
+                                })),
                         )
-                        .child(
-                            HeroTabItem::new("speed-relaxed", s.speed_relaxed).selected(
-                                app.animation_speed == crate::config::AnimationSpeed::Relaxed,
-                            ),
-                        )
-                        .on_select(cx.listener(|this, idx, _, cx| {
-                            let speed = match idx {
-                                0 => crate::config::AnimationSpeed::Snappy,
-                                1 => crate::config::AnimationSpeed::Smooth,
-                                2 => crate::config::AnimationSpeed::Relaxed,
-                                _ => return,
-                            };
-                            this.set_animation_speed(speed, cx);
-                        })),
-                    theme,
-                    rtl,
+                        .item(
+                            HeroToggleButton::new("hotkey-keycaps", s.hotkey_keycaps)
+                                .selected(
+                                    app.hotkey_hint_style
+                                        == crate::config::HotkeyHintStyle::Keycaps,
+                                )
+                                .on_select(cx.listener(|this, _, _, cx| {
+                                    this.set_hotkey_hint_style(
+                                        crate::config::HotkeyHintStyle::Keycaps,
+                                        cx,
+                                    );
+                                })),
+                        ),
                 )
                 .into_any_element(),
-            ],
-            theme,
-            rtl,
-            app.window_opacity,
-        ))
+        ],
+        theme,
+        rtl,
+        app.window_opacity,
+    );
+
+    let motion_card = settings_card(
+        s.card_motion,
+        vec![
+            v_flex()
+                .w_full()
+                .gap_3()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_3()
+                        .when(rtl, |this| this.flex_row_reverse())
+                        .child(setting_icon_badge(
+                            icons::solar_linear_icon("sparkles"),
+                            false,
+                            theme,
+                        ))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_0p5()
+                                .when(rtl, |this| this.items_end().text_right())
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .text_color(hero.foreground)
+                                        .child(crate::i18n::rtl_text(s.open_animation_title, rtl)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(hero.muted)
+                                        .child(crate::i18n::rtl_text(anim_desc, rtl)),
+                                ),
+                        ),
+                )
+                .child(
+                    HeroToggleButtonGroup::new("menu-animation-group")
+                        .full_width(true)
+                        .item(
+                            HeroToggleButton::new("anim-none", s.anim_none)
+                                .selected(app.menu_animation == crate::config::MenuAnimation::None)
+                                .on_select(cx.listener(|this, _, _, cx| {
+                                    this.set_menu_animation(
+                                        crate::config::MenuAnimation::None,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .item(
+                            HeroToggleButton::new("anim-windows", s.anim_windows)
+                                .selected(
+                                    app.menu_animation == crate::config::MenuAnimation::Windows,
+                                )
+                                .on_select(cx.listener(|this, _, _, cx| {
+                                    this.set_menu_animation(
+                                        crate::config::MenuAnimation::Windows,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .item(
+                            HeroToggleButton::new("anim-fade", s.anim_fade)
+                                .selected(app.menu_animation == crate::config::MenuAnimation::Fade)
+                                .on_select(cx.listener(|this, _, _, cx| {
+                                    this.set_menu_animation(
+                                        crate::config::MenuAnimation::Fade,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .item(
+                            HeroToggleButton::new("anim-slide", s.anim_slide)
+                                .selected(app.menu_animation == crate::config::MenuAnimation::Slide)
+                                .on_select(cx.listener(|this, _, _, cx| {
+                                    this.set_menu_animation(
+                                        crate::config::MenuAnimation::Slide,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .item(
+                            HeroToggleButton::new("anim-staggered", s.anim_staggered)
+                                .selected(
+                                    app.menu_animation == crate::config::MenuAnimation::Staggered,
+                                )
+                                .on_select(cx.listener(|this, _, _, cx| {
+                                    this.set_menu_animation(
+                                        crate::config::MenuAnimation::Staggered,
+                                        cx,
+                                    );
+                                })),
+                        ),
+                )
+                .into_any_element(),
+            div()
+                .w_full()
+                .when(anim_disabled, |this| this.opacity(hero.disabled_opacity))
+                .child(icon_setting_row(
+                    "speedometer-middle",
+                    s.animation_speed_title,
+                    s.animation_speed_desc,
+                    HeroToggleButtonGroup::new("animation-speed-group")
+                        .disabled(anim_disabled)
+                        .item(
+                            HeroToggleButton::new("speed-snappy", s.speed_snappy)
+                                .selected(
+                                    app.animation_speed == crate::config::AnimationSpeed::Snappy,
+                                )
+                                .on_select(cx.listener(|this, _, _, cx| {
+                                    this.set_animation_speed(
+                                        crate::config::AnimationSpeed::Snappy,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .item(
+                            HeroToggleButton::new("speed-smooth", s.speed_smooth)
+                                .selected(
+                                    app.animation_speed == crate::config::AnimationSpeed::Smooth,
+                                )
+                                .on_select(cx.listener(|this, _, _, cx| {
+                                    this.set_animation_speed(
+                                        crate::config::AnimationSpeed::Smooth,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .item(
+                            HeroToggleButton::new("speed-relaxed", s.speed_relaxed)
+                                .selected(
+                                    app.animation_speed == crate::config::AnimationSpeed::Relaxed,
+                                )
+                                .on_select(cx.listener(|this, _, _, cx| {
+                                    this.set_animation_speed(
+                                        crate::config::AnimationSpeed::Relaxed,
+                                        cx,
+                                    );
+                                })),
+                        ),
+                    theme,
+                    rtl,
+                ))
+                .into_any_element(),
+        ],
+        theme,
+        rtl,
+        app.window_opacity,
+    );
+
+    v_flex()
+        .w_full()
+        .gap_5()
+        .child(render_menu_preview(app, cx))
+        .child(layout_card)
+        .child(motion_card)
+        .into_any_element()
 }
 
 pub(crate) fn build_shortcuts_dialog(
@@ -5323,6 +6817,18 @@ fn hero_setting_row(
     theme: &Theme,
     rtl: bool,
 ) -> impl IntoElement {
+    hero_setting_row_owned(icon, accent, title, description.to_string(), control, theme, rtl)
+}
+
+fn hero_setting_row_owned(
+    icon: Icon,
+    accent: bool,
+    title: &'static str,
+    description: String,
+    control: impl IntoElement,
+    theme: &Theme,
+    rtl: bool,
+) -> impl IntoElement {
     let hero = HeroTokens::for_theme(theme);
     h_flex()
         .w_full()
@@ -6141,6 +7647,23 @@ mod tests {
                 .any(|h| h.target == SearchTarget::GeneralSurfaces)
         );
 
+        let liquid_hits = super::search_settings_entries("liquid glass", Language::English);
+        assert!(liquid_hits.iter().any(|h| {
+            h.target == SearchTarget::AppearanceSub(super::AppearanceSubPage::MenuTheme)
+        }));
+
+        let solar_hits = super::search_settings_entries("solar", Language::English);
+        assert!(
+            solar_hits
+                .iter()
+                .any(|h| h.target == SearchTarget::AppearanceSub(super::AppearanceSubPage::Icons))
+        );
+
+        let compact_hits = super::search_settings_entries("compact", Language::English);
+        assert!(compact_hits.iter().any(|h| {
+            h.target == SearchTarget::AppearanceSub(super::AppearanceSubPage::LayoutMotion)
+        }));
+
         let fa_hits = super::search_settings_entries("زبان", Language::Persian);
         assert!(
             fa_hits
@@ -6173,6 +7696,45 @@ mod tests {
             super::general_surfaces_summary(false, true, true, false, false, false, s);
         assert_eq!(paused_count, 2);
         assert_eq!(paused_text, s.additional_surfaces_paused);
+    }
+
+    #[test]
+    fn appearance_summaries_stay_concise_across_modes() {
+        let s = crate::i18n::Language::English.strings();
+        assert_eq!(
+            super::appearance_icons_summary(
+                crate::config::IconPack::Solar,
+                crate::config::SolarIconStyle::LineDuotone,
+                s,
+            ),
+            "Solar · Linear Duotone"
+        );
+        assert_eq!(
+            super::appearance_icons_summary(
+                crate::config::IconPack::Lucide,
+                crate::config::SolarIconStyle::Bold,
+                s,
+            ),
+            s.icon_pack_lucide
+        );
+        assert_eq!(
+            super::appearance_layout_summary(
+                crate::registry::MenuDensity::Standard,
+                crate::config::MenuAnimation::None,
+                crate::config::AnimationSpeed::Snappy,
+                s,
+            ),
+            "Standard · None"
+        );
+        assert_eq!(
+            super::appearance_layout_summary(
+                crate::registry::MenuDensity::Compact,
+                crate::config::MenuAnimation::Windows,
+                crate::config::AnimationSpeed::Smooth,
+                s,
+            ),
+            "Compact · Windows · Smooth"
+        );
     }
 
     #[test]

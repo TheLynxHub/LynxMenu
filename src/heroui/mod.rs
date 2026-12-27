@@ -4,6 +4,7 @@
 
 pub mod alert;
 pub mod badge;
+pub mod breadcrumbs;
 pub mod button;
 pub mod card;
 pub mod checkbox;
@@ -22,12 +23,15 @@ pub mod select;
 pub mod slider;
 pub mod switch;
 pub mod tabs;
+pub mod toggle_button_group;
 pub mod tokens;
 pub mod tooltip;
 
 pub use alert::HeroAlert;
 #[allow(unused_imports)]
 pub use badge::{HeroBadge, HeroBadgeAnchor, HeroBadgeColor, HeroBadgePlacement, HeroBadgeVariant};
+#[allow(unused_imports)]
+pub use breadcrumbs::{HeroBreadcrumbItem, HeroBreadcrumbs};
 #[allow(unused_imports)]
 pub use button::{HeroButton, HeroButtonGroup, HeroSize};
 #[allow(unused_imports)]
@@ -59,6 +63,8 @@ pub use select::{HeroSelect, HeroSelectEvent, HeroSelectState};
 pub use slider::HeroSlider;
 pub use switch::HeroSwitch;
 pub use tabs::{HeroTabItem, HeroTabs};
+#[allow(unused_imports)]
+pub use toggle_button_group::{HeroToggleButton, HeroToggleButtonGroup};
 pub use tokens::{HeroMotion, HeroTokens, apply_to_gpui_theme};
 #[allow(unused_imports)]
 pub use tooltip::HeroTooltip;

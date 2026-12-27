@@ -70,6 +70,7 @@ actions!(
         NavExtensions,
         NavSystem,
         NavUpdates,
+        NavBack,
         OpenShortcuts,
         FocusSearch,
         ToggleSidebar,
@@ -377,22 +378,6 @@ pub(crate) fn language_select_items(active: i18n::Language) -> Vec<String> {
         .collect()
 }
 
-fn menu_theme_select_items(active: i18n::Language) -> Vec<&'static str> {
-    let s = active.strings();
-    config::MenuTheme::ALL
-        .iter()
-        .map(|theme| theme.display_label(s))
-        .collect()
-}
-
-fn icon_pack_select_items(active: i18n::Language) -> Vec<&'static str> {
-    let s = active.strings();
-    config::IconPack::ALL
-        .iter()
-        .map(|pack| pack.display_label(s))
-        .collect()
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum FontOption {
     Default,
@@ -543,6 +528,7 @@ impl CacheSizes {
 pub(crate) struct LynxMenuApp {
     config: config::Config,
     pub(crate) active_page: ui::AppPage,
+    pub(crate) appearance_subpage: Option<ui::AppearanceSubPage>,
     pub(crate) sidebar_collapsed: bool,
     pub(crate) sidebar_search_input: Entity<InputState>,
     pub(crate) sidebar_search_query: String,
@@ -577,13 +563,11 @@ pub(crate) struct LynxMenuApp {
     pub(crate) picking_font_file: bool,
     pub(crate) theme_pref: registry::ThemePreference,
     pub(crate) menu_theme: config::MenuTheme,
-    pub(crate) menu_theme_select: Entity<HeroSelectState>,
     pub(crate) icon_pack: config::IconPack,
     pub(crate) solar_icon_style: config::SolarIconStyle,
     pub(crate) solar_duotone_color: config::SolarDuotoneColor,
     pub(crate) solar_duotone_custom_color: [u8; 3],
     pub(crate) solar_duotone_picker: Entity<HeroColorPickerState>,
-    pub(crate) icon_pack_select: Entity<HeroSelectState>,
     pub(crate) adapt_accent: bool,
     pub(crate) adapt_accent_custom_color: Option<[u8; 3]>,
     pub(crate) adapt_accent_picker: Entity<HeroColorPickerState>,
@@ -629,8 +613,6 @@ pub(crate) struct LynxMenuApp {
     _window_bounds_sub: Subscription,
     _language_sub: Subscription,
     _font_sub: Subscription,
-    _menu_theme_sub: Subscription,
-    _icon_pack_sub: Subscription,
     _window_opacity_sub: Subscription,
     _menu_opacity_sub: Subscription,
     _solar_duotone_picker_sub: Subscription,
@@ -1004,42 +986,6 @@ impl LynxMenuApp {
             },
         );
 
-        let menu_theme_items = menu_theme_select_items(language);
-        let menu_theme_index = config::MenuTheme::ALL
-            .iter()
-            .position(|&t| t == menu_theme)
-            .unwrap_or(0);
-        let menu_theme_select =
-            cx.new(|cx| HeroSelectState::new(menu_theme_items, Some(menu_theme_index), cx));
-        let menu_theme_sub = cx.subscribe_in(
-            &menu_theme_select,
-            window,
-            |this, _, event: &HeroSelectEvent, _, cx| {
-                let HeroSelectEvent::Confirm(ix) = *event;
-                if let Some(&selected) = config::MenuTheme::ALL.get(ix) {
-                    this.set_menu_theme(selected, cx);
-                }
-            },
-        );
-
-        let icon_pack_items = icon_pack_select_items(language);
-        let icon_pack_index = config::IconPack::ALL
-            .iter()
-            .position(|&p| p == icon_pack)
-            .unwrap_or(0);
-        let icon_pack_select =
-            cx.new(|cx| HeroSelectState::new(icon_pack_items, Some(icon_pack_index), cx));
-        let icon_pack_sub = cx.subscribe_in(
-            &icon_pack_select,
-            window,
-            |this, _, event: &HeroSelectEvent, _, cx| {
-                let HeroSelectEvent::Confirm(ix) = *event;
-                if let Some(&selected) = config::IconPack::ALL.get(ix) {
-                    this.set_icon_pack(selected, cx);
-                }
-            },
-        );
-
         let go_to_link_path_input = cx.new(|cx| InputState::new(window, cx));
         let go_to_link_label_input = cx.new(|cx| InputState::new(window, cx));
         let go_to_link_group_input = cx.new(|cx| InputState::new(window, cx));
@@ -1244,6 +1190,7 @@ impl LynxMenuApp {
         Self {
             config,
             active_page,
+            appearance_subpage: None,
             sidebar_collapsed: false,
             sidebar_search_input,
             sidebar_search_query: String::new(),
@@ -1278,13 +1225,11 @@ impl LynxMenuApp {
             picking_font_file: false,
             theme_pref,
             menu_theme,
-            menu_theme_select,
             icon_pack,
             solar_icon_style,
             solar_duotone_color,
             solar_duotone_custom_color,
             solar_duotone_picker,
-            icon_pack_select,
             adapt_accent,
             adapt_accent_custom_color,
             adapt_accent_picker,
@@ -1330,8 +1275,6 @@ impl LynxMenuApp {
             _window_bounds_sub: window_bounds_sub,
             _language_sub: language_sub,
             _font_sub: font_sub,
-            _menu_theme_sub: menu_theme_sub,
-            _icon_pack_sub: icon_pack_sub,
             _window_opacity_sub: window_opacity_sub,
             _menu_opacity_sub: menu_opacity_sub,
             _solar_duotone_picker_sub: solar_duotone_picker_sub,
@@ -1389,6 +1332,7 @@ impl LynxMenuApp {
     }
 
     pub(crate) fn select_page(&mut self, page: ui::AppPage, cx: &mut Context<Self>) {
+        let cleared_subpage = self.appearance_subpage.take().is_some();
         if self.active_page != page {
             self.active_page = page;
             match page {
@@ -1402,6 +1346,32 @@ impl LynxMenuApp {
                 _ => {}
             }
             self.sync_profiling_state();
+            cx.notify();
+        } else if cleared_subpage {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn select_appearance_subpage(
+        &mut self,
+        subpage: Option<ui::AppearanceSubPage>,
+        cx: &mut Context<Self>,
+    ) {
+        let page_changed = self.active_page != ui::AppPage::Appearance;
+        let sub_changed = self.appearance_subpage != subpage;
+        self.active_page = ui::AppPage::Appearance;
+        self.appearance_subpage = subpage;
+        if page_changed {
+            self.sync_profiling_state();
+        }
+        if page_changed || sub_changed {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn navigate_back(&mut self, cx: &mut Context<Self>) {
+        if self.active_page == ui::AppPage::Appearance && self.appearance_subpage.is_some() {
+            self.appearance_subpage = None;
             cx.notify();
         }
     }
@@ -1505,6 +1475,7 @@ impl LynxMenuApp {
         match target {
             ui::SearchTarget::Page(page) => self.select_page(page, cx),
             ui::SearchTarget::GeneralSurfaces => self.open_general_surfaces(cx),
+            ui::SearchTarget::AppearanceSub(sub) => self.select_appearance_subpage(Some(sub), cx),
             ui::SearchTarget::ShortcutsDialog => self.open_shortcuts_dialog(window, cx),
         }
     }
@@ -3321,24 +3292,6 @@ impl LynxMenuApp {
             select.set_items(items, cx);
             select.set_selected_index(Some(lang_index), cx);
         });
-        let menu_theme_items = menu_theme_select_items(self.language);
-        let menu_theme_index = config::MenuTheme::ALL
-            .iter()
-            .position(|&t| t == self.menu_theme)
-            .unwrap_or(0);
-        self.menu_theme_select.update(cx, |select, cx| {
-            select.set_items(menu_theme_items, cx);
-            select.set_selected_index(Some(menu_theme_index), cx);
-        });
-        let icon_pack_items = icon_pack_select_items(self.language);
-        let icon_pack_index = config::IconPack::ALL
-            .iter()
-            .position(|&p| p == self.icon_pack)
-            .unwrap_or(0);
-        self.icon_pack_select.update(cx, |select, cx| {
-            select.set_items(icon_pack_items, cx);
-            select.set_selected_index(Some(icon_pack_index), cx);
-        });
         self.rebuild_font_select(cx);
         cx.notify();
     }
@@ -3867,30 +3820,12 @@ impl LynxMenuApp {
         });
         self.theme_pref = self.config.theme;
         self.menu_theme = self.config.menu_theme;
-        let menu_theme_items = menu_theme_select_items(self.language);
-        let menu_theme_index = config::MenuTheme::ALL
-            .iter()
-            .position(|&t| t == self.menu_theme)
-            .unwrap_or(0);
-        self.menu_theme_select.update(cx, |select, cx| {
-            select.set_items(menu_theme_items, cx);
-            select.set_selected_index(Some(menu_theme_index), cx);
-        });
         self.icon_pack = self.config.icon_pack;
         self.solar_icon_style = self.config.solar_icon_style;
         self.solar_duotone_color = self.config.solar_duotone_color;
         self.solar_duotone_custom_color = self.config.solar_duotone_custom_color;
         self.solar_duotone_picker.update(cx, |picker, cx| {
             picker.set_color(self.solar_duotone_custom_color, window, cx);
-        });
-        let icon_pack_items = icon_pack_select_items(self.language);
-        let icon_pack_index = config::IconPack::ALL
-            .iter()
-            .position(|&p| p == self.icon_pack)
-            .unwrap_or(0);
-        self.icon_pack_select.update(cx, |select, cx| {
-            select.set_items(icon_pack_items, cx);
-            select.set_selected_index(Some(icon_pack_index), cx);
         });
         apply_theme_preference(self.theme_pref, Some(window), cx);
         self.font_pref = self.config.font.clone();
@@ -4328,6 +4263,7 @@ fn main() {
                 KeyBinding::new("ctrl-5", NavExtensions, Some("LynxMenuApp")),
                 KeyBinding::new("ctrl-6", NavSystem, Some("LynxMenuApp")),
                 KeyBinding::new("ctrl-7", NavUpdates, Some("LynxMenuApp")),
+                KeyBinding::new("alt-left", NavBack, Some("LynxMenuApp")),
                 KeyBinding::new("ctrl-/", OpenShortcuts, Some("LynxMenuApp")),
                 KeyBinding::new("ctrl-k", FocusSearch, Some("LynxMenuApp")),
                 KeyBinding::new("ctrl-f", FocusSearch, Some("LynxMenuApp")),
