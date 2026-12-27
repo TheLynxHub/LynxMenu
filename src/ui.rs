@@ -21,10 +21,10 @@ use gpui_kit::{
 use crate::heroui::{
     HeroAlert, HeroBadge, HeroBadgeAnchor, HeroBadgeColor, HeroButton, HeroCard, HeroCheckbox,
     HeroChip, HeroChipColor, HeroChipVariant, HeroColorPicker, HeroColorSwatchPicker,
-    HeroDescriptionList, HeroKbd, HeroListBox, HeroListBoxItem, HeroListBoxSection, HeroMotion,
-    HeroProgressBar, HeroProgressColor, HeroScrollShadow, HeroSearchField, HeroSelect,
-    HeroSeparator, HeroSize, HeroSlider, HeroSwatchSize, HeroSwitch, HeroTabItem, HeroTabs,
-    HeroTokens, HeroTooltip,
+    HeroDescriptionList, HeroDisclosure, HeroKbd, HeroListBox, HeroListBoxItem,
+    HeroListBoxSection, HeroMotion, HeroProgressBar, HeroProgressColor, HeroRadioCard,
+    HeroRadioGroup, HeroScrollShadow, HeroSearchField, HeroSelect, HeroSeparator, HeroSize,
+    HeroSlider, HeroSwatchSize, HeroSwitch, HeroTabItem, HeroTabs, HeroTokens, HeroTooltip,
 };
 use crate::{
     FocusSearch, LynxMenuApp, NavAppearance, NavExtensions, NavGeneral, NavGoTo, NavMenuTools,
@@ -99,6 +99,7 @@ impl AppPage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SearchTarget {
     Page(AppPage),
+    GeneralSurfaces,
     ShortcutsDialog,
 }
 
@@ -106,6 +107,7 @@ impl SearchTarget {
     fn solar_icon_slug(self) -> &'static str {
         match self {
             Self::Page(page) => page.solar_icon_slug(),
+            Self::GeneralSurfaces => "layers-minimalistic",
             Self::ShortcutsDialog => "keyboard",
         }
     }
@@ -113,6 +115,7 @@ impl SearchTarget {
     fn subtitle(self, s: &'static Strings) -> &'static str {
         match self {
             Self::Page(page) => page.title(s),
+            Self::GeneralSurfaces => s.page_general_title,
             Self::ShortcutsDialog => s.page_shortcuts_title,
         }
     }
@@ -135,20 +138,41 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
     let needle = trimmed.to_lowercase();
     let s = lang.strings();
 
-    let catalog: [(&'static str, SearchTarget, &'static str, &[&'static str], &'static str); 21] = [
+    let catalog: [(&'static str, SearchTarget, &'static str, &[&'static str], &'static str); 23] = [
         (
             "hit-context-menu",
             SearchTarget::Page(AppPage::General),
             s.card_context_menu,
+            &[s.page_general_title, s.replace_win11_menu_title],
+            "general context menu windows 11 right click explorer desktop",
+        ),
+        (
+            "hit-additional-surfaces",
+            SearchTarget::GeneralSurfaces,
+            s.additional_surfaces_title,
             &[
-                s.page_general_title,
-                s.replace_win11_menu_title,
+                s.surface_taskbar_title,
+                s.surface_notif_title,
+                s.surface_edit_box_title,
+                s.surface_explorer_bar_title,
                 s.replace_taskbar_menu_title,
                 s.replace_notif_menu_title,
                 s.replace_edit_box_menu_title,
                 s.replace_explorer_bar_menu_title,
             ],
-            "general context menu windows 11 taskbar win+x notification center explorer address bar text box right click",
+            "additional windows surfaces taskbar win+x notification center explorer address bar text box tabs",
+        ),
+        (
+            "hit-edit-mode",
+            SearchTarget::Page(AppPage::General),
+            s.show_edit_button_title,
+            &[
+                s.edit_mode_hold_ctrl,
+                s.edit_mode_always,
+                s.edit_mode_hotkey,
+                s.edit_mode_disabled,
+            ],
+            "edit menu button mode hold ctrl hotkey ctrl+e customize reorder",
         ),
         (
             "hit-startup-tray",
@@ -158,9 +182,8 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
                 s.auto_startup_title,
                 s.start_in_tray_title,
                 s.close_to_tray_title,
-                s.show_edit_button_title,
             ],
-            "startup boot autostart tray minimize close background behavior edit mode button hold ctrl",
+            "startup boot autostart tray minimize close background",
         ),
         (
             "hit-language",
@@ -1384,7 +1407,7 @@ fn render_main_pane(
                 .w_full()
                 .justify_center()
                 .border_b_1()
-                .border_color(hero.separator.opacity(0.50))
+                .border_color(hero.separator.opacity(0.40))
                 .child(
                     h_flex()
                         .w_full()
@@ -1393,7 +1416,7 @@ fn render_main_pane(
                         .items_center()
                         .gap_4()
                         .px_6()
-                        .py_4()
+                        .py_3p5()
                         .when(rtl, |this| this.flex_row_reverse())
                         .child(
                             v_flex()
@@ -1402,7 +1425,7 @@ fn render_main_pane(
                                 .when(rtl, |this| this.items_end().text_right())
                                 .child(
                                     div()
-                                        .text_lg()
+                                        .text_xl()
                                         .font_semibold()
                                         .text_color(hero.foreground)
                                         .child(page.title(s)),
@@ -1438,7 +1461,7 @@ fn render_main_pane(
                                 .max_w(rems(46.))
                                 .px_6()
                                 .py_5()
-                                .gap_6()
+                                .gap_5()
                                 .when_some(ready_banner_el, |col, banner| col.child(banner))
                                 .child(page_body);
                             if !reduce_motion {
@@ -1472,37 +1495,311 @@ fn render_main_pane(
         )
 }
 
+fn general_surfaces_summary(
+    active: bool,
+    taskbar: bool,
+    notif: bool,
+    edit_box: bool,
+    explorer_bar: bool,
+    rtl: bool,
+    s: &'static Strings,
+) -> (usize, String) {
+    let mut names = Vec::with_capacity(4);
+    if taskbar {
+        names.push(s.surface_taskbar_title);
+    }
+    if notif {
+        names.push(s.surface_notif_title);
+    }
+    if edit_box {
+        names.push(s.surface_edit_box_title);
+    }
+    if explorer_bar {
+        names.push(s.surface_explorer_bar_title);
+    }
+    let enabled_count = names.len();
+    let sep = if rtl { "، " } else { ", " };
+    let summary = if !active {
+        s.additional_surfaces_paused.to_string()
+    } else if names.is_empty() {
+        s.additional_surfaces_none.to_string()
+    } else {
+        names.join(sep)
+    };
+    (enabled_count, summary)
+}
+
 fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
     let theme = cx.theme();
+    let hero = HeroTokens::for_theme(theme);
     let s = app.language.strings();
     let rtl = app.is_rtl();
     let active = app.installed && app.enabled;
     let card_alpha = card_surface_alpha(theme, app.window_opacity);
+    let (enabled_surfaces, surfaces_summary) = general_surfaces_summary(
+        active,
+        app.taskbar_menus,
+        app.notification_center_menus,
+        app.edit_box_menus,
+        app.explorer_bar_menus,
+        rtl,
+        s,
+    );
+
+    let sub_surface_row = |icon_slug: &'static str,
+                           title: &'static str,
+                           desc: &'static str,
+                           control: AnyElement|
+     -> AnyElement {
+        h_flex()
+            .w_full()
+            .justify_between()
+            .items_center()
+            .gap_3()
+            .py_2p5()
+            .when(rtl, |this| this.flex_row_reverse())
+            .when(!active, |this| this.opacity(hero.disabled_opacity))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2p5()
+                    .when(rtl, |this| this.flex_row_reverse())
+                    .child(
+                        icons::solar_linear_icon(icon_slug)
+                            .size(px(15.))
+                            .flex_shrink_0()
+                            .text_color(hero.muted),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .when(rtl, |this| this.items_end().text_right())
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_medium()
+                                    .text_color(hero.foreground)
+                                    .child(crate::i18n::rtl_text(title, rtl)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(hero.muted)
+                                    .child(crate::i18n::rtl_text(desc, rtl)),
+                            ),
+                    ),
+            )
+            .child(h_flex().flex_shrink_0().items_center().child(control))
+            .into_any_element()
+    };
+
+    let surface_rows = vec![
+        sub_surface_row(
+            "monitor",
+            s.surface_taskbar_title,
+            s.replace_taskbar_menu_desc,
+            HeroSwitch::new("taskbar-menus")
+                .sm()
+                .checked(app.taskbar_menus)
+                .disabled(!active)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_taskbar_menus(*next, cx);
+                }))
+                .into_any_element(),
+        ),
+        sub_surface_row(
+            "bell",
+            s.surface_notif_title,
+            s.replace_notif_menu_desc,
+            HeroSwitch::new("notification-center-menus")
+                .sm()
+                .checked(app.notification_center_menus)
+                .disabled(!active)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_notification_center_menus(*next, cx);
+                }))
+                .into_any_element(),
+        ),
+        sub_surface_row(
+            "text-field-focus",
+            s.surface_edit_box_title,
+            s.replace_edit_box_menu_desc,
+            HeroSwitch::new("edit-box-menus")
+                .sm()
+                .checked(app.edit_box_menus)
+                .disabled(!active)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_edit_box_menus(*next, cx);
+                }))
+                .into_any_element(),
+        ),
+        sub_surface_row(
+            "window-frame",
+            s.surface_explorer_bar_title,
+            s.replace_explorer_bar_menu_desc,
+            HeroSwitch::new("explorer-bar-menus")
+                .sm()
+                .checked(app.explorer_bar_menus)
+                .disabled(!active)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_explorer_bar_menus(*next, cx);
+                }))
+                .into_any_element(),
+        ),
+    ];
+
+    let surfaces_panel = v_flex()
+        .w_full()
+        .when(!rtl, |d| d.pl(px(62.)).pr_4())
+        .when(rtl, |d| d.pr(px(62.)).pl_4())
+        .pb_2()
+        .children(surface_rows.into_iter().enumerate().map(|(ix, row)| {
+            v_flex()
+                .w_full()
+                .when(ix > 0, |this| {
+                    this.child(HeroSeparator::horizontal().opacity(0.6))
+                })
+                .child(row)
+        }));
+
+    let context_menu_card = HeroCard::new()
+        .surface_opacity(card_alpha)
+        .row(
+            hero_setting_row(
+                icons::solar_ui_icon("cursor", active),
+                active,
+                s.replace_win11_menu_title,
+                if app.installed {
+                    s.replace_win11_menu_desc_installed
+                } else {
+                    s.replace_win11_menu_desc_uninstalled
+                },
+                HeroSwitch::new("enable-lynxmenu")
+                    .checked(app.enabled)
+                    .disabled(!app.installed)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_enabled(*next, cx);
+                    })),
+                theme,
+                rtl,
+            ),
+        )
+        .flush_row(
+            HeroDisclosure::new("general-additional-surfaces")
+                .expanded(app.general_surfaces_expanded)
+                .accessibility_label(s.additional_surfaces_title)
+                .trailing_meta(format!("{enabled_surfaces} / 4"))
+                .rounded_bottom(px(crate::ui_tweaks::SETTINGS_CARD_RADIUS_PX))
+                .on_toggle(cx.listener(|this, next, _, cx| {
+                    this.toggle_general_surfaces_expanded(*next, cx);
+                }))
+                .trigger(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_3()
+                        .when(rtl, |this| this.flex_row_reverse())
+                        .child(setting_icon_badge(
+                            icons::solar_linear_icon("layers-minimalistic"),
+                            false,
+                            theme,
+                        ))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_0p5()
+                                .when(rtl, |this| this.items_end().text_right())
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .text_color(hero.foreground)
+                                        .child(crate::i18n::rtl_text(
+                                            s.additional_surfaces_title,
+                                            rtl,
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .line_height(relative(1.45))
+                                        .text_color(hero.muted)
+                                        .child(crate::i18n::rtl_text(surfaces_summary, rtl)),
+                                ),
+                        ),
+                )
+                .content(surfaces_panel),
+        );
+
+    let edit_mode_section = section_block(
+        s.show_edit_button_title,
+        HeroRadioGroup::new("edit-button-mode")
+            .columns(2)
+            .child(
+                HeroRadioCard::new("edit-hold-ctrl", s.edit_mode_hold_ctrl)
+                    .description(s.edit_mode_hold_ctrl_desc)
+                    .selected(app.edit_button_mode == crate::config::EditButtonMode::HoldCtrl)
+                    .surface_opacity(card_alpha)
+                    .on_select(cx.listener(|this, _, _, cx| {
+                        this.set_edit_button_mode(crate::config::EditButtonMode::HoldCtrl, cx);
+                    })),
+            )
+            .child(
+                HeroRadioCard::new("edit-always", s.edit_mode_always)
+                    .description(s.edit_mode_always_desc)
+                    .selected(app.edit_button_mode == crate::config::EditButtonMode::Always)
+                    .surface_opacity(card_alpha)
+                    .on_select(cx.listener(|this, _, _, cx| {
+                        this.set_edit_button_mode(crate::config::EditButtonMode::Always, cx);
+                    })),
+            )
+            .child(
+                HeroRadioCard::new("edit-hotkey", s.edit_mode_hotkey)
+                    .description(s.edit_mode_hotkey_desc)
+                    .selected(app.edit_button_mode == crate::config::EditButtonMode::HotkeyOnly)
+                    .surface_opacity(card_alpha)
+                    .on_select(cx.listener(|this, _, _, cx| {
+                        this.set_edit_button_mode(crate::config::EditButtonMode::HotkeyOnly, cx);
+                    })),
+            )
+            .child(
+                HeroRadioCard::new("edit-disabled", s.edit_mode_disabled)
+                    .description(s.edit_mode_disabled_desc)
+                    .selected(app.edit_button_mode == crate::config::EditButtonMode::Disabled)
+                    .surface_opacity(card_alpha)
+                    .on_select(cx.listener(|this, _, _, cx| {
+                        this.set_edit_button_mode(crate::config::EditButtonMode::Disabled, cx);
+                    })),
+            ),
+        theme,
+        rtl,
+    );
 
     v_flex()
         .w_full()
-        .gap_6()
+        .gap_5()
         .when(!app.installed, |this| {
             this.child(
-                v_flex()
-                    .gap_3()
-                    .when(rtl, |this| this.items_end())
-                    .child(
-                        HeroAlert::warning("hook-not-installed", s.hook_not_installed_body)
-                            .title(s.hook_not_installed_title)
-                            .surface_opacity(card_alpha),
-                    )
-                    .child(
-                        h_flex().gap_2().child(
-                            HeroButton::new("general-install-hook")
-                                .primary()
-                                .sm()
-                                .icon(IconName::PlugZap)
-                                .label(s.install_hook)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.install_hook(Some(window), cx);
-                                })),
-                        ),
+                HeroAlert::warning("hook-not-installed", s.hook_not_installed_body)
+                    .title(s.hook_not_installed_title)
+                    .surface_opacity(card_alpha)
+                    .action(
+                        HeroButton::new("general-install-hook")
+                            .primary()
+                            .sm()
+                            .icon(IconName::PlugZap)
+                            .label(s.install_hook)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.install_hook(Some(window), cx);
+                            })),
                     ),
             )
         })
@@ -1517,87 +1814,18 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
                     })),
             )
         })
-        .child(settings_card(
+        .child(section_block(
             s.card_context_menu,
-            vec![
-                setting_row(
-                    s.replace_win11_menu_title,
-                    if app.installed {
-                        s.replace_win11_menu_desc_installed
-                    } else {
-                        s.replace_win11_menu_desc_uninstalled
-                    },
-                    HeroSwitch::new("enable-lynxmenu")
-                        .checked(app.enabled)
-                        .disabled(!app.installed)
-                        .on_change(cx.listener(|this, next, _, cx| {
-                            this.toggle_enabled(*next, cx);
-                        })),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
-                setting_row(
-                    s.replace_taskbar_menu_title,
-                    s.replace_taskbar_menu_desc,
-                    HeroSwitch::new("taskbar-menus")
-                        .checked(app.taskbar_menus)
-                        .disabled(!active)
-                        .on_change(cx.listener(|this, next, _, cx| {
-                            this.toggle_taskbar_menus(*next, cx);
-                        })),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
-                setting_row(
-                    s.replace_notif_menu_title,
-                    s.replace_notif_menu_desc,
-                    HeroSwitch::new("notification-center-menus")
-                        .checked(app.notification_center_menus)
-                        .disabled(!active)
-                        .on_change(cx.listener(|this, next, _, cx| {
-                            this.toggle_notification_center_menus(*next, cx);
-                        })),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
-                setting_row(
-                    s.replace_edit_box_menu_title,
-                    s.replace_edit_box_menu_desc,
-                    HeroSwitch::new("edit-box-menus")
-                        .checked(app.edit_box_menus)
-                        .disabled(!active)
-                        .on_change(cx.listener(|this, next, _, cx| {
-                            this.toggle_edit_box_menus(*next, cx);
-                        })),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
-                setting_row(
-                    s.replace_explorer_bar_menu_title,
-                    s.replace_explorer_bar_menu_desc,
-                    HeroSwitch::new("explorer-bar-menus")
-                        .checked(app.explorer_bar_menus)
-                        .disabled(!active)
-                        .on_change(cx.listener(|this, next, _, cx| {
-                            this.toggle_explorer_bar_menus(*next, cx);
-                        })),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
-            ],
+            context_menu_card,
             theme,
             rtl,
-            app.window_opacity,
         ))
+        .child(edit_mode_section)
         .child(settings_card(
             s.card_startup_tray,
             vec![
-                setting_row(
+                icon_setting_row(
+                    "rocket-2",
                     s.auto_startup_title,
                     s.auto_startup_desc,
                     HeroSwitch::new("auto-startup")
@@ -1609,7 +1837,8 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
                     rtl,
                 )
                 .into_any_element(),
-                setting_row(
+                icon_setting_row(
+                    "minimize",
                     s.start_in_tray_title,
                     s.start_in_tray_desc,
                     HeroSwitch::new("start-in-tray")
@@ -1621,52 +1850,14 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
                     rtl,
                 )
                 .into_any_element(),
-                setting_row(
+                icon_setting_row(
+                    "square-top-down",
                     s.close_to_tray_title,
                     s.close_to_tray_desc,
                     HeroSwitch::new("close-to-tray")
                         .checked(app.close_to_tray)
                         .on_change(cx.listener(|this, next, _, cx| {
                             this.toggle_close_to_tray(*next, cx);
-                        })),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
-                setting_row(
-                    s.show_edit_button_title,
-                    s.show_edit_button_desc,
-                    HeroTabs::new("edit-button-mode")
-                        .compact(true)
-                        .child(
-                            HeroTabItem::new("edit-hold-ctrl", s.edit_mode_hold_ctrl).selected(
-                                app.edit_button_mode == crate::config::EditButtonMode::HoldCtrl,
-                            ),
-                        )
-                        .child(
-                            HeroTabItem::new("edit-always", s.edit_mode_always).selected(
-                                app.edit_button_mode == crate::config::EditButtonMode::Always,
-                            ),
-                        )
-                        .child(
-                            HeroTabItem::new("edit-hotkey", s.edit_mode_hotkey).selected(
-                                app.edit_button_mode == crate::config::EditButtonMode::HotkeyOnly,
-                            ),
-                        )
-                        .child(
-                            HeroTabItem::new("edit-disabled", s.edit_mode_disabled).selected(
-                                app.edit_button_mode == crate::config::EditButtonMode::Disabled,
-                            ),
-                        )
-                        .on_select(cx.listener(|this, idx, _, cx| {
-                            let mode = match idx {
-                                0 => crate::config::EditButtonMode::HoldCtrl,
-                                1 => crate::config::EditButtonMode::Always,
-                                2 => crate::config::EditButtonMode::HotkeyOnly,
-                                3 => crate::config::EditButtonMode::Disabled,
-                                _ => return,
-                            };
-                            this.set_edit_button_mode(mode, cx);
                         })),
                     theme,
                     rtl,
@@ -1679,7 +1870,8 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
         ))
         .child({
             let mut language_rows = vec![
-                setting_row(
+                icon_setting_row(
+                    "global",
                     s.language_title,
                     s.language_desc,
                     HeroSelect::new(&app.language_select).w(rems(13.5)),
@@ -1690,7 +1882,8 @@ fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl Int
             ];
             if app.language.is_rtl() {
                 language_rows.push(
-                    setting_row(
+                    icon_setting_row(
+                        "align-right",
                         s.rtl_layout_title,
                         s.rtl_layout_desc,
                         HeroSwitch::new("rtl-layout")
@@ -3146,7 +3339,7 @@ fn render_menu_tools_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                         .sm()
                         .label(s.extra_tb_open_general)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.select_page(AppPage::General, cx);
+                            this.open_general_surfaces(cx);
                         })),
                 )
                 .into_any_element(),
@@ -5100,6 +5293,96 @@ fn settings_card(
     section_block(title, card, theme, rtl)
 }
 
+fn setting_icon_badge(icon: Icon, accent: bool, theme: &Theme) -> impl IntoElement {
+    let hero = HeroTokens::for_theme(theme);
+    let (bg, fg) = if accent {
+        (hero.accent_soft, hero.accent)
+    } else {
+        (
+            hero.default.opacity(if theme.is_dark() { 0.55 } else { 0.65 }),
+            hero.muted,
+        )
+    };
+    div()
+        .size(px(34.))
+        .flex_shrink_0()
+        .rounded(hero.radius.lg)
+        .bg(bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon.size(px(17.)).text_color(fg))
+}
+
+fn hero_setting_row(
+    icon: Icon,
+    accent: bool,
+    title: &'static str,
+    description: &'static str,
+    control: impl IntoElement,
+    theme: &Theme,
+    rtl: bool,
+) -> impl IntoElement {
+    let hero = HeroTokens::for_theme(theme);
+    h_flex()
+        .w_full()
+        .justify_between()
+        .items_center()
+        .gap_4()
+        .when(rtl, |this| this.flex_row_reverse())
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_3()
+                .when(rtl, |this| this.flex_row_reverse())
+                .child(setting_icon_badge(icon, accent, theme))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .when(rtl, |this| this.items_end().text_right())
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(hero.foreground)
+                                .child(crate::i18n::rtl_text(title, rtl)),
+                        )
+                        .when(!description.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(hero.muted)
+                                    .child(crate::i18n::rtl_text(description, rtl)),
+                            )
+                        }),
+                ),
+        )
+        .child(h_flex().flex_shrink_0().items_center().child(control))
+}
+
+fn icon_setting_row(
+    icon_slug: &'static str,
+    title: &'static str,
+    description: &'static str,
+    control: impl IntoElement,
+    theme: &Theme,
+    rtl: bool,
+) -> impl IntoElement {
+    hero_setting_row(
+        icons::solar_linear_icon(icon_slug),
+        false,
+        title,
+        description,
+        control,
+        theme,
+        rtl,
+    )
+}
+
 fn setting_row(
     title: &'static str,
     description: &'static str,
@@ -5135,14 +5418,14 @@ fn setting_row_owned(
                         .text_sm()
                         .font_medium()
                         .text_color(hero.foreground)
-                        .child(title),
+                        .child(crate::i18n::rtl_text(title, rtl)),
                 )
                 .when(!description.is_empty(), |this| {
                     this.child(
                         div()
                             .text_xs()
                             .text_color(hero.muted)
-                            .child(description),
+                            .child(crate::i18n::rtl_text(description, rtl)),
                     )
                 }),
         )
@@ -5851,6 +6134,13 @@ mod tests {
                 .any(|h| h.target == SearchTarget::ShortcutsDialog)
         );
 
+        let surfaces_hits = super::search_settings_entries("taskbar", Language::English);
+        assert!(
+            surfaces_hits
+                .iter()
+                .any(|h| h.target == SearchTarget::GeneralSurfaces)
+        );
+
         let fa_hits = super::search_settings_entries("زبان", Language::Persian);
         assert!(
             fa_hits
@@ -5859,6 +6149,30 @@ mod tests {
         );
 
         assert!(super::search_settings_entries("zzznomatch999", Language::English).is_empty());
+    }
+
+    #[test]
+    fn general_surfaces_summary_tracks_active_and_enabled_counts() {
+        let s = crate::i18n::Language::English.strings();
+        let (count, text) = super::general_surfaces_summary(true, true, false, true, true, false, s);
+        assert_eq!(count, 3);
+        assert!(text.contains(s.surface_taskbar_title));
+        assert!(!text.contains(s.surface_notif_title));
+        assert!(text.contains(", "));
+
+        let s_fa = crate::i18n::Language::Persian.strings();
+        let (_, fa_text) = super::general_surfaces_summary(true, true, false, true, false, true, s_fa);
+        assert!(fa_text.contains("، "));
+
+        let (zero, none_text) =
+            super::general_surfaces_summary(true, false, false, false, false, false, s);
+        assert_eq!(zero, 0);
+        assert_eq!(none_text, s.additional_surfaces_none);
+
+        let (paused_count, paused_text) =
+            super::general_surfaces_summary(false, true, true, false, false, false, s);
+        assert_eq!(paused_count, 2);
+        assert_eq!(paused_text, s.additional_surfaces_paused);
     }
 
     #[test]

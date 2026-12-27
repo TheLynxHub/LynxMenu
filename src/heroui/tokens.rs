@@ -42,7 +42,7 @@ pub fn oklch(l: f32, c: f32, h_deg: f32) -> Hsla {
 }
 
 /// Mixes two opaque or translucent colors in OKLab using CSS `color-mix(in oklab, a pa, b pb)` weights.
-fn mix_weighted(a: Hsla, wa: f32, b: Hsla, wb: f32) -> Hsla {
+pub(crate) fn mix_weighted(a: Hsla, wa: f32, b: Hsla, wb: f32) -> Hsla {
     let total = (wa + wb).max(1e-5);
     a.mix_oklab(b, (wa / total).clamp(0.0, 1.0))
 }

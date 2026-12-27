@@ -11,9 +11,11 @@ pub mod chip;
 pub mod close_button;
 pub mod color_picker;
 pub mod color_swatch_picker;
+pub mod disclosure;
 pub mod kbd;
 pub mod list_box;
 pub mod progress_bar;
+pub mod radio_group;
 pub mod scroll_shadow;
 pub mod search_field;
 pub mod select;
@@ -42,10 +44,14 @@ pub use color_swatch_picker::{
     HeroColorSwatch, HeroColorSwatchItem, HeroColorSwatchPicker, HeroSwatchLayout, HeroSwatchSize,
     HeroSwatchVariant,
 };
+#[allow(unused_imports)]
+pub use disclosure::HeroDisclosure;
 pub use kbd::HeroKbd;
 pub use list_box::{HeroListBox, HeroListBoxItem, HeroListBoxSection};
 #[allow(unused_imports)]
 pub use progress_bar::{HeroProgressBar, HeroProgressColor, HeroProgressSize};
+#[allow(unused_imports)]
+pub use radio_group::{HeroRadioCard, HeroRadioGroup};
 pub use scroll_shadow::HeroScrollShadow;
 #[allow(unused_imports)]
 pub use search_field::{HeroSearchField, HeroSearchFieldVariant};

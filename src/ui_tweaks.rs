@@ -41,8 +41,14 @@ pub const DEFAULT_PRESET_COLORS: [[u8; 3]; 7] = [
     [0x10, 0xB9, 0x81], // Emerald
 ];
 
-/// Corner radius (px) for the grouped HeroUI settings cards (`min(32px, radius-3xl)`).
-pub const SETTINGS_CARD_RADIUS_PX: f32 = 24.0;
+/// Corner radius (px) for grouped HeroUI settings cards (`--radius-2xl`, concentric with 12px inner controls).
+pub const SETTINGS_CARD_RADIUS_PX: f32 = 16.0;
+
+/// Animation duration (ms) for `HeroDisclosure` vertical height/opacity reveal.
+pub const DISCLOSURE_ANIM_MS: u64 = 200;
+
+/// Animation duration (ms) for `HeroRadioCard` border/fill selection transitions.
+pub const RADIO_CARD_ANIM_MS: u64 = 150;
 
 /// Sidebar expanded width (px) in the Settings window.
 pub const SIDEBAR_WIDTH_PX: f32 = 260.0;

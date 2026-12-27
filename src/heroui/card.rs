@@ -150,8 +150,14 @@ impl gpui_kit::RenderOnce for HeroSeparator {
     }
 }
 
-/// Reusable HeroUI v3 `Card` (`card.css`): `rounded-3xl`, `--surface`, `--surface-shadow`,
-/// optional header (`title` + `description`), content/rows with `HeroSeparator`, and footer.
+struct CardRow {
+    element: AnyElement,
+    flush: bool,
+}
+
+/// Reusable HeroUI v3 `Card` (`card.css`): `rounded-2xl` (via `SETTINGS_CARD_RADIUS_PX`),
+/// `--surface`, `--surface-shadow`, optional header (`title` + `description`),
+/// content/rows with `HeroSeparator`, and footer.
 #[derive(IntoElement)]
 pub struct HeroCard {
     style: StyleRefinement,
@@ -160,7 +166,7 @@ pub struct HeroCard {
     compact: bool,
     title: Option<SharedString>,
     description: Option<SharedString>,
-    rows: Vec<AnyElement>,
+    rows: Vec<CardRow>,
     footer: Option<AnyElement>,
 }
 
@@ -205,12 +211,27 @@ impl HeroCard {
     }
 
     pub fn row(mut self, row: impl IntoElement) -> Self {
-        self.rows.push(row.into_any_element());
+        self.rows.push(CardRow {
+            element: row.into_any_element(),
+            flush: false,
+        });
+        self
+    }
+
+    /// Adds a full-bleed row without outer row padding (for edge-to-edge interactive disclosures).
+    pub fn flush_row(mut self, row: impl IntoElement) -> Self {
+        self.rows.push(CardRow {
+            element: row.into_any_element(),
+            flush: true,
+        });
         self
     }
 
     pub fn rows(mut self, rows: impl IntoIterator<Item = AnyElement>) -> Self {
-        self.rows.extend(rows);
+        self.rows.extend(rows.into_iter().map(|element| CardRow {
+            element,
+            flush: false,
+        }));
         self
     }
 
@@ -283,14 +304,16 @@ impl gpui_kit::RenderOnce for HeroCard {
                     .when(ix > 0 || has_header, |this| {
                         this.child(div().w_full().px_4().child(HeroSeparator::horizontal()))
                     })
-                    .child(
+                    .child(if row.flush {
+                        div().w_full().child(row.element)
+                    } else {
                         div()
                             .w_full()
                             .px_4()
                             .when(self.compact, |this| this.py_2p5())
-                            .when(!self.compact, |this| this.py_3p5())
-                            .child(row),
-                    )
+                            .when(!self.compact, |this| this.py_3())
+                            .child(row.element)
+                    })
             }))
             .when_some(self.footer, |this, footer| {
                 this.child(

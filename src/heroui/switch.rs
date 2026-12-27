@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use super::button::HeroSize;
-use super::tokens::{HeroMotion, HeroTokens};
+use super::tokens::{HeroMotion, HeroTokens, mix_weighted};
 
 /// Reusable HeroUI v3 `Switch` with HeroUI's signature wide rectangular-pill thumb (`1.375:1`),
 /// spring travel animation, and semantic tokens.
@@ -119,6 +119,20 @@ impl HeroSwitch {
         self.on_change = Some(Rc::new(handler));
         self
     }
+
+    pub(crate) fn unchecked_track_bg(tokens: &HeroTokens, active: bool) -> gpui_kit::Hsla {
+        if tokens.is_dark {
+            if active {
+                tokens.default.opacity(0.80)
+            } else {
+                tokens.default
+            }
+        } else if active {
+            mix_weighted(tokens.default, 52.0, tokens.default_foreground, 48.0)
+        } else {
+            mix_weighted(tokens.default, 60.0, tokens.default_foreground, 40.0)
+        }
+    }
 }
 
 impl Styled for HeroSwitch {
@@ -206,10 +220,8 @@ impl gpui_kit::RenderOnce for HeroSwitch {
             } else {
                 tokens.accent
             }
-        } else if is_hovered || is_pressed {
-            tokens.default.opacity(0.80)
         } else {
-            tokens.default
+            Self::unchecked_track_bg(&tokens, is_hovered || is_pressed)
         };
         let track_bg = HeroMotion::transition_color(
             (self.id.clone(), "hero-switch-track-bg"),
@@ -362,5 +374,35 @@ impl gpui_kit::RenderOnce for HeroSwitch {
                         .child(desc),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn relative_luminance(c: gpui_kit::Hsla) -> f32 {
+        let rgba: gpui_kit::Rgba = c.into();
+        let lin = |v: f32| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(rgba.r) + 0.7152 * lin(rgba.g) + 0.0722 * lin(rgba.b)
+    }
+
+    #[test]
+    fn light_unchecked_switch_track_clears_non_text_contrast() {
+        let tokens = HeroTokens::light();
+        let track = HeroSwitch::unchecked_track_bg(&tokens, false);
+        let hovered = HeroSwitch::unchecked_track_bg(&tokens, true);
+        let l_card = relative_luminance(tokens.surface);
+        let l_track = relative_luminance(track);
+        let l_hover = relative_luminance(hovered);
+        let ratio = (l_card + 0.05) / (l_track + 0.05);
+        assert!(ratio >= 3.0, "expected >= 3.0:1 contrast, got {ratio:.2}:1");
+        assert!(l_hover < l_track, "light hover should darken track");
     }
 }

@@ -555,6 +555,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) notification_center_menus: bool,
     pub(crate) explorer_bar_menus: bool,
     pub(crate) edit_box_menus: bool,
+    pub(crate) general_surfaces_expanded: bool,
     pub(crate) extra_features: config::ExtraFeatures,
     pub(crate) go_to_builtins_expanded: bool,
     pub(crate) go_to_adding_link: bool,
@@ -1255,6 +1256,7 @@ impl LynxMenuApp {
             notification_center_menus,
             explorer_bar_menus,
             edit_box_menus,
+            general_surfaces_expanded: false,
             extra_features,
             go_to_builtins_expanded: false,
             go_to_adding_link: false,
@@ -1473,6 +1475,26 @@ impl LynxMenuApp {
         }
     }
 
+    pub(crate) fn toggle_general_surfaces_expanded(
+        &mut self,
+        expanded: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.general_surfaces_expanded != expanded {
+            self.general_surfaces_expanded = expanded;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn open_general_surfaces(&mut self, cx: &mut Context<Self>) {
+        self.general_surfaces_expanded = true;
+        if self.active_page != ui::AppPage::General {
+            self.select_page(ui::AppPage::General, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
     pub(crate) fn commit_sidebar_search_result(
         &mut self,
         target: ui::SearchTarget,
@@ -1482,6 +1504,7 @@ impl LynxMenuApp {
         self.clear_sidebar_search(window, cx);
         match target {
             ui::SearchTarget::Page(page) => self.select_page(page, cx),
+            ui::SearchTarget::GeneralSurfaces => self.open_general_surfaces(cx),
             ui::SearchTarget::ShortcutsDialog => self.open_shortcuts_dialog(window, cx),
         }
     }
