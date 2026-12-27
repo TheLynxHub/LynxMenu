@@ -140,6 +140,8 @@ enum HostRequest {
         defer: Vec<String>,
         #[serde(default)]
         blocked: Vec<String>,
+        #[serde(default)]
+        lang: u8,
     },
     Query {
         id: u64,
@@ -152,6 +154,8 @@ enum HostRequest {
         blocked: Vec<String>,
         #[serde(default)]
         profile: bool,
+        #[serde(default)]
+        lang: u8,
     },
     QuerySendTo {
         id: u64,
@@ -474,16 +478,18 @@ fn warm_host(
     shell_windows: &mut Option<IShellWindows>,
     send_reply: &impl Fn(&HostReply),
 ) -> Option<HostRequest> {
-    let (mut menus, defer, blocked) = match rx.recv_timeout(WARM_WAIT) {
+    let (mut menus, defer, blocked, lang) = match rx.recv_timeout(WARM_WAIT) {
         Ok(HostRequest::Warm {
             menus,
             defer,
             blocked,
-        }) => (menus, defer, blocked),
+            lang,
+        }) => (menus, defer, blocked, lang),
         Ok(req) => return Some(req),
-        Err(mpsc::RecvTimeoutError::Timeout) => (Vec::new(), Vec::new(), Vec::new()),
+        Err(mpsc::RecvTimeoutError::Timeout) => (Vec::new(), Vec::new(), Vec::new(), 0),
         Err(mpsc::RecvTimeoutError::Disconnected) => return None,
     };
+    crate::i18n::set_active_language(crate::i18n::Language::from_u8(lang));
     com_block::set_blocked(&blocked);
     if !blocked.is_empty() {
         com_block::install();
@@ -604,7 +610,9 @@ fn handle_sta_request(
             defer,
             blocked,
             profile,
+            lang,
         } => {
+            crate::i18n::set_active_language(crate::i18n::Language::from_u8(lang));
             *active = None;
             com_block::set_blocked(&blocked);
             if profile || !blocked.is_empty() {
@@ -920,6 +928,7 @@ impl ShellHostClient {
             defer,
             blocked,
             profile,
+            lang: crate::i18n::active_language().to_u8(),
         };
         let send_to_req = need_send_to.then_some(HostRequest::QuerySendTo {
             id: send_to_id,
@@ -1118,6 +1127,7 @@ fn ensure_spare(g: &mut Inner, inner_arc: &Arc<Mutex<Inner>>) {
             menus,
             defer,
             blocked,
+            lang: crate::i18n::active_language().to_u8(),
         });
         g.spare = Some(spare);
     }

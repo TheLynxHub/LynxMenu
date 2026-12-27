@@ -264,8 +264,7 @@ const RELATIVE_PREVIEW_MAX_CHARS: usize = 34;
 /// (`win32_id = id - CMD_SHELL_EXT_BASE`) held by the isolated `--shell-host` process.
 pub const CMD_SHELL_EXT_BASE: u32 = 0x10000;
 
-/// Submenu labels used across instant construction and async hydration.
-pub const NEW_MENU_LABEL: &str = "New";
+/// Submenu label used in unit tests.
 #[cfg(test)]
 pub const APP_EXTENSIONS_LABEL: &str = "App extensions";
 
@@ -1438,14 +1437,24 @@ pub(crate) fn item_with_icon(
     }
 }
 
+fn with_mnemonic(mut entry: MenuEntry, ch: char) -> MenuEntry {
+    match &mut entry {
+        MenuEntry::Item { mnemonic, .. } | MenuEntry::Submenu { mnemonic, .. } => {
+            *mnemonic = Some(ch);
+        }
+        MenuEntry::Separator => {}
+    }
+    entry
+}
+
 fn top_action(id: u32, label: &str, disabled: bool, icon_name: &str) -> TopAction {
-    let mnemonic = match label {
-        "Cut" => Some('t'),
-        "Copy" => Some('c'),
-        "Paste" => Some('p'),
-        "Rename" => Some('m'),
-        "Share" => Some('h'),
-        "Delete" => Some('d'),
+    let mnemonic = match normalize_label(label).as_str() {
+        "cut" => Some('t'),
+        "copy" => Some('c'),
+        "paste" => Some('p'),
+        "rename" => Some('m'),
+        "share" => Some('h'),
+        "delete" => Some('d'),
         _ => label.chars().next().map(|c| c.to_ascii_lowercase()),
     };
     TopAction {
@@ -1519,20 +1528,25 @@ pub(crate) fn terminal_icon(override_ico: Option<MenuIcon>) -> Option<MenuIcon> 
     cached.or_else(|| Some(MenuIcon::Named("square-terminal".into())))
 }
 
-fn build_view_submenu(target: &ExplorerTarget) -> MenuEntry {
+fn build_view_submenu(target: &ExplorerTarget, s: &'static crate::i18n::Strings) -> MenuEntry {
     build_view_submenu_inner(
         target,
         ViewToggleOptions::from_bits(EXTRA_VIEW_TOGGLES.load(Ordering::Acquire)),
+        s,
     )
 }
 
-fn append_view_toggles(items: &mut Vec<MenuEntry>, is_desktop: bool, opts: ViewToggleOptions) {
+fn append_view_toggles(
+    items: &mut Vec<MenuEntry>,
+    is_desktop: bool,
+    opts: ViewToggleOptions,
+    s: &'static crate::i18n::Strings,
+) {
     if !opts.enabled || (is_desktop && !opts.desktop) {
         return;
     }
     let show_checkboxes = opts.checkboxes && !is_desktop;
     let state = read_explorer_view_toggles(opts.system_files, show_checkboxes);
-    let s = crate::i18n::active_language().strings();
     items.push(MenuEntry::Separator);
     items.push(view_item(
         CMD_VIEW_HIDDEN_FILES,
@@ -1572,7 +1586,11 @@ fn append_view_toggles(items: &mut Vec<MenuEntry>, is_desktop: bool, opts: ViewT
     }
 }
 
-fn build_view_submenu_inner(target: &ExplorerTarget, opts: ViewToggleOptions) -> MenuEntry {
+fn build_view_submenu_inner(
+    target: &ExplorerTarget,
+    opts: ViewToggleOptions,
+    s: &'static crate::i18n::Strings,
+) -> MenuEntry {
     let (mode, icon_sz) = target.view.view_mode.unwrap_or((FVM_ICON.0, 48));
     let flags = target.view.folder_flags;
 
@@ -1583,7 +1601,7 @@ fn build_view_submenu_inner(target: &ExplorerTarget, opts: ViewToggleOptions) ->
         vec![
             view_item(
                 CMD_VIEW_LARGE,
-                "Large icons",
+                s.menu_view_large,
                 Some("Ctrl+Shift+2"),
                 is_large,
                 true,
@@ -1591,7 +1609,7 @@ fn build_view_submenu_inner(target: &ExplorerTarget, opts: ViewToggleOptions) ->
             ),
             view_item(
                 CMD_VIEW_MEDIUM,
-                "Medium icons",
+                s.menu_view_medium,
                 Some("Ctrl+Shift+3"),
                 is_medium,
                 true,
@@ -1599,7 +1617,7 @@ fn build_view_submenu_inner(target: &ExplorerTarget, opts: ViewToggleOptions) ->
             ),
             view_item(
                 CMD_VIEW_SMALL,
-                "Small icons",
+                s.menu_view_small,
                 Some("Ctrl+Shift+4"),
                 is_small,
                 true,
@@ -1608,7 +1626,7 @@ fn build_view_submenu_inner(target: &ExplorerTarget, opts: ViewToggleOptions) ->
             MenuEntry::Separator,
             view_item(
                 CMD_VIEW_AUTO_ARRANGE,
-                "Auto arrange icons",
+                s.menu_view_auto_arrange,
                 None,
                 (flags & FWF_AUTOARRANGE.0 as u32) != 0,
                 false,
@@ -1616,7 +1634,7 @@ fn build_view_submenu_inner(target: &ExplorerTarget, opts: ViewToggleOptions) ->
             ),
             view_item(
                 CMD_VIEW_ALIGN_GRID,
-                "Align icons to grid",
+                s.menu_view_align_grid,
                 None,
                 (flags & FWF_SNAPTOGRID.0 as u32) != 0,
                 false,
@@ -1625,7 +1643,7 @@ fn build_view_submenu_inner(target: &ExplorerTarget, opts: ViewToggleOptions) ->
             MenuEntry::Separator,
             view_item(
                 CMD_VIEW_SHOW_DESKTOP_ICONS,
-                "Show desktop icons",
+                s.menu_view_show_desktop_icons,
                 None,
                 (flags & FWF_NOICONS.0 as u32) == 0,
                 false,
@@ -1636,7 +1654,7 @@ fn build_view_submenu_inner(target: &ExplorerTarget, opts: ViewToggleOptions) ->
         vec![
             view_item(
                 CMD_VIEW_EXTRA_LARGE,
-                "Extra large icons",
+                s.menu_view_extra_large,
                 Some("Ctrl+Shift+1"),
                 mode == FVM_ICON.0 && icon_sz >= 160,
                 true,
@@ -1644,7 +1662,7 @@ fn build_view_submenu_inner(target: &ExplorerTarget, opts: ViewToggleOptions) ->
             ),
             view_item(
                 CMD_VIEW_LARGE,
-                "Large icons",
+                s.menu_view_large,
                 Some("Ctrl+Shift+2"),
                 mode == FVM_ICON.0 && (72..160).contains(&icon_sz),
                 true,
@@ -1652,7 +1670,7 @@ fn build_view_submenu_inner(target: &ExplorerTarget, opts: ViewToggleOptions) ->
             ),
             view_item(
                 CMD_VIEW_MEDIUM,
-                "Medium icons",
+                s.menu_view_medium,
                 Some("Ctrl+Shift+3"),
                 mode == FVM_ICON.0 && icon_sz < 72,
                 true,
@@ -1660,7 +1678,7 @@ fn build_view_submenu_inner(target: &ExplorerTarget, opts: ViewToggleOptions) ->
             ),
             view_item(
                 CMD_VIEW_SMALL,
-                "Small icons",
+                s.menu_view_small,
                 Some("Ctrl+Shift+4"),
                 mode == FVM_SMALLICON.0,
                 true,
@@ -1668,7 +1686,7 @@ fn build_view_submenu_inner(target: &ExplorerTarget, opts: ViewToggleOptions) ->
             ),
             view_item(
                 CMD_VIEW_LIST,
-                "List",
+                s.menu_view_list,
                 Some("Ctrl+Shift+5"),
                 mode == FVM_LIST.0,
                 true,
@@ -1676,7 +1694,7 @@ fn build_view_submenu_inner(target: &ExplorerTarget, opts: ViewToggleOptions) ->
             ),
             view_item(
                 CMD_VIEW_DETAILS,
-                "Details",
+                s.menu_view_details,
                 Some("Ctrl+Shift+6"),
                 mode == FVM_DETAILS.0,
                 true,
@@ -1684,7 +1702,7 @@ fn build_view_submenu_inner(target: &ExplorerTarget, opts: ViewToggleOptions) ->
             ),
             view_item(
                 CMD_VIEW_TILES,
-                "Tiles",
+                s.menu_view_tiles,
                 Some("Ctrl+Shift+7"),
                 mode == FVM_TILE.0,
                 true,
@@ -1692,7 +1710,7 @@ fn build_view_submenu_inner(target: &ExplorerTarget, opts: ViewToggleOptions) ->
             ),
             view_item(
                 CMD_VIEW_CONTENT,
-                "Content",
+                s.menu_view_content,
                 Some("Ctrl+Shift+8"),
                 mode == FVM_CONTENT.0,
                 true,
@@ -1700,10 +1718,10 @@ fn build_view_submenu_inner(target: &ExplorerTarget, opts: ViewToggleOptions) ->
             ),
         ]
     };
-    append_view_toggles(&mut children, target.is_desktop, opts);
+    append_view_toggles(&mut children, target.is_desktop, opts, s);
 
     MenuEntry::Submenu {
-        label: "View".into(),
+        label: s.menu_view.into(),
         disabled: false,
         icon: Some(MenuIcon::Named("layout-grid".into())),
         mnemonic: Some('v'),
@@ -1711,7 +1729,7 @@ fn build_view_submenu_inner(target: &ExplorerTarget, opts: ViewToggleOptions) ->
     }
 }
 
-fn build_sort_submenu(target: &ExplorerTarget) -> MenuEntry {
+fn build_sort_submenu(target: &ExplorerTarget, s: &'static crate::i18n::Strings) -> MenuEntry {
     let (active_key, active_dir) = target
         .view
         .sort_col
@@ -1719,28 +1737,28 @@ fn build_sort_submenu(target: &ExplorerTarget) -> MenuEntry {
 
     let mut children = if target.is_desktop {
         vec![
-            radio_item(CMD_SORT_NAME, "Name", active_key == PKEY_ITEM_NAME_DISPLAY),
-            radio_item(CMD_SORT_SIZE, "Size", active_key == PKEY_SIZE),
-            radio_item(CMD_SORT_TYPE, "Item type", active_key == PKEY_ITEM_TYPE_TEXT),
+            radio_item(CMD_SORT_NAME, s.menu_sort_name, active_key == PKEY_ITEM_NAME_DISPLAY),
+            radio_item(CMD_SORT_SIZE, s.menu_sort_size, active_key == PKEY_SIZE),
+            radio_item(CMD_SORT_TYPE, s.menu_sort_item_type, active_key == PKEY_ITEM_TYPE_TEXT),
             radio_item(
                 CMD_SORT_DATE,
-                "Date modified",
+                s.menu_sort_date_modified,
                 active_key == PKEY_DATE_MODIFIED,
             ),
         ]
     } else {
         vec![
-            radio_item(CMD_SORT_NAME, "Name", active_key == PKEY_ITEM_NAME_DISPLAY),
+            radio_item(CMD_SORT_NAME, s.menu_sort_name, active_key == PKEY_ITEM_NAME_DISPLAY),
             radio_item(
                 CMD_SORT_DATE,
-                "Date modified",
+                s.menu_sort_date_modified,
                 active_key == PKEY_DATE_MODIFIED,
             ),
-            radio_item(CMD_SORT_TYPE, "Type", active_key == PKEY_ITEM_TYPE_TEXT),
-            radio_item(CMD_SORT_SIZE, "Size", active_key == PKEY_SIZE),
+            radio_item(CMD_SORT_TYPE, s.menu_sort_type, active_key == PKEY_ITEM_TYPE_TEXT),
+            radio_item(CMD_SORT_SIZE, s.menu_sort_size, active_key == PKEY_SIZE),
             MenuEntry::Separator,
-            radio_item(CMD_SORT_ASC, "Ascending", active_dir >= 0),
-            radio_item(CMD_SORT_DESC, "Descending", active_dir < 0),
+            radio_item(CMD_SORT_ASC, s.menu_sort_ascending, active_dir >= 0),
+            radio_item(CMD_SORT_DESC, s.menu_sort_descending, active_dir < 0),
         ]
     };
 
@@ -1754,7 +1772,7 @@ fn build_sort_submenu(target: &ExplorerTarget) -> MenuEntry {
     }
 
     MenuEntry::Submenu {
-        label: "Sort by".into(),
+        label: s.menu_sort_by.into(),
         disabled: false,
         icon: Some(MenuIcon::Named("arrow-up-down".into())),
         mnemonic: Some('o'),
@@ -1787,10 +1805,11 @@ pub(crate) struct HoistedSlots {
 
 /// Builds the instant Windows 11-matched menu in < 0.1 ms before `IContextMenu` finishes.
 pub fn build_instant_menu(target: &ExplorerTarget, can_paste: bool) -> InstantMenuData {
+    let s = crate::i18n::active_language().strings();
     match crate::shell_menu_cache::lookup_preview(target) {
         Some(preview) if preview.exact_hit => {
             let mut data =
-                build_menu_with_hoisted_mode(target, can_paste, Some(&preview.hoisted), true, &[]);
+                build_menu_with_hoisted_mode(target, can_paste, Some(&preview.hoisted), true, &[], s);
             data.cached_labels = preview.cached_labels;
             data
         }
@@ -1801,11 +1820,12 @@ pub fn build_instant_menu(target: &ExplorerTarget, can_paste: bool) -> InstantMe
                 None,
                 true,
                 &preview.hoisted.primary_app_verbs,
+                s,
             );
             data.cached_labels = preview.cached_labels;
             data
         }
-        None => build_menu_with_hoisted_mode(target, can_paste, None, true, &[]),
+        None => build_menu_with_hoisted_mode(target, can_paste, None, true, &[], s),
     }
 }
 
@@ -1814,7 +1834,14 @@ pub(crate) fn build_menu_with_hoisted(
     can_paste: bool,
     hoisted: Option<&HoistedSlots>,
 ) -> InstantMenuData {
-    build_menu_with_hoisted_mode(target, can_paste, hoisted, false, &[])
+    build_menu_with_hoisted_mode(
+        target,
+        can_paste,
+        hoisted,
+        false,
+        &[],
+        crate::i18n::active_language().strings(),
+    )
 }
 
 fn build_menu_with_hoisted_mode(
@@ -1823,8 +1850,8 @@ fn build_menu_with_hoisted_mode(
     hoisted: Option<&HoistedSlots>,
     is_cached_preview: bool,
     fallback_primary_verbs: &[MenuEntry],
+    s: &'static crate::i18n::Strings,
 ) -> InstantMenuData {
-    let s = crate::i18n::active_language().strings();
     let app_ext_children = match hoisted {
         None => vec![loading_placeholder()],
         Some(h) => h.app_extensions.clone(),
@@ -1848,7 +1875,7 @@ fn build_menu_with_hoisted_mode(
     if target.selected.is_empty() {
         let mut top_actions = Vec::new();
         if can_paste {
-            top_actions.push(top_action(CMD_PASTE, "Paste", false, "clipboard-paste"));
+            top_actions.push(top_action(CMD_PASTE, s.menu_paste, false, "clipboard-paste"));
         }
 
         // Prefer Explorer's native IContextMenu "New" submenu once hydrated so creating a folder
@@ -1883,13 +1910,16 @@ fn build_menu_with_hoisted_mode(
                 icon: Some(MenuIcon::Named("undo-2".into())),
                 mnemonic: resolve_slot_mnemonic(lbl, *mnemonic, 'u'),
             },
-            None => item(CMD_UNDO, "&Undo", Some("Ctrl+Z"), false, "undo-2"),
+            None => with_mnemonic(
+                item(CMD_UNDO, s.menu_undo, Some("Ctrl+Z"), false, "undo-2"),
+                'u',
+            ),
         };
 
         let mut entries = vec![
-            build_view_submenu(target),
-            build_sort_submenu(target),
-            item(CMD_REFRESH, "R&efresh", None, false, "refresh-cw"),
+            build_view_submenu(target, s),
+            build_sort_submenu(target, s),
+            with_mnemonic(item(CMD_REFRESH, s.menu_refresh, None, false, "refresh-cw"), 'e'),
             MenuEntry::Separator,
         ];
         append_quick_select_bg_entries(
@@ -1904,19 +1934,16 @@ fn build_menu_with_hoisted_mode(
             let next_id = hoisted
                 .and_then(|h| h.next_wallpaper_id)
                 .unwrap_or(CMD_NEXT_WALLPAPER);
-            entries.push(item(
-                next_id,
-                "&Next desktop background",
-                None,
-                false,
-                "image-play",
+            entries.push(with_mnemonic(
+                item(next_id, s.menu_next_background, None, false, "image-play"),
+                'n',
             ));
         }
 
         entries.extend([
             undo_entry,
             MenuEntry::Submenu {
-                label: NEW_MENU_LABEL.into(),
+                label: s.menu_new.into(),
                 disabled: false,
                 icon: Some(MenuIcon::Named("circle-plus".into())),
                 mnemonic: Some('w'),
@@ -1944,14 +1971,20 @@ fn build_menu_with_hoisted_mode(
 
         if target.is_desktop {
             entries.extend([
-                item(
-                    CMD_DISPLAY_SETTINGS,
-                    "&Display settings",
-                    None,
-                    false,
-                    "monitor-cog",
+                with_mnemonic(
+                    item(
+                        CMD_DISPLAY_SETTINGS,
+                        s.menu_display_settings,
+                        None,
+                        false,
+                        "monitor-cog",
+                    ),
+                    'd',
                 ),
-                item(CMD_PERSONALIZE, "&Personalize", None, false, "paintbrush"),
+                with_mnemonic(
+                    item(CMD_PERSONALIZE, s.menu_personalize, None, false, "paintbrush"),
+                    'p',
+                ),
             ]);
         } else {
             if util_opts.enabled && util_opts.folder_options {
@@ -1970,22 +2003,28 @@ fn build_menu_with_hoisted_mode(
                     "sliders-horizontal",
                 ));
             }
-            entries.push(item(
-                CMD_PROPERTIES,
-                "P&roperties",
-                Some("Alt+Enter"),
-                false,
-                "wrench",
+            entries.push(with_mnemonic(
+                item(
+                    CMD_PROPERTIES,
+                    s.menu_properties,
+                    Some("Alt+Enter"),
+                    false,
+                    "wrench",
+                ),
+                'r',
             ));
         }
 
         entries.push(MenuEntry::Separator);
-        entries.push(item_with_icon(
-            CMD_OPEN_TERMINAL,
-            "Open in &Terminal",
-            None,
-            false,
-            terminal_icon(hoisted.and_then(|h| h.terminal_icon.clone())),
+        entries.push(with_mnemonic(
+            item_with_icon(
+                CMD_OPEN_TERMINAL,
+                s.menu_open_terminal,
+                None,
+                false,
+                terminal_icon(hoisted.and_then(|h| h.terminal_icon.clone())),
+            ),
+            't',
         ));
         if show_app_extensions {
             entries.push(app_extensions);
@@ -2006,28 +2045,28 @@ fn build_menu_with_hoisted_mode(
     // Windows 11 top command bar: drives expose Copy | Rename; files/folders expose Cut | Copy | Rename | Share | Delete.
     let mut top_actions = if single_drive {
         vec![
-            top_action(CMD_COPY, "Copy", false, "copy"),
-            top_action(CMD_RENAME, "Rename", false, "text-cursor-input"),
+            top_action(CMD_COPY, s.menu_copy, false, "copy"),
+            top_action(CMD_RENAME, s.menu_rename, false, "text-cursor-input"),
         ]
     } else {
         let mut actions = vec![
-            top_action(CMD_CUT, "Cut", false, "scissors"),
-            top_action(CMD_COPY, "Copy", false, "copy"),
+            top_action(CMD_CUT, s.menu_cut, false, "scissors"),
+            top_action(CMD_COPY, s.menu_copy, false, "copy"),
         ];
         if single {
-            actions.push(top_action(CMD_RENAME, "Rename", false, "text-cursor-input"));
+            actions.push(top_action(CMD_RENAME, s.menu_rename, false, "text-cursor-input"));
         }
         if !single_dir {
             match hoisted {
-                None => actions.push(top_action(CMD_SHARE, "Share", false, "share")),
+                None => actions.push(top_action(CMD_SHARE, s.menu_share, false, "share")),
                 Some(h) => {
                     if let Some(share_id) = h.share_id {
-                        actions.push(top_action(share_id, "Share", false, "share"));
+                        actions.push(top_action(share_id, s.menu_share, false, "share"));
                     }
                 }
             }
         }
-        actions.push(top_action(CMD_DELETE, "Delete", false, "trash"));
+        actions.push(top_action(CMD_DELETE, s.menu_delete, false, "trash"));
         actions
     };
     let _ = &mut top_actions;
@@ -2043,53 +2082,62 @@ fn build_menu_with_hoisted_mode(
         ))
     });
 
-    let mut entries = vec![item_with_icon(
-        CMD_OPEN,
-        "&Open",
-        Some("Enter"),
-        false,
-        open_icon,
+    let mut entries = vec![with_mnemonic(
+        item_with_icon(CMD_OPEN, s.menu_open, Some("Enter"), false, open_icon),
+        'o',
     )];
 
     if single_dir {
         match hoisted {
             None => {
-                entries.push(item(
-                    CMD_OPEN_NEW_TAB,
-                    "Open in new &tab",
-                    None,
-                    false,
-                    "square-arrow-out-up-right",
+                entries.push(with_mnemonic(
+                    item(
+                        CMD_OPEN_NEW_TAB,
+                        s.menu_open_new_tab,
+                        None,
+                        false,
+                        "square-arrow-out-up-right",
+                    ),
+                    't',
                 ));
-                entries.push(item(
-                    CMD_OPEN_NEW_WINDOW,
-                    "Open in new &window",
-                    None,
-                    false,
-                    "external-link",
+                entries.push(with_mnemonic(
+                    item(
+                        CMD_OPEN_NEW_WINDOW,
+                        s.menu_open_new_window,
+                        None,
+                        false,
+                        "external-link",
+                    ),
+                    'w',
                 ));
             }
             Some(h) => {
                 if let Some(tab) = &h.open_new_tab {
                     entries.push(tab.clone());
                 } else {
-                    entries.push(item(
-                        CMD_OPEN_NEW_TAB,
-                        "Open in new &tab",
-                        None,
-                        false,
-                        "square-arrow-out-up-right",
+                    entries.push(with_mnemonic(
+                        item(
+                            CMD_OPEN_NEW_TAB,
+                            s.menu_open_new_tab,
+                            None,
+                            false,
+                            "square-arrow-out-up-right",
+                        ),
+                        't',
                     ));
                 }
                 if let Some(win) = &h.open_new_window {
                     entries.push(win.clone());
                 } else {
-                    entries.push(item(
-                        CMD_OPEN_NEW_WINDOW,
-                        "Open in new &window",
-                        None,
-                        false,
-                        "external-link",
+                    entries.push(with_mnemonic(
+                        item(
+                            CMD_OPEN_NEW_WINDOW,
+                            s.menu_open_new_window,
+                            None,
+                            false,
+                            "external-link",
+                        ),
+                        'w',
                     ));
                 }
             }
@@ -2097,17 +2145,20 @@ fn build_menu_with_hoisted_mode(
     } else if single {
         match hoisted {
             None if should_show_instant_exe_verbs(&target.selected[0]) => {
-                entries.push(item(
-                    CMD_RUN_AS_ADMIN,
-                    "Run as &administrator",
-                    None,
-                    false,
-                    "run-as-admin",
+                entries.push(with_mnemonic(
+                    item(
+                        CMD_RUN_AS_ADMIN,
+                        s.menu_run_as_admin,
+                        None,
+                        false,
+                        "run-as-admin",
+                    ),
+                    'a',
                 ));
             }
             None if should_show_instant_open_with(&target.selected[0]) => {
                 entries.push(MenuEntry::Submenu {
-                    label: "Open with".into(),
+                    label: s.menu_open_with.into(),
                     disabled: false,
                     icon: Some(MenuIcon::Named("app-window".into())),
                     mnemonic: Some('h'),
@@ -2119,12 +2170,15 @@ fn build_menu_with_hoisted_mode(
                 if let Some(ra) = &h.run_as_admin {
                     entries.push(ra.clone());
                 } else if is_cached_preview && should_show_instant_exe_verbs(&target.selected[0]) {
-                    entries.push(item(
-                        CMD_RUN_AS_ADMIN,
-                        "Run as &administrator",
-                        None,
-                        false,
-                        "run-as-admin",
+                    entries.push(with_mnemonic(
+                        item(
+                            CMD_RUN_AS_ADMIN,
+                            s.menu_run_as_admin,
+                            None,
+                            false,
+                            "run-as-admin",
+                        ),
+                        'a',
                     ));
                 }
                 if let Some(ow) = &h.open_with {
@@ -2141,12 +2195,15 @@ fn build_menu_with_hoisted_mode(
             EXTRA_COPY_PATH_DEV_FORMATS.load(Ordering::Acquire),
         )
     } else {
-        item(
-            CMD_COPY_PATH,
-            "Copy as &path",
-            Some("Ctrl+Shift+C"),
-            false,
-            "link",
+        with_mnemonic(
+            item(
+                CMD_COPY_PATH,
+                s.menu_copy_as_path,
+                Some("Ctrl+Shift+C"),
+                false,
+                "link",
+            ),
+            'p',
         )
     };
     let mut copy_as_path_placed = false;
@@ -2161,7 +2218,7 @@ fn build_menu_with_hoisted_mode(
         } else {
             match hoisted {
                 None => entries.push(MenuEntry::Submenu {
-                    label: "Send to".into(),
+                    label: s.menu_send_to.into(),
                     disabled: false,
                     icon: Some(MenuIcon::Named("forward".into())),
                     mnemonic: Some('n'),
@@ -2183,15 +2240,18 @@ fn build_menu_with_hoisted_mode(
             None => {
                 if let Some((_, _, Some(zip_id))) = &direct_send_to {
                     entries.push(MenuEntry::Submenu {
-                        label: "Compress to".into(),
+                        label: s.menu_compress_to.into(),
                         disabled: false,
                         icon: Some(MenuIcon::Named("folder-archive".into())),
                         mnemonic: Some('c'),
-                        children: vec![item(*zip_id, "&ZIP file", None, false, "file-archive")],
+                        children: vec![with_mnemonic(
+                            item(*zip_id, s.menu_zip_file, None, false, "file-archive"),
+                            'z',
+                        )],
                     });
                 } else {
                     entries.push(MenuEntry::Submenu {
-                        label: "Compress to".into(),
+                        label: s.menu_compress_to.into(),
                         disabled: false,
                         icon: Some(MenuIcon::Named("folder-archive".into())),
                         mnemonic: Some('c'),
@@ -2204,11 +2264,14 @@ fn build_menu_with_hoisted_mode(
                     entries.push(comp.clone());
                 } else if let Some((_, _, Some(zip_id))) = &direct_send_to {
                     entries.push(MenuEntry::Submenu {
-                        label: "Compress to".into(),
+                        label: s.menu_compress_to.into(),
                         disabled: false,
                         icon: Some(MenuIcon::Named("folder-archive".into())),
                         mnemonic: Some('c'),
-                        children: vec![item(*zip_id, "&ZIP file", None, false, "file-archive")],
+                        children: vec![with_mnemonic(
+                            item(*zip_id, s.menu_zip_file, None, false, "file-archive"),
+                            'z',
+                        )],
                     });
                 }
             }
@@ -2218,31 +2281,43 @@ fn build_menu_with_hoisted_mode(
     if single_dir {
         match hoisted {
             None => {
-                entries.push(item(
-                    CMD_PIN_QUICK_ACCESS,
-                    "Pin to &Quick access",
-                    None,
-                    false,
-                    "pin",
+                entries.push(with_mnemonic(
+                    item(
+                        CMD_PIN_QUICK_ACCESS,
+                        s.menu_pin_quick_access,
+                        None,
+                        false,
+                        "pin",
+                    ),
+                    'q',
                 ));
-                entries.push(item(CMD_PIN_START, "Pin to &Start", None, false, "pin"));
+                entries.push(with_mnemonic(
+                    item(CMD_PIN_START, s.menu_pin_start, None, false, "pin"),
+                    's',
+                ));
             }
             Some(h) => {
                 if let Some(qa) = &h.pin_quick_access {
                     entries.push(qa.clone());
                 } else if is_cached_preview {
-                    entries.push(item(
-                        CMD_PIN_QUICK_ACCESS,
-                        "Pin to &Quick access",
-                        None,
-                        false,
-                        "pin",
+                    entries.push(with_mnemonic(
+                        item(
+                            CMD_PIN_QUICK_ACCESS,
+                            s.menu_pin_quick_access,
+                            None,
+                            false,
+                            "pin",
+                        ),
+                        'q',
                     ));
                 }
                 if let Some(start) = &h.pin_start {
                     entries.push(start.clone());
                 } else if is_cached_preview {
-                    entries.push(item(CMD_PIN_START, "Pin to &Start", None, false, "pin"));
+                    entries.push(with_mnemonic(
+                        item(CMD_PIN_START, s.menu_pin_start, None, false, "pin"),
+                        's',
+                    ));
                 }
             }
         }
@@ -2250,20 +2325,32 @@ fn build_menu_with_hoisted_mode(
         match hoisted {
             None => {
                 if should_show_instant_exe_verbs(&target.selected[0]) {
-                    entries.push(item(CMD_PIN_START, "Pin to &Start", None, false, "pin"));
+                    entries.push(with_mnemonic(
+                        item(CMD_PIN_START, s.menu_pin_start, None, false, "pin"),
+                        's',
+                    ));
                 }
-                entries.push(item(CMD_FAVORITES, "Add to &Favorites", None, false, "star"));
+                entries.push(with_mnemonic(
+                    item(CMD_FAVORITES, s.menu_add_favorites, None, false, "star"),
+                    'f',
+                ));
             }
             Some(h) => {
                 if let Some(start) = &h.pin_start {
                     entries.push(start.clone());
                 } else if is_cached_preview && should_show_instant_exe_verbs(&target.selected[0]) {
-                    entries.push(item(CMD_PIN_START, "Pin to &Start", None, false, "pin"));
+                    entries.push(with_mnemonic(
+                        item(CMD_PIN_START, s.menu_pin_start, None, false, "pin"),
+                        's',
+                    ));
                 }
                 if let Some(fav) = &h.favorites {
                     entries.push(fav.clone());
                 } else if is_cached_preview {
-                    entries.push(item(CMD_FAVORITES, "Add to &Favorites", None, false, "star"));
+                    entries.push(with_mnemonic(
+                        item(CMD_FAVORITES, s.menu_add_favorites, None, false, "star"),
+                        'f',
+                    ));
                 }
             }
         }
@@ -2318,22 +2405,28 @@ fn build_menu_with_hoisted_mode(
         }
     }
 
-    entries.push(item(
-        CMD_PROPERTIES,
-        "P&roperties",
-        Some("Alt+Enter"),
-        false,
-        "wrench",
+    entries.push(with_mnemonic(
+        item(
+            CMD_PROPERTIES,
+            s.menu_properties,
+            Some("Alt+Enter"),
+            false,
+            "wrench",
+        ),
+        'r',
     ));
     entries.push(MenuEntry::Separator);
 
     if single_dir {
-        entries.push(item_with_icon(
-            CMD_OPEN_TERMINAL,
-            "Open in &Terminal",
-            None,
-            false,
-            terminal_icon(hoisted.and_then(|h| h.terminal_icon.clone())),
+        entries.push(with_mnemonic(
+            item_with_icon(
+                CMD_OPEN_TERMINAL,
+                s.menu_open_terminal,
+                None,
+                false,
+                terminal_icon(hoisted.and_then(|h| h.terminal_icon.clone())),
+            ),
+            't',
         ));
     } else if let Some(h) = hoisted {
         entries.extend(h.primary_app_verbs.iter().cloned());
@@ -2410,6 +2503,7 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
     let mut seen_ext: HashSet<String> = HashSet::new();
     let mut hid_classic = false;
 
+    let s = crate::i18n::active_language().strings();
     for mut entry in req.items {
         if matches!(entry, MenuEntry::Separator) {
             app_extensions.push(MenuEntry::Separator);
@@ -2423,12 +2517,12 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
 
         if let MenuEntry::Item { id, disabled, .. } = &entry {
             let slot = match norm.as_str() {
-                "cut" => Some((0, "Cut", "scissors")),
-                "copy" => Some((1, "Copy", "copy")),
-                "paste" => Some((2, "Paste", "clipboard-paste")),
-                "rename" => Some((3, "Rename", "text-cursor-input")),
-                "share" => Some((4, "Share", "share")),
-                "delete" => Some((5, "Delete", "trash")),
+                "cut" => Some((0, s.menu_cut, "scissors")),
+                "copy" => Some((1, s.menu_copy, "copy")),
+                "paste" => Some((2, s.menu_paste, "clipboard-paste")),
+                "rename" => Some((3, s.menu_rename, "text-cursor-input")),
+                "share" => Some((4, s.menu_share, "share")),
+                "delete" => Some((5, s.menu_delete, "trash")),
                 _ => None,
             };
             if let Some((idx, title, icon_name)) = slot {
@@ -2488,11 +2582,14 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
                     && let Some(zip_id) = find_zip_item_in_send_to(&entry)
                 {
                     compress_to = Some(MenuEntry::Submenu {
-                        label: "Compress to".into(),
+                        label: s.menu_compress_to.into(),
                         disabled: false,
                         icon: Some(MenuIcon::Named("folder-archive".into())),
                         mnemonic: Some('c'),
-                        children: vec![item(zip_id, "&ZIP file", None, false, "file-archive")],
+                        children: vec![with_mnemonic(
+                            item(zip_id, s.menu_zip_file, None, false, "file-archive"),
+                            'z',
+                        )],
                     });
                 }
                 primary_top.push(entry);
@@ -2609,7 +2706,10 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
 
     // Drop a lone disabled Paste button on empty folder backgrounds when clipboard has no files.
     let mut top_actions: Vec<TopAction> = top_slots.into_iter().flatten().collect();
-    if top_actions.len() == 1 && top_actions[0].label == "Paste" && top_actions[0].disabled {
+    if top_actions.len() == 1
+        && normalize_label(&top_actions[0].label) == "paste"
+        && top_actions[0].disabled
+    {
         top_actions.clear();
     }
 
@@ -2637,7 +2737,6 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
         items.push(MenuEntry::Separator);
     }
     items.extend(primary_app_verbs);
-    let s = crate::i18n::active_language().strings();
     if has_app_ext {
         items.push(MenuEntry::Submenu {
             label: s.menu_app_extensions.into(),
@@ -3142,7 +3241,7 @@ fn build_copy_path_submenu_inner(
     }
 
     MenuEntry::Submenu {
-        label: "Copy as path".into(),
+        label: s.menu_copy_as_path.into(),
         disabled: false,
         icon: Some(MenuIcon::Named("link".into())),
         mnemonic: Some('p'),
@@ -5889,24 +5988,25 @@ pub(crate) fn build_classic_entries(
         })
     };
 
+    let s = crate::i18n::active_language().strings();
     if is_bg {
         if !has_tagged("view", "view") {
-            out.push(build_view_submenu(target));
-            out.push(build_sort_submenu(target));
-            out.push(item(CMD_REFRESH, "Refresh", None, false, "refresh-cw"));
+            out.push(build_view_submenu(target, s));
+            out.push(build_sort_submenu(target, s));
+            out.push(item(CMD_REFRESH, s.menu_refresh, None, false, "refresh-cw"));
             out.push(MenuEntry::Separator);
         }
         if !has_tagged("paste", "paste") {
             out.push(item(
                 CMD_PASTE,
-                "Paste",
+                s.menu_paste,
                 None,
                 !can_paste,
                 "clipboard-paste",
             ));
         }
         if !has_tagged("undo", "undo") {
-            out.push(item(CMD_UNDO, "Undo", Some("Ctrl+Z"), false, "undo-2"));
+            out.push(item(CMD_UNDO, s.menu_undo, Some("Ctrl+Z"), false, "undo-2"));
         }
     }
 
@@ -5944,7 +6044,7 @@ pub(crate) fn build_classic_entries(
                 }
                 out.push(item(
                     CMD_NEXT_WALLPAPER,
-                    "Next desktop background",
+                    s.menu_next_background,
                     None,
                     false,
                     "image-play",
@@ -5962,15 +6062,15 @@ pub(crate) fn build_classic_entries(
     }
 
     if is_bg && target.is_desktop {
-        if need_next_bg {
-            out.push(item(
-                CMD_NEXT_WALLPAPER,
-                "Next desktop background",
-                None,
-                false,
-                "image-play",
-            ));
-        }
+            if need_next_bg {
+                out.push(item(
+                    CMD_NEXT_WALLPAPER,
+                    s.menu_next_background,
+                    None,
+                    false,
+                    "image-play",
+                ));
+            }
         let need_display = !has_tagged("display", "display settings");
         let need_personalize = !has_tagged("personalize", "personalize");
         if need_display || need_personalize {
@@ -5978,7 +6078,7 @@ pub(crate) fn build_classic_entries(
             if need_display {
                 out.push(item(
                     CMD_DISPLAY_SETTINGS,
-                    "Display settings",
+                    s.menu_display_settings,
                     None,
                     false,
                     "monitor-cog",
@@ -5987,7 +6087,7 @@ pub(crate) fn build_classic_entries(
             if need_personalize {
                 out.push(item(
                     CMD_PERSONALIZE,
-                    "Personalize",
+                    s.menu_personalize,
                     None,
                     false,
                     "paintbrush",
@@ -6001,6 +6101,9 @@ pub(crate) fn build_classic_entries(
 
 pub(crate) fn normalize_label(label: &str) -> String {
     if let Some(canon) = crate::mui::canonical_key(label) {
+        return canon.to_owned();
+    }
+    if let Some(canon) = crate::i18n::canonical_menu_key(label) {
         return canon.to_owned();
     }
     label
@@ -6291,12 +6394,16 @@ pub(crate) fn partition_ext_entries(target: &ExplorerTarget, tagged: Vec<TaggedE
             if hoisted.compress_to.is_none()
                 && let Some(zip_id) = find_zip_item_in_send_to(&entry)
             {
+                let s = crate::i18n::active_language().strings();
                 hoisted.compress_to = Some(MenuEntry::Submenu {
-                    label: "Compress to".into(),
+                    label: s.menu_compress_to.into(),
                     disabled: false,
                     icon: Some(MenuIcon::Named("folder-archive".into())),
                     mnemonic: Some('c'),
-                    children: vec![item(zip_id, "&ZIP file", None, false, "file-archive")],
+                    children: vec![with_mnemonic(
+                        item(zip_id, s.menu_zip_file, None, false, "file-archive"),
+                        'z',
+                    )],
                 });
             }
             hoisted.send_to = Some(with_slot_defaults(entry, "forward", 'n'));
@@ -7919,7 +8026,9 @@ mod tests {
         assert_eq!(SS_AUTO_CHECK_SELECT, 1 << 3);
 
         let item_ids = |target: &ExplorerTarget, opts: ViewToggleOptions| -> Vec<u32> {
-            let MenuEntry::Submenu { children, .. } = build_view_submenu_inner(target, opts) else {
+            let MenuEntry::Submenu { children, .. } =
+                build_view_submenu_inner(target, opts, crate::i18n::Language::English.strings())
+            else {
                 panic!("expected View submenu");
             };
             children
@@ -8889,5 +8998,136 @@ mod tests {
         crate::i18n::set_active_language(prev_lang);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn desktop_file_and_folder_menus_localize_to_zh_cn() {
+        let s = crate::i18n::Language::ChineseSimplified.strings();
+        let entry_labels = |entries: &[MenuEntry]| -> Vec<String> {
+            entries
+                .iter()
+                .filter_map(|e| match e {
+                    MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
+                        Some(label.clone())
+                    }
+                    MenuEntry::Separator => None,
+                })
+                .collect()
+        };
+
+        let desktop = target_desktop();
+        let desk_menu = build_menu_with_hoisted_mode(&desktop, true, None, true, &[], s);
+        assert_eq!(
+            desk_menu
+                .top_actions
+                .iter()
+                .map(|a| a.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["粘贴"]
+        );
+        let desk_labels = entry_labels(&desk_menu.items);
+        for expected in [
+            "查看",
+            "排序方式",
+            "刷新",
+            "撤销",
+            "新建",
+            "显示设置",
+            "个性化",
+            "在终端中打开",
+            "应用扩展",
+            "显示更多选项",
+        ] {
+            assert!(
+                desk_labels.iter().any(|l| l == expected),
+                "missing zh-CN desktop label `{expected}` in {desk_labels:?}"
+            );
+        }
+
+        let MenuEntry::Submenu { children: view_children, .. } =
+            build_view_submenu_inner(&desktop, ViewToggleOptions::default(), s)
+        else {
+            panic!("expected View submenu");
+        };
+        let view_labels = entry_labels(&view_children);
+        assert!(view_labels.contains(&"大图标".to_string()));
+        assert!(view_labels.contains(&"自动排列图标".to_string()));
+        assert!(view_labels.contains(&"显示桌面图标".to_string()));
+
+        let MenuEntry::Submenu { children: sort_children, .. } = build_sort_submenu(&desktop, s)
+        else {
+            panic!("expected Sort by submenu");
+        };
+        let sort_labels = entry_labels(&sort_children);
+        assert_eq!(sort_labels, vec!["名称", "大小", "项目类型", "修改日期"]);
+
+        let file_target = ExplorerTarget {
+            folder: PathBuf::from(r"C:\Temp"),
+            selected: vec![PathBuf::from(r"C:\Temp\demo.txt")],
+            is_desktop: false,
+            defview_hwnd: 0,
+            top_hwnd: 0,
+            source_hwnd: 0,
+            lparam: 0,
+            view: ViewSnapshot::default(),
+        };
+        let file_menu = build_menu_with_hoisted_mode(&file_target, false, None, true, &[], s);
+        assert_eq!(
+            file_menu
+                .top_actions
+                .iter()
+                .map(|a| a.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["剪切", "复制", "重命名", "共享", "删除"]
+        );
+        let file_labels = entry_labels(&file_menu.items);
+        for expected in [
+            "打开",
+            "打开方式",
+            "发送到",
+            "复制文件地址",
+            "压缩为",
+            "添加到收藏夹",
+            "属性",
+            "应用扩展",
+            "显示更多选项",
+        ] {
+            assert!(
+                file_labels.iter().any(|l| l == expected),
+                "missing zh-CN file label `{expected}` in {file_labels:?}"
+            );
+        }
+
+        let dir_target = ExplorerTarget {
+            selected: vec![std::env::temp_dir()],
+            ..file_target
+        };
+        let dir_menu = build_menu_with_hoisted_mode(&dir_target, false, None, true, &[], s);
+        let dir_labels = entry_labels(&dir_menu.items);
+        for expected in [
+            "打开",
+            "在新标签页中打开",
+            "在新窗口中打开",
+            "固定到快速访问",
+            "固定到“开始”菜单",
+            "属性",
+            "在终端中打开",
+        ] {
+            assert!(
+                dir_labels.iter().any(|l| l == expected),
+                "missing zh-CN folder label `{expected}` in {dir_labels:?}"
+            );
+        }
+
+        let prev_lang = crate::i18n::active_language();
+        crate::i18n::set_active_language(crate::i18n::Language::ChineseSimplified);
+        assert_eq!(normalize_label("新建"), "new");
+        assert_eq!(normalize_label("查看"), "view");
+        assert_eq!(normalize_label("排序方式"), "sort by");
+        assert_eq!(normalize_label("复制文件地址"), "copy as path");
+        assert_eq!(normalize_label("删除"), "delete");
+        assert_eq!(normalize_label("应用扩展"), "app extensions");
+        assert_eq!(normalize_label("显示更多选项"), "show more options");
+        crate::i18n::set_active_language(prev_lang);
     }
 }

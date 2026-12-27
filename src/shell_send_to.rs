@@ -133,8 +133,9 @@ pub fn build_submenu(targets: &[SendToTarget]) -> (MenuEntry, Vec<PathBuf>, Opti
         paths.push(t.path.clone());
     }
 
+    let s = crate::i18n::active_language().strings();
     let submenu = MenuEntry::Submenu {
-        label: "Send to".into(),
+        label: s.menu_send_to.into(),
         disabled: children.is_empty(),
         children,
         icon: Some(MenuIcon::Named("forward".into())),

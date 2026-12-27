@@ -101,10 +101,11 @@ pub fn cached_or_refresh() -> NewTypes {
 
 /// Builds the instant `New ›` submenu rows: Folder, Shortcut, separator, installed file types.
 pub fn build_submenu_children(list: &NewTypes) -> Vec<MenuEntry> {
+    let s = crate::i18n::active_language().strings();
     let mut rows = Vec::with_capacity(list.types.len() + 3);
     rows.push(MenuEntry::Item {
         id: CMD_NEW_FOLDER,
-        label: "Folder".into(),
+        label: s.menu_new_folder.into(),
         shortcut: None,
         disabled: false,
         checked: false,
@@ -117,7 +118,7 @@ pub fn build_submenu_children(list: &NewTypes) -> Vec<MenuEntry> {
     });
     rows.push(MenuEntry::Item {
         id: CMD_NEW_SHORTCUT,
-        label: "Shortcut".into(),
+        label: s.menu_new_shortcut.into(),
         shortcut: None,
         disabled: false,
         checked: false,

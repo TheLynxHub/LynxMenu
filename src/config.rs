@@ -1068,6 +1068,9 @@ pub fn normalize_item_key(label: &str) -> String {
     if let Some(canon) = crate::mui::canonical_key(trimmed) {
         return canon.to_owned();
     }
+    if let Some(canon) = crate::i18n::canonical_menu_key(trimmed) {
+        return canon.to_owned();
+    }
     trimmed.to_lowercase()
 }
 

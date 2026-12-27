@@ -6410,12 +6410,12 @@ fn match_shortcut_action(
             if action.disabled {
                 continue;
             }
-            let sc = match action.label.as_str() {
-                "Cut" => Some("Ctrl+X"),
-                "Copy" => Some("Ctrl+C"),
-                "Paste" => Some("Ctrl+V"),
-                "Rename" => Some("F2"),
-                "Delete" => Some("Delete"),
+            let sc = match crate::shell_menu::normalize_label(&action.label).as_str() {
+                "cut" => Some("Ctrl+X"),
+                "copy" => Some("Ctrl+C"),
+                "paste" => Some("Ctrl+V"),
+                "rename" => Some("F2"),
+                "delete" => Some("Delete"),
                 _ => None,
             };
             if let Some(sc) = sc
@@ -6429,10 +6429,9 @@ fn match_shortcut_action(
 }
 
 fn is_danger_menu_label(label: &str) -> bool {
-    let lower = label.trim().to_ascii_lowercase();
-    let base = lower.trim_end_matches("...").trim_end_matches('…').trim();
+    let norm = crate::shell_menu::normalize_label(label);
     matches!(
-        base,
+        norm.as_str(),
         "delete" | "permanently delete" | "empty recycle bin" | "uninstall"
     )
 }
