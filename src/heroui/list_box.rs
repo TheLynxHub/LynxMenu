@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use super::card::{HeroSeparator, HeroSurface};
 use super::tokens::{HeroMotion, HeroTokens};
+use super::tooltip::HeroTooltip;
 
 #[derive(Default)]
 struct HeroListBoxBounds {
@@ -94,6 +95,26 @@ impl ParentElement for HeroListBox {
     }
 }
 
+fn active_pill_bg(tokens: &HeroTokens) -> gpui_kit::Hsla {
+    if tokens.is_dark {
+        tokens.surface_secondary
+    } else {
+        tokens.segment
+    }
+}
+
+fn active_pill_shadow(tokens: &HeroTokens) -> Vec<gpui_kit::BoxShadow> {
+    if tokens.is_dark {
+        vec![
+            gpui_kit::BoxShadow::new(px(0.), px(1.), gpui_kit::hsla(0., 0., 0., 0.32))
+                .blur_radius(px(2.))
+                .spread_radius(px(0.)),
+        ]
+    } else {
+        tokens.surface_shadow()
+    }
+}
+
 impl gpui_kit::RenderOnce for HeroListBox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = HeroTokens::for_theme(cx.theme());
@@ -134,33 +155,35 @@ impl gpui_kit::RenderOnce for HeroListBox {
             let ind_x = transition(
                 (self.id.clone(), "hero-lb-ind-x"),
                 target_x,
-                HeroMotion::fluid(150),
+                HeroMotion::fluid(220),
                 window,
                 cx,
             );
             let ind_y = transition(
                 (self.id.clone(), "hero-lb-ind-y"),
                 target_y,
-                HeroMotion::fluid(150),
+                HeroMotion::fluid(220),
                 window,
                 cx,
             );
             let ind_w = transition(
                 (self.id.clone(), "hero-lb-ind-w"),
                 target_w,
-                HeroMotion::fluid(150),
+                HeroMotion::fluid(220),
                 window,
                 cx,
             );
             let ind_h = transition(
                 (self.id.clone(), "hero-lb-ind-h"),
                 target_h,
-                HeroMotion::fluid(150),
+                HeroMotion::fluid(220),
                 window,
                 cx,
             );
             (ind_x, ind_y, ind_w, ind_h)
         });
+
+        let pill_bg = active_pill_bg(&tokens);
 
         let list = div()
             .id(self.id)
@@ -179,17 +202,19 @@ impl gpui_kit::RenderOnce for HeroListBox {
                         .top(ind_y)
                         .w(ind_w)
                         .h(ind_h)
-                        .rounded(tokens.radius.xxl)
-                        .bg(tokens.default)
-                        .border_1()
-                        .border_color(tokens.foreground.opacity(0.08)),
+                        .rounded(tokens.radius.xl) // rounded-xl (12px) concentric with sidebar chrome
+                        .bg(pill_bg)
+                        .when(tokens.is_dark, |this| {
+                            this.border_1().border_color(tokens.foreground.opacity(0.07))
+                        })
+                        .shadow(active_pill_shadow(&tokens)),
                 )
             })
             .child(
                 v_flex()
                     .w_full()
                     .gap_1()
-                    .p(if self.in_surface { px(8.) } else { px(4.) })
+                    .when(self.in_surface, |this| this.p(px(8.)))
                     .children(self.children),
             )
             .refine_style(&self.style);
@@ -253,8 +278,8 @@ impl gpui_kit::RenderOnce for HeroListBoxSection {
                     div()
                         .w_full()
                         .px(px(6.))
-                        .py_1()
-                        .child(HeroSeparator::horizontal()),
+                        .py_1p5()
+                        .child(HeroSeparator::horizontal().opacity(0.75)),
                 )
             })
             .when_some(self.title, |this, title| {
@@ -282,10 +307,15 @@ pub struct HeroListBoxItem {
     style: StyleRefinement,
     variant: HeroListBoxItemVariant,
     icon: Option<Icon>,
+    leading: Option<AnyElement>,
     label: SharedString,
     description: Option<SharedString>,
     trailing: Option<AnyElement>,
+    tooltip_label: Option<SharedString>,
+    tooltip_shortcut: Option<SharedString>,
     selected: bool,
+    highlighted: bool,
+    icon_only: bool,
     show_check_indicator: bool,
     disabled: bool,
     layout_group: Option<ElementId>,
@@ -300,10 +330,15 @@ impl HeroListBoxItem {
             style: StyleRefinement::default(),
             variant: HeroListBoxItemVariant::Default,
             icon: None,
+            leading: None,
             label: label.into(),
             description: None,
             trailing: None,
+            tooltip_label: None,
+            tooltip_shortcut: None,
             selected: false,
+            highlighted: false,
+            icon_only: false,
             show_check_indicator: false,
             disabled: false,
             layout_group: None,
@@ -325,6 +360,12 @@ impl HeroListBoxItem {
         self
     }
 
+    /// Custom leading element (e.g. a [`HeroBadgeAnchor`] wrapping an icon in icon-rail mode).
+    pub fn leading(mut self, el: impl IntoElement) -> Self {
+        self.leading = Some(el.into_any_element());
+        self
+    }
+
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
         self
@@ -335,8 +376,32 @@ impl HeroListBoxItem {
         self
     }
 
+    /// Displays a HeroUI v3 [`HeroTooltip`] on hover (used in compact/icon-rail layouts).
+    pub fn tooltip(mut self, label: impl Into<SharedString>) -> Self {
+        self.tooltip_label = Some(label.into());
+        self
+    }
+
+    /// Optional shortcut badge displayed beside the tooltip label.
+    pub fn tooltip_shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
+        self.tooltip_shortcut = Some(shortcut.into());
+        self
+    }
+
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// Keyboard highlight state (e.g. active search result before Enter).
+    pub fn highlighted(mut self, highlighted: bool) -> Self {
+        self.highlighted = highlighted;
+        self
+    }
+
+    /// Centers the icon and hides label/description/trailing for collapsed icon-rail navigation.
+    pub fn icon_only(mut self, icon_only: bool) -> Self {
+        self.icon_only = icon_only;
         self
     }
 
@@ -395,15 +460,34 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
             b.container.size.width > px(0.) && b.selected_item.is_some()
         });
 
-        let label_color = if is_danger {
+        let hovered_state =
+            window.use_keyed_state((self.id.clone(), "hero-lbi-hover"), cx, |_, _| false);
+        let pressed_state =
+            window.use_keyed_state((self.id.clone(), "hero-lbi-press"), cx, |_, _| false);
+        let is_hovered = !self.disabled && *hovered_state.read(cx);
+        let is_pressed = !self.disabled && *pressed_state.read(cx);
+
+        let target_label_color = if is_danger {
             tokens.danger_soft_foreground
-        } else {
+        } else if self.selected || is_hovered || self.highlighted {
             tokens.foreground
+        } else {
+            tokens.foreground.opacity(0.80)
         };
+        let label_color = HeroMotion::transition_color(
+            (self.id.clone(), "hero-lbi-label"),
+            target_label_color,
+            HeroMotion::color_smooth(150),
+            window,
+            cx,
+        );
+
         let target_icon_color = if is_danger {
             tokens.danger_soft_foreground
         } else if self.selected {
             tokens.accent_soft_foreground
+        } else if is_hovered || self.highlighted {
+            tokens.foreground.opacity(0.85)
         } else {
             tokens.muted
         };
@@ -416,27 +500,21 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
         );
 
         let hover_bg = if has_sliding_indicator && self.selected {
-            tokens.default.opacity(0.0)
+            tokens.fill_hover.opacity(0.0)
         } else if is_danger {
             tokens.danger_soft
-        } else if has_sliding_indicator {
-            tokens.default.opacity(0.45)
+        } else if is_pressed {
+            tokens.default.opacity(0.70)
         } else {
-            tokens.default
+            tokens.fill_hover
         };
         let idle_bg = if self.selected && !has_sliding_indicator {
-            tokens.default
+            active_pill_bg(&tokens)
+        } else if self.highlighted {
+            tokens.fill_hover
         } else {
-            // Keep hover_bg's hue/lightness at 0 alpha so Hsla transitions fade cleanly instead of flashing black.
             hover_bg.opacity(0.0)
         };
-
-        let hovered_state =
-            window.use_keyed_state((self.id.clone(), "hero-lbi-hover"), cx, |_, _| false);
-        let pressed_state =
-            window.use_keyed_state((self.id.clone(), "hero-lbi-press"), cx, |_, _| false);
-        let is_hovered = !self.disabled && *hovered_state.read(cx);
-        let is_pressed = !self.disabled && *pressed_state.read(cx);
 
         let target_bg = if is_hovered || is_pressed {
             hover_bg
@@ -446,33 +524,50 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
         let animated_bg = HeroMotion::transition_color(
             (self.id.clone(), "hero-lbi-bg"),
             target_bg,
-            HeroMotion::color_smooth(150),
+            HeroMotion::color_smooth(140),
             window,
             cx,
         );
-        let press_t = transition(
-            (self.id.clone(), "hero-lbi-press-t"),
-            if is_pressed { 1.0_f32 } else { 0.0_f32 },
-            HeroMotion::press_quart(180),
-            window,
-            cx,
-        );
-        let press_inset = px(1.5 * press_t);
 
         let item_id = self.id.clone();
         let is_selected = self.selected;
+        let icon_only = self.icon_only;
+        let tip_label = self.tooltip_label;
+        let tip_shortcut = self.tooltip_shortcut;
+        let item_bounds_state = (icon_only && tip_label.is_some()).then(|| {
+            window.use_keyed_state((self.id.clone(), "hero-lbi-bounds"), cx, |_, _| {
+                Bounds::<Pixels>::default()
+            })
+        });
+        let hovered_side_tooltip = if icon_only && is_hovered {
+            tip_label.as_ref().and_then(|tip| {
+                let bounds = item_bounds_state.as_ref().map(|s| *s.read(cx))?;
+                Some(HeroTooltip::side_anchored(
+                    (self.id.clone(), "rail-tip"),
+                    bounds,
+                    tip.clone(),
+                    tip_shortcut.clone(),
+                    cx,
+                ))
+            })
+        } else {
+            None
+        };
 
         let row = h_flex()
             .id(self.id.clone())
             .flex_row_dir(cx)
             .w_full()
-            .min_h(px(36.))
-            .rounded(tokens.radius.xxl) // rounded-2xl (16px)
-            .px(px(10.) + press_inset)
-            .py(px(6.))
-            .gap_3()
+            .min_h(px(38.))
+            .rounded(tokens.radius.xl) // rounded-xl (12px)
+            .when(icon_only, |this| this.justify_center().px_0().py(px(6.)))
+            .when(!icon_only, |this| {
+                this.px(px(10.))
+                    .py(px(6.))
+                    .gap_3()
+                    .justify_between()
+            })
             .items_center()
-            .justify_between()
             .when(!self.disabled, |this| {
                 let hs = hovered_state.clone();
                 let ps1 = pressed_state.clone();
@@ -518,26 +613,52 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
             })
             .bg(animated_bg)
             .when(self.selected && !has_sliding_indicator, |this| {
-                this.border_1()
-                    .border_color(tokens.foreground.opacity(0.08))
+                this.when(tokens.is_dark, |this| {
+                    this.border_1().border_color(tokens.foreground.opacity(0.07))
+                })
+                .shadow(active_pill_shadow(&tokens))
             })
             .when(focus_visible, |this| {
                 this.shadow(tokens.focus_ring_shadows())
             })
+            .when(!icon_only, |this| {
+                this.when_some(tip_label, |this, tip| {
+                    let sc = tip_shortcut.clone();
+                    this.tooltip(move |window, cx| {
+                        let mut tt = HeroTooltip::new(tip.clone());
+                        if let Some(sc) = sc.clone() {
+                            tt = tt.shortcut(sc);
+                        }
+                        tt.build(window, cx)
+                    })
+                })
+            })
+            .when_some(hovered_side_tooltip, |this, tip| this.child(tip))
             .when_some(
                 (!self.disabled).then_some(self.on_click).flatten(),
                 |this, cb| this.on_click(move |ev, window, cx| cb(ev, window, cx)),
-            )
-            .child(
+            );
+        let row = if icon_only {
+            row.when_some(self.leading, |this, el| this.child(el))
+                .when_some(self.icon, |this, icon| {
+                    this.child(
+                        icon.size(px(18.))
+                            .text_color(icon_color)
+                            .flex_shrink_0(),
+                    )
+                })
+        } else {
+            row.child(
                 h_flex()
                     .flex_row_dir(cx)
                     .flex_1()
                     .min_w_0()
                     .gap_3()
                     .items_center()
+                    .when_some(self.leading, |this, el| this.child(el))
                     .when_some(self.icon, |this, icon| {
                         this.child(
-                            icon.with_size(Size::Small)
+                            icon.size(px(18.))
                                 .text_color(icon_color)
                                 .flex_shrink_0(),
                         )
@@ -566,6 +687,7 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
                                 this.child(
                                     div()
                                         .min_w_0()
+                                        .truncate()
                                         .text_xs()
                                         .text_color(tokens.muted)
                                         .text_start(cx)
@@ -589,13 +711,21 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
                         .flex_shrink_0(),
                 )
             })
-            .refine_style(&self.style);
+        }
+        .refine_style(&self.style);
 
-        if let Some(bounds_for_item) = bounds_rc {
+        if bounds_rc.is_some() || item_bounds_state.is_some() {
             div()
                 .w_full()
-                .on_prepaint(move |bounds, window, _| {
-                    if is_selected {
+                .on_prepaint(move |bounds, window, cx| {
+                    if let Some(ref b_state) = item_bounds_state
+                        && *b_state.read(cx) != bounds
+                    {
+                        b_state.update(cx, |b, _| *b = bounds);
+                    }
+                    if let Some(ref bounds_for_item) = bounds_rc
+                        && is_selected
+                    {
                         let mut state = bounds_for_item.borrow_mut();
                         let changed = state.selected_id.as_ref() != Some(&item_id)
                             || state.selected_item != Some(bounds);

@@ -3,23 +3,29 @@
 //! Styled directly from `@heroui/styles` v3 (`variables.css` and component BEM stylesheets).
 
 pub mod alert;
+pub mod badge;
 pub mod button;
 pub mod card;
 pub mod checkbox;
 pub mod chip;
+pub mod close_button;
 pub mod color_picker;
 pub mod color_swatch_picker;
 pub mod kbd;
 pub mod list_box;
 pub mod progress_bar;
 pub mod scroll_shadow;
+pub mod search_field;
 pub mod select;
 pub mod slider;
 pub mod switch;
 pub mod tabs;
 pub mod tokens;
+pub mod tooltip;
 
 pub use alert::HeroAlert;
+#[allow(unused_imports)]
+pub use badge::{HeroBadge, HeroBadgeAnchor, HeroBadgeColor, HeroBadgePlacement, HeroBadgeVariant};
 #[allow(unused_imports)]
 pub use button::{HeroButton, HeroButtonGroup, HeroSize};
 #[allow(unused_imports)]
@@ -27,6 +33,8 @@ pub use card::{HeroCard, HeroDescriptionList, HeroSeparator};
 #[allow(unused_imports)]
 pub use checkbox::HeroCheckbox;
 pub use chip::{HeroChip, HeroChipColor, HeroChipVariant};
+#[allow(unused_imports)]
+pub use close_button::{HeroCloseButton, HeroCloseButtonVariant};
 #[allow(unused_imports)]
 pub use color_picker::{HeroColorPicker, HeroColorPickerEvent, HeroColorPickerState};
 #[allow(unused_imports)]
@@ -39,11 +47,15 @@ pub use list_box::{HeroListBox, HeroListBoxItem, HeroListBoxSection};
 #[allow(unused_imports)]
 pub use progress_bar::{HeroProgressBar, HeroProgressColor, HeroProgressSize};
 pub use scroll_shadow::HeroScrollShadow;
+#[allow(unused_imports)]
+pub use search_field::{HeroSearchField, HeroSearchFieldVariant};
 pub use select::{HeroSelect, HeroSelectEvent, HeroSelectState};
 pub use slider::HeroSlider;
 pub use switch::HeroSwitch;
 pub use tabs::{HeroTabItem, HeroTabs};
 pub use tokens::{HeroMotion, HeroTokens, apply_to_gpui_theme};
+#[allow(unused_imports)]
+pub use tooltip::HeroTooltip;
 
 #[cfg(test)]
 mod tests {

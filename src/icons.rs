@@ -68,6 +68,7 @@ embedded_pack_assets!(
         "forward",
         "frame",
         "gallery-circle",
+        "keyboard",
         "link-minimalistic-2",
         "list",
         "maximize",
@@ -108,6 +109,13 @@ embedded_pack_assets!(
         "wrench",
     ],
     packs: {
+        "solar/linear": [
+            "minimalistic-magnifier",
+            "panel-left-close",
+            "panel-left-open",
+            "panel-right-close",
+            "panel-right-open",
+        ],
         "pixelarticons": [
             "add-box",
             "app-windows",
@@ -192,6 +200,21 @@ impl AssetSource for IconAssets {
         );
         Ok(items)
     }
+}
+
+/// Returns an embedded Solar UI icon (`linear` at rest, `bold-duotone` when active).
+pub fn solar_ui_icon(slug: &'static str, active: bool) -> Icon {
+    let path = if active {
+        format!("icons/solar/bold-duotone/{slug}.svg")
+    } else {
+        format!("icons/solar/linear/{slug}.svg")
+    };
+    Icon::default().path(path)
+}
+
+/// Returns an embedded linear Solar UI chrome icon (`icons/solar/linear/{slug}.svg`).
+pub fn solar_linear_icon(slug: &'static str) -> Icon {
+    Icon::default().path(format!("icons/solar/linear/{slug}.svg"))
 }
 
 /// Canonical built-in menu icon identifiers shared across every icon pack.

@@ -30,17 +30,18 @@ mod updater;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
+use gpui_kit::base::LayoutDirection;
 use gpui_kit::component::{
     ActiveTheme as _, Theme, ThemeMode, TitleBar, WindowExt as _,
-    input::InputState,
+    input::{InputEvent, InputState},
     notification::Notification,
     slider::{SliderEvent, SliderState},
 };
 use heroui::{HeroColorPickerEvent, HeroColorPickerState, HeroSelectEvent, HeroSelectState};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Image,
-    ImageFormat, IntoElement, KeyBinding, Render, RenderImage, Subscription, Task, TaskExt as _,
-    Window, WindowBackgroundAppearance, WindowBounds, actions, px, size,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _,
+    Image, ImageFormat, IntoElement, KeyBinding, Render, RenderImage, Subscription, Task,
+    TaskExt as _, Window, WindowBackgroundAppearance, WindowBounds, actions, px, size,
 };
 use lynxmenu_protocol::{MenuEntry, MenuRequest, TPM_ALIGN_BOTTOM};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -67,9 +68,20 @@ actions!(
         NavShortcuts,
         NavExtraFeatures,
         NavSystem,
+        FocusSearch,
+        ToggleSidebar,
         QuitApp,
     ]
 );
+
+fn sync_layout_direction(rtl: bool, cx: &mut App) {
+    let dir = if rtl {
+        LayoutDirection::Rtl
+    } else {
+        LayoutDirection::Ltr
+    };
+    dir.set_global(cx);
+}
 
 const APP_ICON_ICO: &[u8] = include_bytes!("../assets/icons/lynxmenu.ico");
 
@@ -528,6 +540,11 @@ impl CacheSizes {
 pub(crate) struct LynxMenuApp {
     config: config::Config,
     pub(crate) active_page: ui::AppPage,
+    pub(crate) sidebar_collapsed: bool,
+    pub(crate) sidebar_search_input: Entity<InputState>,
+    pub(crate) sidebar_search_query: String,
+    pub(crate) sidebar_search_highlight: usize,
+    pub(crate) sidebar_scroll: gpui_kit::ScrollHandle,
     pub(crate) installed: bool,
     pub(crate) enabled: bool,
     pub(crate) taskbar_menus: bool,
@@ -613,6 +630,7 @@ pub(crate) struct LynxMenuApp {
     _menu_opacity_sub: Subscription,
     _solar_duotone_picker_sub: Subscription,
     _adapt_accent_picker_sub: Subscription,
+    _sidebar_search_sub: Subscription,
     _pipe_task: Task<()>,
     _more_task: Task<()>,
     _submenu_task: Task<()>,
@@ -1023,6 +1041,34 @@ impl LynxMenuApp {
         let go_to_edit_label_input = cx.new(|cx| InputState::new(window, cx));
         let go_to_edit_group_input = cx.new(|cx| InputState::new(window, cx));
 
+        let sidebar_search_input = cx.new(|cx| InputState::new(window, cx));
+        let sidebar_search_sub = cx.subscribe_in(
+            &sidebar_search_input,
+            window,
+            |this, state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let next = state.read(cx).value().to_string();
+                    if this.sidebar_search_query != next {
+                        this.sidebar_search_query = next;
+                        this.sidebar_search_highlight = 0;
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    let matches =
+                        ui::search_settings_entries(&this.sidebar_search_query, this.language);
+                    if let Some(hit) = matches
+                        .get(this.sidebar_search_highlight)
+                        .or_else(|| matches.first())
+                    {
+                        let target = hit.page;
+                        this.commit_sidebar_search_result(target, window, cx);
+                    }
+                }
+                _ => {}
+            },
+        );
+
         let window_opacity_slider = cx.new(|_| {
             SliderState::new()
                 .min(0.0)
@@ -1194,6 +1240,11 @@ impl LynxMenuApp {
         Self {
             config,
             active_page,
+            sidebar_collapsed: false,
+            sidebar_search_input,
+            sidebar_search_query: String::new(),
+            sidebar_search_highlight: 0,
+            sidebar_scroll: gpui_kit::ScrollHandle::new(),
             installed,
             enabled,
             taskbar_menus,
@@ -1279,6 +1330,7 @@ impl LynxMenuApp {
             _menu_opacity_sub: menu_opacity_sub,
             _solar_duotone_picker_sub: solar_duotone_picker_sub,
             _adapt_accent_picker_sub: adapt_accent_picker_sub,
+            _sidebar_search_sub: sidebar_search_sub,
             _pipe_task: pipe_task,
             _more_task: more_task,
             _submenu_task: submenu_task,
@@ -1341,6 +1393,59 @@ impl LynxMenuApp {
             self.sync_profiling_state();
             cx.notify();
         }
+    }
+
+    pub(crate) fn toggle_sidebar_collapsed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        if self.sidebar_collapsed && !self.sidebar_search_query.is_empty() {
+            self.sidebar_search_query.clear();
+            self.sidebar_search_highlight = 0;
+            self.sidebar_search_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn focus_sidebar_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_collapsed {
+            self.sidebar_collapsed = false;
+        }
+        let handle = self.sidebar_search_input.read(cx).focus_handle(cx);
+        handle.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn clear_sidebar_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_search_query.clear();
+        self.sidebar_search_highlight = 0;
+        self.sidebar_search_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn move_sidebar_search_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = ui::search_settings_entries(&self.sidebar_search_query, self.language).len();
+        if len == 0 {
+            self.sidebar_search_highlight = 0;
+            return;
+        }
+        let next = ((self.sidebar_search_highlight as isize + delta).rem_euclid(len as isize))
+            as usize;
+        if self.sidebar_search_highlight != next {
+            self.sidebar_search_highlight = next;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn commit_sidebar_search_result(
+        &mut self,
+        page: ui::AppPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_page(page, cx);
+        self.clear_sidebar_search(window, cx);
     }
 
     pub(crate) fn sync_profiling_state(&self) {
@@ -3143,6 +3248,7 @@ impl LynxMenuApp {
         i18n::set_active_language(self.language);
         self.tray.update_status(self.installed, self.enabled);
         let rtl = self.is_rtl();
+        sync_layout_direction(rtl, cx);
         let popup = self.popup_window.clone();
         apply_font_preference(&self.font_pref, self.language, popup.as_ref(), cx);
         if let Some(handle) = popup.as_ref() {
@@ -3266,6 +3372,7 @@ impl LynxMenuApp {
         self.config.rtl_layout = next;
         let _ = self.config.save();
         let rtl = self.is_rtl();
+        sync_layout_direction(rtl, cx);
         if let Some(handle) = self.popup_window.as_ref() {
             popup_menu::set_rtl(handle, rtl, cx);
         }
@@ -3784,6 +3891,7 @@ impl LynxMenuApp {
         taskbar_menu::set_explorer_bar_active(
             self.installed && self.enabled && self.explorer_bar_menus,
         );
+        sync_layout_direction(self.is_rtl(), cx);
         if let Some(handle) = self.popup_window.as_ref() {
             popup_menu::set_menu_theme(handle, self.menu_theme, cx);
             popup_menu::set_adapt_accent_custom_color(handle, self.adapt_accent_custom_color, cx);
@@ -4139,6 +4247,7 @@ fn main() {
     );
     let initial_theme = cfg.theme;
     let initial_lang = cfg.language.resolve();
+    let initial_rtl = initial_lang.is_rtl() && cfg.rtl_layout;
     i18n::set_active_language(initial_lang);
     let pipe_rx = pipe_server::start();
 
@@ -4149,15 +4258,19 @@ fn main() {
         .with_assets(icons::IconAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            sync_layout_direction(initial_rtl, cx);
             apply_theme_preference(initial_theme, None, cx);
             apply_font_preference(&cfg.font, initial_lang, None, cx);
 
             cx.bind_keys([
                 KeyBinding::new("ctrl-1", NavGeneral, Some("LynxMenuApp")),
                 KeyBinding::new("ctrl-2", NavAppearance, Some("LynxMenuApp")),
-                KeyBinding::new("ctrl-3", NavShortcuts, Some("LynxMenuApp")),
-                KeyBinding::new("ctrl-4", NavExtraFeatures, Some("LynxMenuApp")),
+                KeyBinding::new("ctrl-3", NavExtraFeatures, Some("LynxMenuApp")),
+                KeyBinding::new("ctrl-4", NavShortcuts, Some("LynxMenuApp")),
                 KeyBinding::new("ctrl-5", NavSystem, Some("LynxMenuApp")),
+                KeyBinding::new("ctrl-k", FocusSearch, Some("LynxMenuApp")),
+                KeyBinding::new("ctrl-f", FocusSearch, Some("LynxMenuApp")),
+                KeyBinding::new("ctrl-b", ToggleSidebar, Some("LynxMenuApp")),
                 KeyBinding::new("ctrl-q", QuitApp, Some("LynxMenuApp")),
             ]);
 

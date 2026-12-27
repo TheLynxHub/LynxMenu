@@ -44,6 +44,18 @@ pub const DEFAULT_PRESET_COLORS: [[u8; 3]; 7] = [
 /// Corner radius (px) for the grouped HeroUI settings cards (`min(32px, radius-3xl)`).
 pub const SETTINGS_CARD_RADIUS_PX: f32 = 24.0;
 
+/// Sidebar expanded width (px) in the Settings window.
+pub const SIDEBAR_WIDTH_PX: f32 = 260.0;
+
+/// Sidebar collapsed icon-rail width (px) in the Settings window.
+pub const SIDEBAR_COLLAPSED_WIDTH_PX: f32 = 64.0;
+
+/// Sidebar collapse/expand width animation duration (ms).
+pub const SIDEBAR_COLLAPSE_ANIM_MS: u64 = 220;
+
+/// Corner radius (px) for the elevated main content surface top-start corner (`--radius-xl`).
+pub const MAIN_PANE_CORNER_RADIUS_PX: f32 = 12.0;
+
 /// Global large corner radius (px) for HeroUI dialogs, notifications, and large overlays.
 pub const CORNER_RADIUS_LG_PX: f32 = 24.0;
 

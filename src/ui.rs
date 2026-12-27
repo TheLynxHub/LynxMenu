@@ -2,33 +2,35 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{
-    InteractiveElementExt as _, LogicalStyledExt as _, Scrollbar, ScrollbarPlacement,
-    StyledExt as _, motion::transition,
+    ElementExt as _, InteractiveElementExt as _, LogicalStyledExt as _, Scrollbar,
+    ScrollbarPlacement, StyledExt as _, motion::transition,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, Theme, TitleBar, WindowExt as _,
     button::ButtonVariant, h_flex, input::Input, notification::Notification, slider::SliderState,
-    status_bar::StatusBar, tooltip::Tooltip, v_flex,
+    tooltip::Tooltip, v_flex,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, Context, ElementId, Entity, FontStyle, FontWeight,
-    HighlightStyle, Hsla, InteractiveElement as _, InteractiveText, IntoElement, ObjectFit,
-    ParentElement as _, Rgba, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    StrikethroughStyle, Styled as _, StyledImage as _, StyledText, UnderlineStyle, Window, div,
-    img, prelude::FluentBuilder as _, px, relative, rems,
+    Animation, AnimationExt as _, AnyElement, Bounds, Context, ElementId, Entity, FontStyle,
+    FontWeight, HighlightStyle, Hsla, InteractiveElement as _, InteractiveText, IntoElement,
+    KeyDownEvent, ObjectFit, ParentElement as _, Pixels, Rgba, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, StyledImage as _,
+    StyledText, UnderlineStyle, Window, div, img, prelude::FluentBuilder as _, px, relative, rems,
 };
 
 use crate::heroui::{
-    HeroAlert, HeroButton, HeroCard, HeroCheckbox, HeroChip, HeroChipColor, HeroChipVariant,
-    HeroColorPicker, HeroColorSwatchPicker, HeroDescriptionList, HeroKbd, HeroListBox,
-    HeroListBoxItem, HeroListBoxSection, HeroMotion, HeroProgressBar, HeroProgressColor,
-    HeroScrollShadow, HeroSelect, HeroSeparator, HeroSize, HeroSlider, HeroSwatchSize, HeroSwitch,
-    HeroTabItem, HeroTabs, HeroTokens,
+    HeroAlert, HeroBadge, HeroBadgeAnchor, HeroBadgeColor, HeroButton, HeroCard, HeroCheckbox,
+    HeroChip, HeroChipColor, HeroChipVariant, HeroColorPicker, HeroColorSwatchPicker,
+    HeroDescriptionList, HeroKbd, HeroListBox, HeroListBoxItem, HeroListBoxSection, HeroMotion,
+    HeroProgressBar, HeroProgressColor, HeroScrollShadow, HeroSearchField, HeroSelect,
+    HeroSeparator, HeroSize, HeroSlider, HeroSwatchSize, HeroSwitch, HeroTabItem, HeroTabs,
+    HeroTokens, HeroTooltip,
 };
 use crate::{
-    LynxMenuApp, NavAppearance, NavExtraFeatures, NavGeneral, NavShortcuts, NavSystem, QuitApp,
-    i18n::Strings,
-    registry, updater,
+    FocusSearch, LynxMenuApp, NavAppearance, NavExtraFeatures, NavGeneral, NavShortcuts, NavSystem,
+    QuitApp, ToggleSidebar,
+    i18n::{Language, Strings},
+    icons, registry, updater,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -61,6 +63,282 @@ impl AppPage {
             Self::Integration => s.page_integration_subtitle,
         }
     }
+
+    fn solar_icon_slug(self) -> &'static str {
+        match self {
+            Self::General => "tuning-2",
+            Self::Appearance => "palette",
+            Self::ExtraFeatures => "widget-2",
+            Self::Shortcuts => "keyboard",
+            Self::Integration => "monitor-cog",
+        }
+    }
+
+    fn shortcut_label(self) -> &'static str {
+        match self {
+            Self::General => "Ctrl+1",
+            Self::Appearance => "Ctrl+2",
+            Self::ExtraFeatures => "Ctrl+3",
+            Self::Shortcuts => "Ctrl+4",
+            Self::Integration => "Ctrl+5",
+        }
+    }
+}
+
+/// A searchable settings destination displayed in the sidebar when filtering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SearchSettingHit {
+    pub(crate) id: &'static str,
+    pub(crate) page: AppPage,
+    pub(crate) label: &'static str,
+}
+
+/// Filters settings sections & controls across every page in both the active language and English keywords.
+pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<SearchSettingHit> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let needle = trimmed.to_lowercase();
+    let s = lang.strings();
+
+    let catalog: [(&'static str, AppPage, &'static str, &[&'static str], &'static str); 23] = [
+        (
+            "hit-context-menu",
+            AppPage::General,
+            s.card_context_menu,
+            &[
+                s.page_general_title,
+                s.replace_win11_menu_title,
+                s.replace_taskbar_menu_title,
+                s.replace_notif_menu_title,
+                s.replace_edit_box_menu_title,
+                s.replace_explorer_bar_menu_title,
+            ],
+            "general context menu windows 11 taskbar win+x notification center explorer address bar text box right click",
+        ),
+        (
+            "hit-startup-tray",
+            AppPage::General,
+            s.card_startup_tray,
+            &[
+                s.auto_startup_title,
+                s.start_in_tray_title,
+                s.close_to_tray_title,
+            ],
+            "startup boot autostart tray minimize close background",
+        ),
+        (
+            "hit-language",
+            AppPage::General,
+            s.card_language,
+            &[s.language_title, s.rtl_layout_title],
+            "language locale rtl persian arabic english chinese spanish french german japanese korean",
+        ),
+        (
+            "hit-theme-glass",
+            AppPage::Appearance,
+            s.card_theme_glass,
+            &[
+                s.page_appearance_title,
+                s.color_theme_title,
+                s.menu_theme_title,
+                s.adapt_accent_title,
+                s.window_opacity_title,
+                s.menu_opacity_title,
+            ],
+            "appearance theme dark light system acrylic glass liquid spatial bento material minimalist terminal accent color opacity transparency",
+        ),
+        (
+            "hit-font",
+            AppPage::Appearance,
+            s.card_font,
+            &[s.font_title, s.font_file_title],
+            "font typography typeface ttf otf custom font",
+        ),
+        (
+            "hit-icons",
+            AppPage::Appearance,
+            s.card_icons,
+            &[
+                s.icon_pack_title,
+                s.solar_icon_style_title,
+                s.solar_duotone_color_title,
+            ],
+            "icons pack solar duotone fluent lucide pixelarticons",
+        ),
+        (
+            "hit-menu-layout",
+            AppPage::Appearance,
+            s.card_menu_layout,
+            &[
+                s.menu_density_title,
+                s.quick_bar_icon_only_title,
+                s.hotkey_hints_title,
+                s.open_animation_title,
+                s.animation_speed_title,
+                s.show_edit_button_title,
+            ],
+            "layout density compact standard quick bar icons only hotkey hints keycaps underline animation fade slide staggered speed edit mode",
+        ),
+        (
+            "hit-copy-path",
+            AppPage::ExtraFeatures,
+            s.card_extra_copy_path,
+            &[
+                s.page_extra_features_title,
+                s.extra_copy_path_title,
+                s.extra_copy_relative_title,
+            ],
+            "copy path quoted unquoted forward uri wsl relative path developer",
+        ),
+        (
+            "hit-copy-hash",
+            AppPage::ExtraFeatures,
+            s.card_extra_copy_hash,
+            &[s.extra_copy_hash_title],
+            "hash checksum md5 sha1 sha256 sha512 crc32",
+        ),
+        (
+            "hit-copy-contents",
+            AppPage::ExtraFeatures,
+            s.card_extra_copy_contents,
+            &[s.extra_copy_contents_title],
+            "copy file contents clipboard text image",
+        ),
+        (
+            "hit-view-menu",
+            AppPage::ExtraFeatures,
+            s.card_extra_view_menu,
+            &[
+                s.extra_view_toggles_title,
+                s.extra_view_system_files_title,
+                s.extra_view_checkboxes_title,
+            ],
+            "view hidden files extensions protected system files checkboxes desktop",
+        ),
+        (
+            "hit-selection",
+            AppPage::ExtraFeatures,
+            s.card_extra_select,
+            &[s.extra_select_title, s.extra_select_same_type_title],
+            "select all invert none same type extension",
+        ),
+        (
+            "hit-attributes",
+            AppPage::ExtraFeatures,
+            s.card_extra_attr,
+            &[
+                s.extra_attr_title,
+                s.extra_attr_dates_title,
+                s.extra_attr_touch_title,
+            ],
+            "attributes hidden readonly system archive dates modified created accessed touch",
+        ),
+        (
+            "hit-folder-size",
+            AppPage::ExtraFeatures,
+            s.card_extra_folder_size,
+            &[s.extra_folder_size_title],
+            "folder size file count item count scan",
+        ),
+        (
+            "hit-utilities",
+            AppPage::ExtraFeatures,
+            s.card_extra_utils,
+            &[
+                s.extra_utils_title,
+                s.extra_util_change_ext_title,
+                s.extra_util_take_ownership_title,
+                s.extra_util_unblock_file_title,
+            ],
+            "utilities change extension templates folder options take ownership register dll unblock",
+        ),
+        (
+            "hit-go-to",
+            AppPage::ExtraFeatures,
+            s.card_extra_go_to,
+            &[s.extra_go_to_title, s.extra_go_to_custom_title],
+            "go to navigate folders drives quick access pin shortcuts links",
+        ),
+        (
+            "hit-taskbar-power",
+            AppPage::ExtraFeatures,
+            s.card_extra_taskbar_power,
+            &[s.extra_tb_power_title, s.extra_tb_restart_explorer_title],
+            "taskbar power cascade tile minimize restart explorer lock end unresponsive",
+        ),
+        (
+            "hit-shell-triggers",
+            AppPage::Shortcuts,
+            s.card_shell_triggers,
+            &[
+                s.page_shortcuts_title,
+                s.bypass_once_title,
+                s.extended_menu_title,
+                s.power_user_menu_title,
+            ],
+            "shortcuts triggers ctrl shift right click bypass extended win+x",
+        ),
+        (
+            "hit-app-shortcuts",
+            AppPage::Shortcuts,
+            s.card_app_shortcuts,
+            &[s.shortcut_search_title, s.shortcut_sidebar_title, s.shortcut_quit_title],
+            "keyboard shortcuts hotkeys keybindings ctrl+k ctrl+b quit",
+        ),
+        (
+            "hit-updates",
+            AppPage::Integration,
+            s.card_updates,
+            &[
+                s.update_auto_check_title,
+                s.update_auto_download_title,
+                s.update_release_notes_title,
+            ],
+            "updates version check download install github release notes",
+        ),
+        (
+            "hit-shell-hook",
+            AppPage::Integration,
+            s.card_shell_hook,
+            &[s.page_integration_title, s.per_user_reg_title, s.section_diagnostics],
+            "integration shell hook install uninstall reattach restart explorer diagnostics dll com pipe",
+        ),
+        (
+            "hit-shell-extensions",
+            AppPage::Integration,
+            s.section_shell_extensions,
+            &[s.ext_status_slow, s.ext_status_blocked],
+            "shell extensions profiler timing slow block disable enable com",
+        ),
+        (
+            "hit-cache-troubleshooting",
+            AppPage::Integration,
+            s.card_cache,
+            &[
+                s.card_troubleshooting,
+                s.trace_logging_title,
+                s.reset_prefs_title,
+            ],
+            "cache clear snapshots icons troubleshooting debug trace log reset preferences",
+        ),
+    ];
+
+    let mut matches = Vec::new();
+    for (id, page, label, extras, keywords) in catalog {
+        let hit = label.to_lowercase().contains(&needle)
+            || keywords.contains(&needle)
+            || extras.iter().any(|t| t.to_lowercase().contains(&needle));
+        if hit {
+            matches.push(SearchSettingHit { id, page, label });
+        }
+    }
+    matches
+}
+
+fn split_status_parts(full: &'static str, fallback_sub: &'static str) -> (&'static str, &'static str) {
+    full.split_once(" · ").unwrap_or((full, fallback_sub))
 }
 
 pub(crate) fn render_app(
@@ -82,9 +360,11 @@ pub(crate) fn render_app(
     let theme = cx.theme();
     let hero = HeroTokens::for_theme(theme);
     let rtl = app.is_rtl();
+    let chrome_bg = chrome_surface_bg(theme, app.window_opacity);
 
     v_flex()
         .size_full()
+        .bg(chrome_bg)
         .font_family(theme.font_family.clone())
         .text_color(hero.foreground)
         .track_focus(&app.focus_handle)
@@ -104,6 +384,12 @@ pub(crate) fn render_app(
         .on_action(
             cx.listener(|this, _: &NavSystem, _, cx| this.select_page(AppPage::Integration, cx)),
         )
+        .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+            this.focus_sidebar_search(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+            this.toggle_sidebar_collapsed(window, cx);
+        }))
         .on_action(cx.listener(|this, _: &QuitApp, _, cx| this.quit_app(cx)))
         .child(render_title_bar(app, inactive_t, cx))
         .child(
@@ -113,15 +399,25 @@ pub(crate) fn render_app(
                 .min_h_0()
                 .opacity(1.0 - 0.03 * inactive_t)
                 .when(rtl, |this| this.flex_row_reverse())
-                .child(render_sidebar(app, cx))
+                .child(render_sidebar(app, window, cx))
                 .child(render_main_pane(app, window, cx)),
         )
-        .child(render_status_bar(app, inactive_t, cx))
 }
 
 fn scaled_surface_opacity(window_opacity: u8, default_layer: f32) -> f32 {
     let base = f32::from(window_opacity.min(100)) / 100.0;
     (base * (default_layer / 0.84)).clamp(0.0, 1.0)
+}
+
+fn chrome_surface_bg(theme: &Theme, window_opacity: u8) -> Hsla {
+    let hero = HeroTokens::for_theme(theme);
+    if theme.is_dark() {
+        hero.background
+            .opacity(scaled_surface_opacity(window_opacity, 0.66))
+    } else {
+        hero.surface_secondary
+            .opacity(scaled_surface_opacity(window_opacity, 0.72))
+    }
 }
 
 fn window_surface_bg(theme: &Theme, window_opacity: u8, default_layer: f32) -> Hsla {
@@ -146,17 +442,17 @@ fn render_title_bar(
 ) -> impl IntoElement {
     let theme = cx.theme();
     let hero = HeroTokens::for_theme(theme);
-    let bar_bg = window_surface_bg(theme, app.window_opacity, 0.68);
-    let title_alpha = 1.0 - 0.50 * inactive_t;
+    let title_alpha = 1.0 - 0.45 * inactive_t;
 
     // Keep TitleBar strictly non-interactive so Windows HTCAPTION dragging works across the bar.
     TitleBar::new()
-        .bg(bar_bg)
+        .bg(gpui_kit::transparent_black())
+        .border_b_0()
         .text_color(hero.foreground.opacity(title_alpha))
-        .border_b_1()
-        .border_color(hero.separator.opacity(0.65))
         .child(
             h_flex()
+                .w_full()
+                .flex_row_dir(cx)
                 .gap_2()
                 .items_center()
                 .opacity(title_alpha)
@@ -169,98 +465,680 @@ fn render_title_bar(
                             .flex_shrink_0(),
                     )
                 })
-                .child(div().text_xs().font_semibold().child("LynxMenu"))
-                .child(
-                    HeroChip::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                        .color(HeroChipColor::Default)
-                        .variant(HeroChipVariant::Soft)
-                        .sm(),
-                ),
+                .child(div().text_sm().font_semibold().child("LynxMenu")),
         )
 }
 
-fn render_sidebar(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
-    let page = app.active_page;
-    let s = app.language.strings();
-    let theme = cx.theme();
-    let hero = HeroTokens::for_theme(theme);
-    let sidebar_bg = window_surface_bg(theme, app.window_opacity, 0.78);
+fn sidebar_icon_btn(
+    id: impl Into<ElementId>,
+    icon: Icon,
+    tooltip: SharedString,
+    shortcut: Option<&'static str>,
+    framed: bool,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) -> AnyElement {
+    let id = id.into();
+    let (hero, focus_ring_enabled) = {
+        let theme = cx.theme();
+        (HeroTokens::for_theme(theme), theme.focus_ring)
+    };
+    let focus_handle = window
+        .use_keyed_state((id.clone(), "sb-btn-focus"), cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone();
+    let focus_visible = focus_handle.is_focused(window)
+        && window.last_input_was_keyboard()
+        && focus_ring_enabled;
+    let hovered_state =
+        window.use_keyed_state((id.clone(), "sb-btn-hover"), cx, |_, _| false);
+    let bounds_state = window.use_keyed_state((id.clone(), "sb-btn-bounds"), cx, |_, _| {
+        Bounds::<Pixels>::default()
+    });
+    let is_hovered = *hovered_state.read(cx);
+    let btn_bounds = *bounds_state.read(cx);
+
+    let target_bg = if is_hovered {
+        hero.fill_hover
+    } else if framed {
+        hero.fill
+    } else {
+        hero.fill_hover.opacity(0.0)
+    };
+    let target_border = if framed {
+        if is_hovered {
+            hero.border.opacity(0.90)
+        } else {
+            hero.border.opacity(0.55)
+        }
+    } else {
+        hero.border.opacity(0.0)
+    };
+    let target_fg = if is_hovered {
+        hero.foreground
+    } else {
+        hero.muted
+    };
+
+    let bg = HeroMotion::transition_color(
+        (id.clone(), "sb-btn-bg"),
+        target_bg,
+        HeroMotion::color_smooth(140),
+        window,
+        cx,
+    );
+    let border = HeroMotion::transition_color(
+        (id.clone(), "sb-btn-border"),
+        target_border,
+        HeroMotion::color_smooth(140),
+        window,
+        cx,
+    );
+    let fg = HeroMotion::transition_color(
+        (id.clone(), "sb-btn-fg"),
+        target_fg,
+        HeroMotion::color_smooth(140),
+        window,
+        cx,
+    );
+
+    let hs = hovered_state.clone();
+    let bs = bounds_state.clone();
+    let sc = shortcut.map(SharedString::from);
+    let side_tip = is_hovered.then(|| {
+        HeroTooltip::side_anchored((id.clone(), "side-tip"), btn_bounds, tooltip, sc, cx)
+    });
 
     div()
-        .w(rems(14.0))
+        .id(id)
+        .flex()
         .flex_shrink_0()
-        .h_full()
-        .bg(sidebar_bg)
-        .border_e(px(1.), cx)
-        .border_color(hero.separator.opacity(0.75))
-        .p_2()
-        .child(
-            HeroListBox::new("lynxmenu-sidebar-list")
-                .sliding_indicator(true)
+        .items_center()
+        .justify_center()
+        .size(px(36.))
+        .rounded(hero.radius.xl)
+        .bg(bg)
+        .when(framed, |this| this.border_1().border_color(border))
+        .when(focus_visible, |this| this.shadow(hero.focus_ring_shadows()))
+        .track_focus(&focus_handle.tab_stop(true))
+        .cursor_pointer()
+        .on_prepaint(move |bounds, _, cx| {
+            if *bs.read(cx) != bounds {
+                bs.update(cx, |b, _| *b = bounds);
+            }
+        })
+        .on_hover(move |hovered, _, cx| {
+            hs.update(cx, |h, cx| {
+                if *h != *hovered {
+                    *h = *hovered;
+                    cx.notify();
+                }
+            });
+        })
+        .on_click(on_click)
+        .when_some(side_tip, |this, tip| this.child(tip))
+        .child(icon.size(px(17.)).text_color(fg))
+        .into_any_element()
+}
+
+fn render_sidebar(
+    app: &LynxMenuApp,
+    window: &mut Window,
+    cx: &mut Context<LynxMenuApp>,
+) -> impl IntoElement {
+    let page = app.active_page;
+    let s = app.language.strings();
+    let rtl = app.is_rtl();
+    let hero = HeroTokens::for_theme(cx.theme());
+
+    let target_w = if app.sidebar_collapsed {
+        crate::ui_tweaks::SIDEBAR_COLLAPSED_WIDTH_PX
+    } else {
+        crate::ui_tweaks::SIDEBAR_WIDTH_PX
+    };
+    let sidebar_w = transition(
+        "lynx-sidebar-width",
+        target_w,
+        HeroMotion::fluid(crate::ui_tweaks::SIDEBAR_COLLAPSE_ANIM_MS),
+        window,
+        cx,
+    );
+    let is_rail =
+        app.sidebar_collapsed || sidebar_w < crate::ui_tweaks::SIDEBAR_COLLAPSED_WIDTH_PX + 56.0;
+
+    let has_update = app.update_state.available_info().is_some();
+    let has_ready_update = app.update_state.ready_info().is_some();
+    let is_searching = !is_rail && !app.sidebar_search_query.trim().is_empty();
+
+    let collapse_slug = match (rtl, app.sidebar_collapsed) {
+        (false, false) => "panel-left-close",
+        (false, true) => "panel-left-open",
+        (true, false) => "panel-right-close",
+        (true, true) => "panel-right-open",
+    };
+    let collapse_tip = if app.sidebar_collapsed {
+        s.sidebar_expand
+    } else {
+        s.sidebar_collapse
+    };
+
+    let collapse_btn = sidebar_icon_btn(
+        "sidebar-collapse-toggle",
+        icons::solar_linear_icon(collapse_slug),
+        SharedString::from(collapse_tip),
+        Some("Ctrl+B"),
+        !is_rail,
+        cx.listener(|this, _, window, cx| {
+            this.toggle_sidebar_collapsed(window, cx);
+        }),
+        window,
+        cx,
+    );
+
+    let top_bar = if is_rail {
+        let search_btn = sidebar_icon_btn(
+            "sidebar-rail-search",
+            icons::solar_linear_icon("minimalistic-magnifier"),
+            SharedString::from(s.shortcut_search_title),
+            Some("Ctrl+K"),
+            false,
+            cx.listener(|this, _, window, cx| {
+                this.focus_sidebar_search(window, cx);
+            }),
+            window,
+            cx,
+        );
+        v_flex()
+            .w_full()
+            .items_center()
+            .px_2()
+            .pt_1p5()
+            .pb_2p5()
+            .gap_1()
+            .child(collapse_btn)
+            .child(search_btn)
+            .into_any_element()
+    } else {
+        let entity_key = cx.entity().clone();
+        let entity_clear = cx.entity().clone();
+        h_flex()
+            .flex_row_dir(cx)
+            .w_full()
+            .items_center()
+            .px_3()
+            .pt_1p5()
+            .pb_3()
+            .gap_2()
+            .child(
+                div().flex_1().min_w_0().child(
+                    HeroSearchField::new("lynx-sidebar-search", &app.sidebar_search_input)
+                        .secondary()
+                        .placeholder(s.sidebar_search_placeholder)
+                        .shortcut_hint("Ctrl K")
+                        .on_clear(move |window, cx| {
+                            entity_clear.update(cx, |this, cx| {
+                                this.clear_sidebar_search(window, cx);
+                            });
+                        })
+                        .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                            match ev.keystroke.key.as_str() {
+                                "down" => {
+                                    cx.stop_propagation();
+                                    entity_key.update(cx, |this, cx| {
+                                        this.move_sidebar_search_highlight(1, cx);
+                                    });
+                                }
+                                "up" => {
+                                    cx.stop_propagation();
+                                    entity_key.update(cx, |this, cx| {
+                                        this.move_sidebar_search_highlight(-1, cx);
+                                    });
+                                }
+                                "escape" => {
+                                    cx.stop_propagation();
+                                    entity_key.update(cx, |this, cx| {
+                                        this.clear_sidebar_search(window, cx);
+                                    });
+                                }
+                                _ => {}
+                            }
+                        }),
+                ),
+            )
+            .child(collapse_btn)
+            .into_any_element()
+    };
+
+    let list_group = if is_rail {
+        "lynxmenu-sidebar-rail"
+    } else {
+        "lynxmenu-sidebar-list"
+    };
+
+    let nav_item = |id: &'static str,
+                    target: AppPage,
+                    show_update_dot: bool,
+                    cx: &mut Context<LynxMenuApp>| {
+        let selected = page == target;
+        let label = target.title(s);
+        let icon = icons::solar_ui_icon(target.solar_icon_slug(), selected);
+
+        let mut item = HeroListBoxItem::new(id, label)
+            .layout_group(list_group)
+            .selected(selected)
+            .icon_only(is_rail)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.select_page(target, cx);
+            }));
+
+        if is_rail {
+            item = item
+                .tooltip(label)
+                .tooltip_shortcut(target.shortcut_label());
+            if show_update_dot {
+                let icon_color = if selected {
+                    hero.accent_soft_foreground
+                } else {
+                    hero.muted
+                };
+                item = item.leading(
+                    HeroBadgeAnchor::new(icon.size(px(18.)).text_color(icon_color))
+                        .badge(HeroBadge::dot().color(HeroBadgeColor::Accent).dot_size(px(7.))),
+                );
+            } else {
+                item = item.icon(icon);
+            }
+        } else {
+            item = item.icon(icon);
+            if show_update_dot {
+                item = item.trailing(
+                    HeroBadge::dot()
+                        .color(HeroBadgeColor::Accent)
+                        .dot_size(px(7.)),
+                );
+            }
+        }
+        item
+    };
+
+    let nav_body = if is_searching {
+        let hits = search_settings_entries(&app.sidebar_search_query, app.language);
+        if hits.is_empty() {
+            v_flex()
+                .w_full()
+                .items_center()
+                .justify_center()
+                .px_3()
+                .py_8()
+                .gap_2()
                 .child(
-                    HeroListBoxSection::new()
-                        .title(s.sidebar_settings)
-                        .child(
-                            HeroListBoxItem::new("nav-general", s.page_general_title)
-                                .layout_group("lynxmenu-sidebar-list")
-                                .icon(IconName::SlidersHorizontal)
-                                .selected(page == AppPage::General)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.select_page(AppPage::General, cx);
-                                })),
-                        )
-                        .child(
-                            HeroListBoxItem::new("nav-appearance", s.page_appearance_title)
-                                .layout_group("lynxmenu-sidebar-list")
-                                .icon(IconName::Palette)
-                                .selected(page == AppPage::Appearance)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.select_page(AppPage::Appearance, cx);
-                                })),
-                        )
-                        .child(
-                            HeroListBoxItem::new("nav-shortcuts", s.page_shortcuts_title)
-                                .layout_group("lynxmenu-sidebar-list")
-                                .icon(IconName::Keyboard)
-                                .selected(page == AppPage::Shortcuts)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.select_page(AppPage::Shortcuts, cx);
-                                })),
-                        )
-                        .child(
-                            HeroListBoxItem::new("nav-extra-features", s.page_extra_features_title)
-                                .layout_group("lynxmenu-sidebar-list")
-                                .icon(IconName::Wrench)
-                                .selected(page == AppPage::ExtraFeatures)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.select_page(AppPage::ExtraFeatures, cx);
-                                })),
-                        ),
+                    icons::solar_linear_icon("minimalistic-magnifier")
+                        .size(px(20.))
+                        .text_color(hero.muted.opacity(0.65)),
                 )
                 .child(
-                    HeroListBoxSection::new()
-                        .separator_before(true)
-                        .title(s.sidebar_system)
-                        .child(
-                            HeroListBoxItem::new("nav-integration", s.page_integration_title)
-                                .layout_group("lynxmenu-sidebar-list")
-                                .icon(IconName::Activity)
-                                .selected(page == AppPage::Integration)
-                                .when(app.update_state.available_info().is_some(), |item| {
-                                    item.trailing(
+                    div()
+                        .text_xs()
+                        .text_center()
+                        .text_color(hero.muted)
+                        .child(s.sidebar_search_empty),
+                )
+                .into_any_element()
+        } else {
+            let highlighted_ix = app.sidebar_search_highlight.min(hits.len() - 1);
+            let mut results = HeroListBox::new("lynxmenu-sidebar-search-results");
+            for (ix, hit) in hits.into_iter().enumerate() {
+                let target_page = hit.page;
+                results = results.child(
+                    HeroListBoxItem::new(hit.id, hit.label)
+                        .icon(icons::solar_ui_icon(target_page.solar_icon_slug(), false))
+                        .description(target_page.title(s))
+                        .highlighted(ix == highlighted_ix)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.commit_sidebar_search_result(target_page, window, cx);
+                        })),
+                );
+            }
+            div().w_full().px_3().child(results).into_any_element()
+        }
+    } else {
+        let primary_section = HeroListBoxSection::new()
+            .child(nav_item("nav-general", AppPage::General, false, cx))
+            .child(nav_item("nav-appearance", AppPage::Appearance, false, cx))
+            .child(nav_item(
+                "nav-extra-features",
+                AppPage::ExtraFeatures,
+                false,
+                cx,
+            ));
+
+        let utility_section = HeroListBoxSection::new()
+            .separator_before(true)
+            .child(nav_item("nav-shortcuts", AppPage::Shortcuts, false, cx))
+            .child(nav_item(
+                "nav-integration",
+                AppPage::Integration,
+                has_update,
+                cx,
+            ));
+
+        div()
+            .w_full()
+            .when(is_rail, |this| this.px_2())
+            .when(!is_rail, |this| this.px_3())
+            .child(
+                HeroListBox::new(list_group)
+                    .sliding_indicator(true)
+                    .child(primary_section)
+                    .child(utility_section),
+            )
+            .into_any_element()
+    };
+
+    // Interactive Hook Status Footer + quiet version
+    let (status_title, status_sub, status_full, badge_color, show_halo) = if !app.installed {
+        (
+            s.status_not_installed,
+            s.install_hook,
+            s.status_not_installed,
+            HeroBadgeColor::Default,
+            false,
+        )
+    } else if !app.enabled {
+        let (head, sub) = split_status_parts(s.status_paused, s.tray_paused);
+        (head, sub, s.status_paused, HeroBadgeColor::Warning, true)
+    } else if app.diagnostics.explorer_hook_loaded {
+        let (head, sub) = split_status_parts(s.status_active_hooked, s.tray_active);
+        (
+            head,
+            sub,
+            s.status_active_hooked,
+            HeroBadgeColor::Success,
+            true,
+        )
+    } else {
+        let (head, sub) = split_status_parts(s.status_active_waiting, s.tray_active);
+        (
+            head,
+            sub,
+            s.status_active_waiting,
+            HeroBadgeColor::Accent,
+            true,
+        )
+    };
+
+    let status_hover =
+        window.use_keyed_state("sidebar-status-hover", cx, |_, _| false);
+    let is_status_hovered = *status_hover.read(cx);
+    let status_bg = HeroMotion::transition_color(
+        "sidebar-status-bg",
+        if is_status_hovered {
+            hero.fill_hover
+        } else {
+            hero.fill
+        },
+        HeroMotion::color_smooth(140),
+        window,
+        cx,
+    );
+    let status_border = HeroMotion::transition_color(
+        "sidebar-status-border",
+        if is_status_hovered {
+            hero.border.opacity(0.90)
+        } else {
+            hero.border.opacity(0.55)
+        },
+        HeroMotion::color_smooth(140),
+        window,
+        cx,
+    );
+    let status_focus = window
+        .use_keyed_state("sidebar-status-focus", cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone();
+    let status_focus_visible = status_focus.is_focused(window)
+        && window.last_input_was_keyboard()
+        && cx.theme().focus_ring;
+    let status_hover_cb = status_hover.clone();
+
+    let footer = if is_rail {
+        let tip = SharedString::from(status_full);
+        let rail_bounds_state =
+            window.use_keyed_state("sidebar-status-rail-bounds", cx, |_, _| {
+                Bounds::<Pixels>::default()
+            });
+        let rail_bounds = *rail_bounds_state.read(cx);
+        let rail_bs = rail_bounds_state.clone();
+        let rail_side_tip = is_status_hovered.then(|| {
+            HeroTooltip::side_anchored("sidebar-status-rail-tip", rail_bounds, tip, None, cx)
+        });
+        v_flex()
+            .flex_shrink_0()
+            .w_full()
+            .items_center()
+            .px_2()
+            .pt_2()
+            .pb_3()
+            .gap_2()
+            .child(
+                div()
+                    .w_full()
+                    .px_1()
+                    .child(HeroSeparator::horizontal().opacity(0.65)),
+            )
+            .child(
+                div()
+                    .id("sidebar-status-rail")
+                    .size(px(38.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(hero.radius.xl)
+                    .bg(status_bg)
+                    .border_1()
+                    .border_color(status_border)
+                    .when(status_focus_visible, |this| {
+                        this.shadow(hero.focus_ring_shadows())
+                    })
+                    .track_focus(&status_focus.tab_stop(true))
+                    .cursor_pointer()
+                    .on_prepaint(move |bounds, _, cx| {
+                        if *rail_bs.read(cx) != bounds {
+                            rail_bs.update(cx, |b, _| *b = bounds);
+                        }
+                    })
+                    .on_hover(move |hovered, _, cx| {
+                        status_hover_cb.update(cx, |h, cx| {
+                            if *h != *hovered {
+                                *h = *hovered;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.select_page(AppPage::Integration, cx);
+                    }))
+                    .when_some(rail_side_tip, |this, tip| this.child(tip))
+                    .child(
+                        HeroBadge::dot()
+                            .color(badge_color)
+                            .dot_size(px(7.))
+                            .halo(show_halo),
+                    ),
+            )
+            .into_any_element()
+    } else {
+        let chevron = if rtl {
+            IconName::ChevronLeft
+        } else {
+            IconName::ChevronRight
+        };
+        let update_hint = if has_ready_update {
+            Some(s.update_status_ready)
+        } else if has_update {
+            Some(s.update_status_available)
+        } else {
+            None
+        };
+
+        v_flex()
+            .flex_shrink_0()
+            .w_full()
+            .px_3()
+            .pt_2()
+            .pb_3()
+            .gap_2p5()
+            .child(HeroSeparator::horizontal().opacity(0.65))
+            .child(
+                h_flex()
+                    .id("sidebar-status-card")
+                    .flex_row_dir(cx)
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_2p5()
+                    .px_3()
+                    .py_2p5()
+                    .rounded(hero.radius.xl)
+                    .bg(status_bg)
+                    .border_1()
+                    .border_color(status_border)
+                    .when(status_focus_visible, |this| {
+                        this.shadow(hero.focus_ring_shadows())
+                    })
+                    .track_focus(&status_focus.tab_stop(true))
+                    .cursor_pointer()
+                    .on_hover(move |hovered, _, cx| {
+                        status_hover_cb.update(cx, |h, cx| {
+                            if *h != *hovered {
+                                *h = *hovered;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.select_page(AppPage::Integration, cx);
+                    }))
+                    .child(
+                        h_flex()
+                            .flex_row_dir(cx)
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap_2p5()
+                            .child(
+                                HeroBadge::dot()
+                                    .color(badge_color)
+                                    .dot_size(px(7.))
+                                    .halo(show_halo),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
                                         div()
-                                            .size(px(8.))
-                                            .rounded_full()
-                                            .bg(hero.accent)
-                                            .flex_shrink_0(),
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .font_semibold()
+                                            .line_height(relative(1.2))
+                                            .text_color(hero.foreground)
+                                            .text_start(cx)
+                                            .child(status_title),
                                     )
-                                })
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(11.))
+                                            .line_height(relative(1.2))
+                                            .text_color(hero.muted)
+                                            .text_start(cx)
+                                            .child(status_sub),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        Icon::new(chevron)
+                            .size(px(14.))
+                            .text_color(hero.muted.opacity(0.75))
+                            .flex_shrink_0(),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_row_dir(cx)
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .px_1()
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(hero.muted.opacity(0.72))
+                            .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                    )
+                    .when_some(update_hint, |this, label| {
+                        this.child(
+                            h_flex()
+                                .id("sidebar-footer-update")
+                                .flex_row_dir(cx)
+                                .items_center()
+                                .gap_1p5()
+                                .cursor_pointer()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(hero.accent_soft_foreground)
+                                .hover(|s| s.opacity(0.8))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.select_page(AppPage::Integration, cx);
-                                })),
-                        ),
+                                }))
+                                .child(
+                                    HeroBadge::dot()
+                                        .color(HeroBadgeColor::Accent)
+                                        .dot_size(px(6.)),
+                                )
+                                .child(label),
+                        )
+                    }),
+            )
+            .into_any_element()
+    };
+
+    v_flex()
+        .w(px(sidebar_w))
+        .flex_shrink_0()
+        .h_full()
+        .min_h_0()
+        .overflow_hidden()
+        .child(top_bar)
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(
+                    v_flex()
+                        .id("lynxmenu-sidebar-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .lock_scroll_axis()
+                        .track_scroll(&app.sidebar_scroll)
+                        .pb_2()
+                        .child(nav_body),
+                )
+                .child(
+                    HeroScrollShadow::vertical(&app.sidebar_scroll)
+                        .size(px(28.))
+                        .alpha_mask(true),
                 ),
         )
+        .child(footer)
 }
 
 fn render_main_pane(
@@ -326,7 +1204,12 @@ fn render_main_pane(
         .flatten();
     let theme = cx.theme();
     let hero = HeroTokens::for_theme(theme);
-    let pane_bg = window_surface_bg(theme, app.window_opacity, 0.84);
+    let pane_bg = window_surface_bg(
+        theme,
+        app.window_opacity,
+        if theme.is_dark() { 0.86 } else { 0.94 },
+    );
+    let pane_corner = px(crate::ui_tweaks::MAIN_PANE_CORNER_RADIUS_PX);
     let card_alpha = card_surface_alpha(theme, app.window_opacity);
     let ready_banner_el = ready_update_banner.map(|ver| {
         HeroAlert::accent(
@@ -368,13 +1251,19 @@ fn render_main_pane(
         .min_w_0()
         .min_h_0()
         .bg(pane_bg)
+        .border_t_1()
+        .border_s(px(1.), cx)
+        .border_color(hero.separator.opacity(0.65))
+        .when(!rtl, |this| this.rounded_tl(pane_corner))
+        .when(rtl, |this| this.rounded_tr(pane_corner))
+        .overflow_hidden()
         .child(
             h_flex()
                 .flex_shrink_0()
                 .w_full()
                 .justify_center()
                 .border_b_1()
-                .border_color(hero.separator.opacity(0.75))
+                .border_color(hero.separator.opacity(0.50))
                 .child(
                     h_flex()
                         .w_full()
@@ -460,81 +1349,6 @@ fn render_main_pane(
                         }),
                 ),
         )
-}
-
-fn render_status_bar(
-    app: &LynxMenuApp,
-    inactive_t: f32,
-    cx: &Context<LynxMenuApp>,
-) -> impl IntoElement {
-    let theme = cx.theme();
-    let hero = HeroTokens::for_theme(theme);
-    let s = app.language.strings();
-    let rtl = app.is_rtl();
-    let (status_text, dot_color, show_halo) = if !app.installed {
-        (s.status_not_installed, hero.muted, false)
-    } else if !app.enabled {
-        (s.status_paused, hero.warning, true)
-    } else if app.diagnostics.explorer_hook_loaded {
-        (s.status_active_hooked, hero.success, true)
-    } else {
-        (s.status_active_waiting, hero.accent, true)
-    };
-
-    let status_el = h_flex()
-        .gap_1p5()
-        .items_center()
-        .when(rtl, |this| this.flex_row_reverse())
-        .child(
-            div()
-                .size(px(12.))
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(show_halo, |this| this.bg(dot_color.opacity(0.22)))
-                .child(div().size(px(6.)).rounded_full().bg(dot_color)),
-        )
-        .child(
-            div()
-                .text_xs()
-                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                .text_color(hero.foreground.opacity(0.78))
-                .child(status_text),
-        );
-
-    let bypass_el = h_flex()
-        .gap_1p5()
-        .items_center()
-        .when(rtl, |this| this.flex_row_reverse())
-        .child(
-            div()
-                .text_xs()
-                .text_color(hero.muted)
-                .child(s.status_bypass_prefix),
-        )
-        .child(HeroKbd::label("Ctrl"))
-        .child(
-            div()
-                .text_xs()
-                .text_color(hero.muted)
-                .child(s.status_bypass_suffix),
-        );
-
-    let status_bg = window_surface_bg(theme, app.window_opacity, 0.68);
-    let bar = StatusBar::new()
-        .bg(status_bg)
-        .border_t_1()
-        .border_color(hero.separator.opacity(0.65))
-        .text_color(hero.foreground)
-        .opacity(1.0 - 0.03 * inactive_t)
-        .px_3()
-        .py_1p5();
-    if rtl {
-        bar.left(bypass_el).right(status_el)
-    } else {
-        bar.left(status_el).right(bypass_el)
-    }
 }
 
 fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
@@ -1562,16 +2376,16 @@ fn render_shortcuts_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl I
                 )
                 .into_any_element(),
                 setting_row(
-                    s.page_shortcuts_title,
-                    s.shortcut_shortcuts_desc,
+                    s.page_extra_features_title,
+                    s.shortcut_extra_features_desc,
                     HeroKbd::from_stroke("ctrl-3"),
                     theme,
                     rtl,
                 )
                 .into_any_element(),
                 setting_row(
-                    s.page_extra_features_title,
-                    s.shortcut_extra_features_desc,
+                    s.page_shortcuts_title,
+                    s.shortcut_shortcuts_desc,
                     HeroKbd::from_stroke("ctrl-4"),
                     theme,
                     rtl,
@@ -1581,6 +2395,22 @@ fn render_shortcuts_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl I
                     s.page_integration_title,
                     s.shortcut_integration_desc,
                     HeroKbd::from_stroke("ctrl-5"),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
+                setting_row(
+                    s.shortcut_search_title,
+                    s.shortcut_search_desc,
+                    HeroKbd::from_stroke("ctrl-k"),
+                    theme,
+                    rtl,
+                )
+                .into_any_element(),
+                setting_row(
+                    s.shortcut_sidebar_title,
+                    s.shortcut_sidebar_desc,
+                    HeroKbd::from_stroke("ctrl-b"),
                     theme,
                     rtl,
                 )
@@ -4777,5 +5607,34 @@ mod tests {
         assert!((super::scaled_surface_opacity(84, 0.65) - 0.65).abs() < 1e-5);
         assert_eq!(super::scaled_surface_opacity(0, 0.84), 0.0);
         assert_eq!(super::scaled_surface_opacity(100, 0.92), 1.0);
+    }
+
+    #[test]
+    fn sidebar_search_matches_english_and_localized_queries() {
+        use crate::i18n::Language;
+        assert!(super::search_settings_entries("   ", Language::English).is_empty());
+
+        let font_hits = super::search_settings_entries("font", Language::English);
+        assert!(font_hits.iter().any(|h| h.page == super::AppPage::Appearance));
+
+        let hash_hits = super::search_settings_entries("sha256", Language::Persian);
+        assert!(hash_hits.iter().any(|h| h.page == super::AppPage::ExtraFeatures));
+
+        let fa_hits = super::search_settings_entries("زبان", Language::Persian);
+        assert!(fa_hits.iter().any(|h| h.page == super::AppPage::General));
+
+        assert!(super::search_settings_entries("zzznomatch999", Language::English).is_empty());
+    }
+
+    #[test]
+    fn split_status_parts_extracts_headline_and_detail() {
+        assert_eq!(
+            super::split_status_parts("Active · Explorer hooked", "fallback"),
+            ("Active", "Explorer hooked")
+        );
+        assert_eq!(
+            super::split_status_parts("Not installed", "Install hook"),
+            ("Not installed", "Install hook")
+        );
     }
 }
