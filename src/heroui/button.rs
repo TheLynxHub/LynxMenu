@@ -458,9 +458,11 @@ impl gpui_kit::RenderOnce for HeroButton {
                 this.shadow(tokens.focus_ring_shadows())
             })
             .when_some(self.tooltip, |this, tip| {
-                this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                let rtl_tip = crate::i18n::rtl_text(tip, gpui_kit::base::LayoutDirection::global(cx).is_rtl());
+                this.tooltip(move |window, cx| Tooltip::new(rtl_tip.clone()).build(window, cx))
             });
 
+        let rtl = gpui_kit::base::LayoutDirection::global(cx).is_rtl();
         base = base.child(
             h_flex()
                 .flex_row_dir(cx)
@@ -475,7 +477,9 @@ impl gpui_kit::RenderOnce for HeroButton {
                         this.child(icon.with_size(icon_size).flex_shrink_0())
                     })
                 })
-                .when_some(self.label, |this, label| this.child(label))
+                .when_some(self.label, |this, label| {
+                    this.child(crate::i18n::rtl_text(label, rtl))
+                })
                 .children(self.children),
         );
 

@@ -151,6 +151,7 @@ impl Styled for HeroChip {
 impl gpui_kit::RenderOnce for HeroChip {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = HeroTokens::for_theme(cx.theme());
+        let rtl = gpui_kit::base::LayoutDirection::global(cx).is_rtl();
         let (bg, fg) = self.resolve_colors(&tokens);
 
         let (pad_x, pad_y, text_px) = match self.size {
@@ -178,7 +179,7 @@ impl gpui_kit::RenderOnce for HeroChip {
             .when_some(self.icon, |this, icon| {
                 this.child(icon.with_size(Size::XSmall).flex_shrink_0())
             })
-            .child(div().px_0p5().child(self.label))
+            .child(div().px_0p5().child(crate::i18n::rtl_text(self.label, rtl)))
             .refine_style(&self.style)
     }
 }

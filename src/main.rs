@@ -530,6 +530,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) active_page: ui::AppPage,
     pub(crate) appearance_subpage: Option<ui::AppearanceSubPage>,
     pub(crate) menu_tools_subpage: Option<ui::MenuToolsSubPage>,
+    pub(crate) go_to_subpage: Option<ui::GoToSubPage>,
     pub(crate) sidebar_collapsed: bool,
     pub(crate) sidebar_search_input: Entity<InputState>,
     pub(crate) sidebar_search_query: String,
@@ -544,7 +545,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) edit_box_menus: bool,
     pub(crate) general_surfaces_expanded: bool,
     pub(crate) extra_features: config::ExtraFeatures,
-    pub(crate) go_to_builtins_expanded: bool,
+    pub(crate) go_to_builtin_groups_expanded: [bool; 3],
     pub(crate) go_to_adding_link: bool,
     pub(crate) go_to_link_path_input: Entity<InputState>,
     pub(crate) go_to_link_label_input: Entity<InputState>,
@@ -619,6 +620,7 @@ pub(crate) struct LynxMenuApp {
     _solar_duotone_picker_sub: Subscription,
     _adapt_accent_picker_sub: Subscription,
     _sidebar_search_sub: Subscription,
+    _go_to_input_subs: Vec<Subscription>,
     _pipe_task: Task<()>,
     _more_task: Task<()>,
     _submenu_task: Task<()>,
@@ -992,6 +994,53 @@ impl LynxMenuApp {
         let go_to_link_group_input = cx.new(|cx| InputState::new(window, cx));
         let go_to_edit_label_input = cx.new(|cx| InputState::new(window, cx));
         let go_to_edit_group_input = cx.new(|cx| InputState::new(window, cx));
+        let go_to_input_subs = vec![
+            cx.subscribe_in(
+                &go_to_link_path_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => this.save_go_to_link(window, cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &go_to_link_label_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.save_go_to_link(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &go_to_link_group_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.save_go_to_link(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &go_to_edit_label_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.save_edit_go_to_item(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &go_to_edit_group_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.save_edit_go_to_item(window, cx);
+                    }
+                },
+            ),
+        ];
 
         let sidebar_search_input = cx.new(|cx| InputState::new(window, cx));
         let sidebar_search_sub = cx.subscribe_in(
@@ -1193,6 +1242,7 @@ impl LynxMenuApp {
             active_page,
             appearance_subpage: None,
             menu_tools_subpage: None,
+            go_to_subpage: None,
             sidebar_collapsed: false,
             sidebar_search_input,
             sidebar_search_query: String::new(),
@@ -1207,7 +1257,7 @@ impl LynxMenuApp {
             edit_box_menus,
             general_surfaces_expanded: false,
             extra_features,
-            go_to_builtins_expanded: false,
+            go_to_builtin_groups_expanded: [false; 3],
             go_to_adding_link: false,
             go_to_link_path_input,
             go_to_link_label_input,
@@ -1282,6 +1332,7 @@ impl LynxMenuApp {
             _solar_duotone_picker_sub: solar_duotone_picker_sub,
             _adapt_accent_picker_sub: adapt_accent_picker_sub,
             _sidebar_search_sub: sidebar_search_sub,
+            _go_to_input_subs: go_to_input_subs,
             _pipe_task: pipe_task,
             _more_task: more_task,
             _submenu_task: submenu_task,
@@ -1334,8 +1385,11 @@ impl LynxMenuApp {
     }
 
     pub(crate) fn select_page(&mut self, page: ui::AppPage, cx: &mut Context<Self>) {
-        let cleared_subpage =
-            self.appearance_subpage.take().is_some() | self.menu_tools_subpage.take().is_some();
+        let cleared_subpage = self.appearance_subpage.take().is_some()
+            | self.menu_tools_subpage.take().is_some()
+            | self.go_to_subpage.take().is_some();
+        self.go_to_adding_link = false;
+        self.go_to_editing_idx = None;
         if self.active_page != page {
             self.active_page = page;
             match page {
@@ -1366,6 +1420,7 @@ impl LynxMenuApp {
         self.active_page = ui::AppPage::Appearance;
         self.appearance_subpage = subpage;
         self.menu_tools_subpage = None;
+        self.go_to_subpage = None;
         self.focus_handle.focus(window, cx);
         if page_changed {
             self.sync_profiling_state();
@@ -1386,6 +1441,30 @@ impl LynxMenuApp {
         self.active_page = ui::AppPage::MenuTools;
         self.menu_tools_subpage = subpage;
         self.appearance_subpage = None;
+        self.go_to_subpage = None;
+        self.focus_handle.focus(window, cx);
+        if page_changed {
+            self.sync_profiling_state();
+        }
+        if page_changed || sub_changed {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn select_go_to_subpage(
+        &mut self,
+        subpage: Option<ui::GoToSubPage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let page_changed = self.active_page != ui::AppPage::GoTo;
+        let sub_changed = self.go_to_subpage != subpage;
+        self.active_page = ui::AppPage::GoTo;
+        self.go_to_subpage = subpage;
+        self.appearance_subpage = None;
+        self.menu_tools_subpage = None;
+        self.go_to_adding_link = false;
+        self.go_to_editing_idx = None;
         self.focus_handle.focus(window, cx);
         if page_changed {
             self.sync_profiling_state();
@@ -1402,6 +1481,12 @@ impl LynxMenuApp {
             cx.notify();
         } else if self.active_page == ui::AppPage::MenuTools && self.menu_tools_subpage.is_some() {
             self.menu_tools_subpage = None;
+            self.focus_handle.focus(window, cx);
+            cx.notify();
+        } else if self.active_page == ui::AppPage::GoTo && self.go_to_subpage.is_some() {
+            self.go_to_subpage = None;
+            self.go_to_adding_link = false;
+            self.go_to_editing_idx = None;
             self.focus_handle.focus(window, cx);
             cx.notify();
         }
@@ -1511,6 +1596,9 @@ impl LynxMenuApp {
             }
             ui::SearchTarget::MenuToolsSub(sub) => {
                 self.select_menu_tools_subpage(Some(sub), window, cx)
+            }
+            ui::SearchTarget::GoToSub(sub) => {
+                self.select_go_to_subpage(Some(sub), window, cx)
             }
             ui::SearchTarget::ShortcutsDialog => self.open_shortcuts_dialog(window, cx),
         }
@@ -2628,6 +2716,9 @@ impl LynxMenuApp {
 
     pub(crate) fn reveal_go_to_settings(&mut self, cx: &mut Context<Self>) {
         self.active_page = ui::AppPage::GoTo;
+        self.appearance_subpage = None;
+        self.menu_tools_subpage = None;
+        self.go_to_subpage = Some(ui::GoToSubPage::CustomItems);
         self.window_visible = true;
         self.sync_profiling_state();
         cx.notify();
@@ -2730,9 +2821,36 @@ impl LynxMenuApp {
         cx.notify();
     }
 
-    pub(crate) fn toggle_go_to_builtins_expanded(&mut self, cx: &mut Context<Self>) {
-        self.go_to_builtins_expanded = !self.go_to_builtins_expanded;
-        cx.notify();
+    pub(crate) fn set_go_to_builtin_group_expanded(
+        &mut self,
+        group_idx: usize,
+        expanded: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(slot) = self.go_to_builtin_groups_expanded.get_mut(group_idx)
+            && *slot != expanded
+        {
+            *slot = expanded;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn show_all_go_to_builtins_in_group(
+        &mut self,
+        defs: &[shell_go_to::BuiltinDef],
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.extra_features.go_to_hidden_builtins.len();
+        self.extra_features
+            .go_to_hidden_builtins
+            .retain(|k| !defs.iter().any(|d| d.key.eq_ignore_ascii_case(k)));
+        if self.extra_features.go_to_hidden_builtins.len() != before {
+            self.config.extra_features.go_to_hidden_builtins =
+                self.extra_features.go_to_hidden_builtins.clone();
+            let _ = self.config.save();
+            self.sync_extra_go_to();
+            cx.notify();
+        }
     }
 
     pub(crate) fn toggle_go_to_hidden_builtin(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -2868,11 +2986,15 @@ impl LynxMenuApp {
                 i.set_value("", window, cx);
                 i.set_placeholder(s.extra_go_to_group_placeholder, window, cx);
             });
+            let handle = self.go_to_link_path_input.read(cx).focus_handle(cx);
+            handle.focus(window, cx);
+        } else {
+            self.focus_handle.focus(window, cx);
         }
         cx.notify();
     }
 
-    pub(crate) fn save_go_to_link(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_go_to_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.go_to_link_path_input.read(cx).value().trim().to_string();
         if path.is_empty() {
             return;
@@ -2913,6 +3035,7 @@ impl LynxMenuApp {
             self.sync_extra_go_to();
         }
         self.go_to_adding_link = false;
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
@@ -2936,10 +3059,12 @@ impl LynxMenuApp {
             i.set_value(item.group, window, cx);
             i.set_placeholder(s.extra_go_to_group_placeholder, window, cx);
         });
+        let handle = self.go_to_edit_label_input.read(cx).focus_handle(cx);
+        handle.focus(window, cx);
         cx.notify();
     }
 
-    pub(crate) fn save_edit_go_to_item(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_edit_go_to_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(idx) = self.go_to_editing_idx.take() else {
             return;
         };
@@ -2951,11 +3076,13 @@ impl LynxMenuApp {
             let _ = self.config.save();
             self.sync_extra_go_to();
         }
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
-    pub(crate) fn cancel_edit_go_to_item(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_edit_go_to_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.go_to_editing_idx = None;
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 

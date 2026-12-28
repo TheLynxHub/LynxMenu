@@ -24,6 +24,7 @@ pub mod select;
 pub mod slider;
 pub mod switch;
 pub mod tabs;
+pub mod text_field;
 pub mod toggle_button_group;
 pub mod tokens;
 pub mod tooltip;
@@ -66,6 +67,8 @@ pub use select::{HeroSelect, HeroSelectEvent, HeroSelectState};
 pub use slider::HeroSlider;
 pub use switch::HeroSwitch;
 pub use tabs::{HeroTabItem, HeroTabs};
+#[allow(unused_imports)]
+pub use text_field::{HeroTextField, HeroTextFieldVariant};
 #[allow(unused_imports)]
 pub use toggle_button_group::{HeroToggleButton, HeroToggleButtonGroup};
 pub use tokens::{HeroMotion, HeroTokens, apply_to_gpui_theme};

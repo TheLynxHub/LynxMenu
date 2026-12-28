@@ -112,6 +112,7 @@ embedded_pack_assets!(
         "solar/linear": [
             "align-right",
             "alt-arrow-down",
+            "alt-arrow-up",
             "bolt",
             "checklist-minimalistic",
             "clipboard-list",
@@ -119,6 +120,7 @@ embedded_pack_assets!(
             "compass",
             "cursor",
             "eye",
+            "eye-closed",
             "global",
             "hashtag",
             "layers-minimalistic",
@@ -134,6 +136,7 @@ embedded_pack_assets!(
             "power",
             "rocket-2",
             "sparkles",
+            "ssd-round",
             "sun-2",
             "tag-horizontal",
             "text-square",

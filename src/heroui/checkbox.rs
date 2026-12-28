@@ -320,7 +320,7 @@ impl gpui_kit::RenderOnce for HeroCheckbox {
                         .min_w_0()
                         .text_sm()
                         .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .line_height(relative(1.25))
+                        .line_height(relative(1.35))
                         .text_color(tokens.foreground)
                         .text_start(cx)
                         .child(crate::i18n::rtl_text(label, rtl)),
