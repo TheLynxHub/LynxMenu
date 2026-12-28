@@ -46,15 +46,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_MOUSE, SendInput, VK_LBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, CreateCursor, GWL_EXSTYLE, GWLP_WNDPROC, GetClientRect, GetCursorPos,
-    GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HCURSOR, HTCLIENT, HWND_TOPMOST,
-    IDC_ARROW, IsWindowVisible, LoadCursorW, MA_NOACTIVATE, SW_HIDE, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SendMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_SETCURSOR, WNDPROC, WS_EX_NOACTIVATE,
+    ASFW_ANY, AllowSetForegroundWindow, CallWindowProcW, CreateCursor, GA_ROOT, GWL_EXSTYLE,
+    GWLP_WNDPROC, GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
+    GetWindowRect, HCURSOR, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IsWindow, IsWindowVisible,
+    LoadCursorW, MA_NOACTIVATE, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SendMessageW, SetCursor,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_MOUSEACTIVATE,
+    WM_NCACTIVATE, WM_SETCURSOR, WNDPROC, WS_EX_NOACTIVATE,
 };
 use windows::core::{BOOL, w};
 
-use crate::shell_menu::CMD_SHOW_MORE_OPTIONS;
+use crate::shell_menu::{
+    CMD_CHANGE_EXT, CMD_GOTO_ADD_CURRENT, CMD_GOTO_MANAGE, CMD_GOTO_PIN_TOGGLE,
+    CMD_SHOW_MORE_OPTIONS,
+};
 
 const MAX_LEVELS: usize = 4;
 const BASE_MENU_WIDTH: f32 = 220.0;
@@ -3001,6 +3005,7 @@ pub struct PopupCoordinator {
     edit_pill: Option<(WindowHandle<EditPillView>, isize)>,
     mode: SessionMode,
     reply: Option<mpsc::SyncSender<u32>>,
+    owner_hwnd: isize,
     next_version: u64,
     icon_cache: HashMap<u64, Arc<RenderImage>>,
     backdrop: Option<crate::liquid_glass::ScreenBackdrop>,
@@ -3059,6 +3064,7 @@ impl PopupCoordinator {
             edit_pill: None,
             mode: SessionMode::Hidden,
             reply: None,
+            owner_hwnd: 0,
             next_version: 1,
             icon_cache: HashMap::new(),
             backdrop: None,
@@ -3361,6 +3367,7 @@ impl PopupCoordinator {
         set_grab_cursor_mode(GRAB_CURSOR_DEFAULT);
         self.sync_edit_pill(cx);
         self.reply = Some(reply);
+        self.owner_hwnd = req.owner_hwnd;
         crate::taskbar_menu::set_popup_open(true);
         self.mode = SessionMode::Ready {
             seq,
@@ -4661,7 +4668,14 @@ impl PopupCoordinator {
         self.drag_open_target = None;
         GRIP_HOVERED.store(false, Ordering::Release);
         set_grab_cursor_mode(GRAB_CURSOR_DEFAULT);
-        NO_ACTIVATE_POPUP.store(false, Ordering::Release);
+        let owner_hwnd_raw = std::mem::take(&mut self.owner_hwnd);
+        let was_activating = !NO_ACTIVATE_POPUP.swap(false, Ordering::AcqRel);
+        let is_internal_ui = matches!(
+            id,
+            CMD_CHANGE_EXT | CMD_GOTO_ADD_CURRENT | CMD_GOTO_PIN_TOGGLE | CMD_GOTO_MANAGE
+        );
+        let grant_foreground = id != 0 && was_activating;
+        let restore_owner = grant_foreground && !is_internal_ui && owner_hwnd_raw != 0;
         crate::taskbar_menu::set_global_dismiss(false);
         self.mode = SessionMode::Hidden;
         crate::taskbar_menu::set_popup_open(false);
@@ -4710,6 +4724,24 @@ impl PopupCoordinator {
         let guard = ReplyOnDrop(reply.map(|tx| (tx, id)));
 
         cx.spawn(async move |_, cx| {
+            if grant_foreground {
+                // Hand foreground permission back before hiding so dialogs opened by Explorer or
+                // `--shell-host` (e.g. Empty Recycle Bin confirmation) come to the front instead of
+                // flashing behind another open window.
+                unsafe {
+                    let _ = AllowSetForegroundWindow(ASFW_ANY);
+                }
+                if restore_owner {
+                    let owner = HWND(owner_hwnd_raw as *mut _);
+                    let root = unsafe { GetAncestor(owner, GA_ROOT) };
+                    let target = if root.is_invalid() { owner } else { root };
+                    if unsafe { IsWindow(Some(target)) }.as_bool() {
+                        unsafe {
+                            let _ = SetForegroundWindow(target);
+                        }
+                    }
+                }
+            }
             if let Some(hwnd_raw) = edit_pill_hwnd {
                 unsafe {
                     let _ = ShowWindow(HWND(hwnd_raw as *mut _), SW_HIDE);

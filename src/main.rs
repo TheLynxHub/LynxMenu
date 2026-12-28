@@ -1934,6 +1934,7 @@ impl LynxMenuApp {
             is_shell_menu: false,
             tpm_align: TPM_ALIGN_BOTTOM,
             preserve_focus: false,
+            owner_hwnd: 0,
         };
 
         let (ui_reply_tx, ui_reply_rx) = mpsc::sync_channel::<u32>(1);
@@ -2037,6 +2038,11 @@ impl LynxMenuApp {
                         is_shell_menu: false,
                         tpm_align: 0,
                         preserve_focus: false,
+                        owner_hwnd: if target.top_hwnd != 0 {
+                            target.top_hwnd
+                        } else {
+                            target.defview_hwnd
+                        },
                     },
                     None,
                     ui_reply_tx,

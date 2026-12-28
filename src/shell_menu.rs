@@ -2766,6 +2766,7 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
             is_shell_menu: req.is_shell_menu,
             tpm_align: req.tpm_align,
             preserve_focus: req.preserve_focus,
+            owner_hwnd: req.owner_hwnd,
         },
         has_show_more.then_some(classic_items),
     )
@@ -7708,6 +7709,7 @@ mod tests {
             is_shell_menu: true,
             tpm_align: 0,
             preserve_focus: false,
+            owner_hwnd: 0,
         };
         let (organized, classic) = organize_classic_shell_menu(req);
         assert_eq!(classic.as_ref().map(Vec::len), Some(raw_items.len()));
@@ -7755,6 +7757,7 @@ mod tests {
             is_shell_menu: true,
             tpm_align: 0,
             preserve_focus: false,
+            owner_hwnd: 0,
         };
         let (unchanged, col_classic) = organize_classic_shell_menu(col_req);
         assert!(col_classic.is_none());
@@ -7885,6 +7888,7 @@ mod tests {
             is_shell_menu: true,
             tpm_align: 0,
             preserve_focus: false,
+            owner_hwnd: 0,
         };
         let (org, _) = organize_classic_shell_menu(classic_req);
         assert!(org.items.iter().any(|e| matches!(
@@ -7927,6 +7931,7 @@ mod tests {
             is_shell_menu: true,
             tpm_align: 0,
             preserve_focus: false,
+            owner_hwnd: 0,
         };
         let (org_item, _) = organize_classic_shell_menu(item_req);
         let top_labels: Vec<&str> = org_item.top_actions.iter().map(|a| a.label.as_str()).collect();
@@ -7976,6 +7981,7 @@ mod tests {
             is_shell_menu: true,
             tpm_align: 0,
             preserve_focus: false,
+            owner_hwnd: 0,
         };
         let (org_icon, _) = organize_classic_shell_menu(icon_req);
         let icon_top: Vec<&str> = org_icon.top_actions.iter().map(|a| a.label.as_str()).collect();

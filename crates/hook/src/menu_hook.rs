@@ -861,6 +861,7 @@ fn query_hmenu_popup(
             is_shell_menu,
             tpm_align: flags & TPM_ALIGN_MASK,
             preserve_focus,
+            owner_hwnd: if preserve_focus { 0 } else { hwnd.0 as isize },
         },
     };
     let resp = request_gpui_menu(&msg);

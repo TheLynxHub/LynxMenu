@@ -360,6 +360,7 @@ mod tests {
             is_shell_menu: false,
             tpm_align: 0,
             preserve_focus: false,
+            owner_hwnd: 0,
         };
         let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
         assert_eq!(

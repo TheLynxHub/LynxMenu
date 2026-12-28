@@ -142,6 +142,9 @@ pub struct MenuRequest {
     /// When true, show the popup without taking Win32 foreground focus (e.g. Explorer inline Edit boxes).
     #[serde(default, skip_serializing_if = "is_false")]
     pub preserve_focus: bool,
+    /// Optional Win32 owner window (`HWND`) to restore foreground to when an item is chosen.
+    #[serde(default, skip_serializing_if = "is_zero_isize")]
+    pub owner_hwnd: isize,
 }
 
 /// Visual icon attached to a menu entry.
@@ -159,6 +162,10 @@ fn is_false(b: &bool) -> bool {
 }
 
 fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+fn is_zero_isize(v: &isize) -> bool {
     *v == 0
 }
 
@@ -445,6 +452,7 @@ mod tests {
             is_shell_menu: true,
             tpm_align: TPM_ALIGN_RIGHT | TPM_ALIGN_BOTTOM,
             preserve_focus: true,
+            owner_hwnd: 0x1234,
         };
         let json = serde_json::to_vec(&req).unwrap();
         let back: MenuRequest = serde_json::from_slice(&json).unwrap();

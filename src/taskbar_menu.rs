@@ -1841,6 +1841,7 @@ pub fn build_winx_request(x: i32, y: i32, tpm_align: u32) -> MenuRequest {
         is_shell_menu: false,
         tpm_align,
         preserve_focus: false,
+        owner_hwnd: 0,
     }
 }
 
@@ -1987,6 +1988,7 @@ fn simple_menu_request(x: i32, y: i32, tpm_align: u32, items: Vec<MenuEntry>) ->
         is_shell_menu: false,
         tpm_align,
         preserve_focus: false,
+        owner_hwnd: 0,
     }
 }
 
