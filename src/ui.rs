@@ -1125,11 +1125,10 @@ fn render_sidebar(
     let has_ready_update = app.update_state.ready_info().is_some();
     let is_searching = !is_rail && !app.sidebar_search_query.trim().is_empty();
 
-    let collapse_slug = match (rtl, app.sidebar_collapsed) {
-        (false, false) => "panel-left-close",
-        (false, true) => "panel-left-open",
-        (true, false) => "panel-right-close",
-        (true, true) => "panel-right-open",
+    let collapse_slug = if rtl == app.sidebar_collapsed {
+        "alt-arrow-left"
+    } else {
+        "alt-arrow-right"
     };
     let collapse_tip = if app.sidebar_collapsed {
         s.sidebar_expand
