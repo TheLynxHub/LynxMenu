@@ -596,6 +596,11 @@ pub(crate) struct LynxMenuApp {
     pub(crate) cache_sizes: CacheSizes,
     pub(crate) ext_timings: Vec<ExtensionDiagRow>,
     pub(crate) ext_timings_scroll: gpui_kit::ScrollHandle,
+    pub(crate) ext_filter: ui::ExtensionFilter,
+    pub(crate) ext_sort_col: ui::ExtensionSortColumn,
+    pub(crate) ext_sort_dir: heroui::HeroTableSortDirection,
+    pub(crate) ext_search_input: Entity<InputState>,
+    pub(crate) ext_search_query: String,
     window_visible: bool,
     pub(crate) brand_icon: Option<Arc<RenderImage>>,
     pub(crate) focus_handle: FocusHandle,
@@ -620,6 +625,7 @@ pub(crate) struct LynxMenuApp {
     _solar_duotone_picker_sub: Subscription,
     _adapt_accent_picker_sub: Subscription,
     _sidebar_search_sub: Subscription,
+    _ext_search_sub: Subscription,
     _go_to_input_subs: Vec<Subscription>,
     _pipe_task: Task<()>,
     _more_task: Task<()>,
@@ -1226,16 +1232,34 @@ impl LynxMenuApp {
         };
 
         let mut ext_timings = Vec::new();
-        for raw in &config.active_menu_profile().blocked_extensions {
-            let (name, is_local_server) = registry::describe_clsid(raw);
+        for norm in shell_host::com_block::normalize_clsids(
+            &config.active_menu_profile().blocked_extensions,
+        ) {
+            let (name, is_local_server) = registry::describe_clsid(&norm);
             ext_timings.push(ExtensionDiagRow {
-                clsid: raw.clone(),
+                clsid: norm,
                 name,
                 last_elapsed_us: None,
                 is_local_server,
                 blocked: true,
             });
         }
+        ext_timings.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+
+        let ext_search_input = cx.new(|cx| InputState::new(window, cx));
+        let ext_search_sub = cx.subscribe_in(
+            &ext_search_input,
+            window,
+            |this, state, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let next = state.read(cx).value().to_string();
+                    if this.ext_search_query != next {
+                        this.ext_search_query = next;
+                        cx.notify();
+                    }
+                }
+            },
+        );
 
         Self {
             config,
@@ -1308,6 +1332,11 @@ impl LynxMenuApp {
             cache_sizes,
             ext_timings,
             ext_timings_scroll: gpui_kit::ScrollHandle::new(),
+            ext_filter: ui::ExtensionFilter::All,
+            ext_sort_col: ui::ExtensionSortColumn::LoadTime,
+            ext_sort_dir: heroui::HeroTableSortDirection::Descending,
+            ext_search_input,
+            ext_search_query: String::new(),
             window_visible: true,
             brand_icon,
             focus_handle,
@@ -1332,6 +1361,7 @@ impl LynxMenuApp {
             _solar_duotone_picker_sub: solar_duotone_picker_sub,
             _adapt_accent_picker_sub: adapt_accent_picker_sub,
             _sidebar_search_sub: sidebar_search_sub,
+            _ext_search_sub: ext_search_sub,
             _go_to_input_subs: go_to_input_subs,
             _pipe_task: pipe_task,
             _more_task: more_task,
@@ -1713,6 +1743,40 @@ impl LynxMenuApp {
         }
         self.sync_blocked_extension_rows();
         cx.notify();
+    }
+
+    pub(crate) fn set_ext_filter(&mut self, filter: ui::ExtensionFilter, cx: &mut Context<Self>) {
+        if self.ext_filter != filter {
+            self.ext_filter = filter;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_ext_sort(
+        &mut self,
+        col: ui::ExtensionSortColumn,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ext_sort_col == col {
+            self.ext_sort_dir = self.ext_sort_dir.toggle();
+        } else {
+            self.ext_sort_col = col;
+            self.ext_sort_dir = col.default_direction();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn clear_ext_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ext_search_query.clear();
+        self.ext_search_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn reset_ext_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ext_filter = ui::ExtensionFilter::All;
+        self.clear_ext_search(window, cx);
     }
 
     pub(crate) fn refresh_diagnostics(&mut self, cx: &mut Context<Self>) {

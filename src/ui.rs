@@ -24,9 +24,10 @@ use crate::heroui::{
     HeroAlert, HeroBadge, HeroBadgeAnchor, HeroBadgeColor, HeroBreadcrumbItem, HeroBreadcrumbs,
     HeroButton, HeroCard, HeroCheckbox, HeroCheckboxCard, HeroCheckboxGroup, HeroChip,
     HeroChipColor, HeroChipVariant, HeroColorPicker, HeroColorSwatchPicker, HeroDescriptionList,
-    HeroDisclosure, HeroKbd, HeroListBox, HeroListBoxItem, HeroListBoxSection, HeroMotion,
-    HeroProgressBar, HeroProgressColor, HeroRadioCard, HeroRadioGroup, HeroScrollShadow,
-    HeroSearchField, HeroSelect, HeroSeparator, HeroSlider, HeroSwatchSize, HeroSwitch,
+    HeroDisclosure, HeroKbd, HeroListBox, HeroListBoxItem, HeroListBoxSection, HeroMeter,
+    HeroMeterColor, HeroMotion, HeroProgressBar, HeroProgressColor, HeroRadioCard, HeroRadioGroup,
+    HeroScrollShadow, HeroSearchField, HeroSelect, HeroSeparator, HeroSlider, HeroSwatchSize,
+    HeroSwitch, HeroTable, HeroTableAlign, HeroTableColumn, HeroTableRow, HeroTableSortDirection,
     HeroTextField, HeroToggleButton, HeroToggleButtonGroup, HeroTokens, HeroTooltip,
 };
 use crate::{
@@ -270,6 +271,158 @@ impl ActiveSubPage {
             Self::GoTo(sub) => sub.scroll_key(),
         }
     }
+}
+
+/// Active filter pill on the Extensions page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ExtensionFilter {
+    #[default]
+    All,
+    Slow,
+    Blocked,
+}
+
+/// Active sort column on the Extensions table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ExtensionSortColumn {
+    Name,
+    #[default]
+    LoadTime,
+    Status,
+}
+
+impl ExtensionSortColumn {
+    pub(crate) fn default_direction(self) -> HeroTableSortDirection {
+        match self {
+            Self::Name => HeroTableSortDirection::Ascending,
+            Self::LoadTime | Self::Status => HeroTableSortDirection::Descending,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExtensionRowStatus {
+    VerySlow,
+    Slow,
+    Fast,
+    Pending,
+    Blocked,
+}
+
+fn rounded_display_ms(us: u64) -> u64 {
+    (us.saturating_add(500)) / 1000
+}
+
+impl ExtensionRowStatus {
+    fn from_row(row: &crate::ExtensionDiagRow) -> Self {
+        if row.blocked {
+            Self::Blocked
+        } else if let Some(us) = row.last_elapsed_us {
+            let ms = rounded_display_ms(us);
+            if ms >= crate::ui_tweaks::EXT_TIMING_VERY_SLOW_US / 1000 {
+                Self::VerySlow
+            } else if ms >= crate::ui_tweaks::EXT_TIMING_SLOW_US / 1000 {
+                Self::Slow
+            } else {
+                Self::Fast
+            }
+        } else {
+            Self::Pending
+        }
+    }
+
+    /// Higher rank sorts first in Descending status order (worst offenders at the top).
+    fn sort_rank(self) -> u8 {
+        match self {
+            Self::VerySlow => 4,
+            Self::Slow => 3,
+            Self::Fast => 2,
+            Self::Pending => 1,
+            Self::Blocked => 0,
+        }
+    }
+
+    fn is_slow(self) -> bool {
+        matches!(self, Self::Slow | Self::VerySlow)
+    }
+}
+
+fn has_rtl_script(s: &str) -> bool {
+    s.chars().any(|ch| {
+        matches!(
+            ch as u32,
+            0x0590..=0x05FF // Hebrew
+                | 0x0600..=0x06FF // Arabic / Persian
+                | 0x0750..=0x077F // Arabic Supplement
+                | 0x08A0..=0x08FF // Arabic Extended-A
+                | 0xFB50..=0xFDFF // Arabic Presentation Forms-A
+                | 0xFE70..=0xFEFF // Arabic Presentation Forms-B
+        )
+    })
+}
+
+fn ext_clsid_hash(clsid: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in clsid.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn filter_and_sort_extensions(
+    rows: &[crate::ExtensionDiagRow],
+    filter: ExtensionFilter,
+    query: &str,
+    sort_col: ExtensionSortColumn,
+    sort_dir: HeroTableSortDirection,
+) -> Vec<crate::ExtensionDiagRow> {
+    let needle = query.trim().to_lowercase();
+    let mut out: Vec<crate::ExtensionDiagRow> = rows
+        .iter()
+        .filter(|row| match filter {
+            ExtensionFilter::All => true,
+            ExtensionFilter::Slow => ExtensionRowStatus::from_row(row).is_slow(),
+            ExtensionFilter::Blocked => row.blocked,
+        })
+        .filter(|row| {
+            needle.is_empty()
+                || row.name.to_lowercase().contains(&needle)
+                || row.clsid.to_lowercase().contains(&needle)
+        })
+        .cloned()
+        .collect();
+
+    out.sort_by(|a, b| {
+        let ord = match sort_col {
+            ExtensionSortColumn::Name => a
+                .name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.clsid.cmp(&b.clsid)),
+            ExtensionSortColumn::LoadTime => a
+                .last_elapsed_us
+                .unwrap_or(0)
+                .cmp(&b.last_elapsed_us.unwrap_or(0))
+                .then_with(|| a.blocked.cmp(&b.blocked))
+                .then_with(|| b.name.to_lowercase().cmp(&a.name.to_lowercase())),
+            ExtensionSortColumn::Status => ExtensionRowStatus::from_row(a)
+                .sort_rank()
+                .cmp(&ExtensionRowStatus::from_row(b).sort_rank())
+                .then_with(|| {
+                    a.last_elapsed_us
+                        .unwrap_or(0)
+                        .cmp(&b.last_elapsed_us.unwrap_or(0))
+                })
+                .then_with(|| b.name.to_lowercase().cmp(&a.name.to_lowercase())),
+        };
+        match sort_dir {
+            HeroTableSortDirection::Ascending => ord,
+            HeroTableSortDirection::Descending => ord.reverse(),
+        }
+    });
+
+    out
 }
 
 /// Destination opened when selecting a sidebar search hit.
@@ -1536,28 +1689,48 @@ fn render_main_pane(
     let s = app.language.strings();
     let rtl = app.is_rtl();
 
-    let header_action = (page == AppPage::System).then(|| {
-        HeroButton::new("refresh-diagnostics")
-            .sm()
-            .outline()
-            .icon(IconName::RefreshCw)
-            .label(s.refresh)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.refresh_diagnostics(cx);
-                let s = this.language.strings();
-                window.push_notification(
-                    Notification::info(s.diagnostics_updated).title(s.page_system_title),
-                    cx,
-                );
-            }))
-    });
+    let header_action: Option<HeroButton> = match page {
+        AppPage::System => Some(
+            HeroButton::new("refresh-diagnostics")
+                .sm()
+                .outline()
+                .icon(IconName::RefreshCw)
+                .label(s.refresh)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.refresh_diagnostics(cx);
+                    let s = this.language.strings();
+                    window.push_notification(
+                        Notification::info(s.diagnostics_updated).title(s.page_system_title),
+                        cx,
+                    );
+                })),
+        ),
+        AppPage::Extensions
+            if app
+                .ext_timings
+                .iter()
+                .any(|r| r.last_elapsed_us.is_some()) =>
+        {
+            Some(
+                HeroButton::new("clear-ext-timings")
+                    .sm()
+                    .outline()
+                    .icon(icons::solar_linear_icon("trash-bin-minimalistic"))
+                    .label(s.ext_action_clear)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.clear_extension_timings(cx);
+                    })),
+            )
+        }
+        _ => None,
+    };
 
     let page_body = match page {
         AppPage::General => render_general_page(app, cx).into_any_element(),
         AppPage::Appearance => render_appearance_page(app, window, cx),
         AppPage::MenuTools => render_menu_tools_page(app, window, cx),
         AppPage::GoTo => render_go_to_page(app, window, cx),
-        AppPage::Extensions => render_extensions_page(app, cx).into_any_element(),
+        AppPage::Extensions => render_extensions_page(app, window, cx),
         AppPage::System => render_system_page(app, window, cx).into_any_element(),
         AppPage::Updates => render_updates_page(app, cx).into_any_element(),
     };
@@ -7142,13 +7315,546 @@ fn render_go_to_builtin_subpage(
         .into_any_element()
 }
 
-fn render_extensions_page(app: &LynxMenuApp, cx: &mut Context<LynxMenuApp>) -> impl IntoElement {
+fn render_extensions_page(
+    app: &LynxMenuApp,
+    window: &mut Window,
+    cx: &mut Context<LynxMenuApp>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let s = app.language.strings();
     let rtl = app.is_rtl();
-    let card_alpha = card_surface_alpha(cx.theme(), app.window_opacity);
+    let hero = HeroTokens::for_theme(theme);
+    let mono_font = theme.mono_font_family.clone();
+    let card_alpha = card_surface_alpha(theme, app.window_opacity);
+    let viewport = window.viewport_size();
+    let viewport_w = viewport.width;
+    let viewport_h = viewport.height;
+    let narrow_toolbar = viewport_w < px(880.);
+    let compact_table = viewport_w < px(840.);
+
+    let total_count = app.ext_timings.len();
+    let slow_count = app
+        .ext_timings
+        .iter()
+        .filter(|r| ExtensionRowStatus::from_row(r).is_slow())
+        .count();
+    let blocked_count = app.ext_timings.iter().filter(|r| r.blocked).count();
+    let has_rows = total_count > 0;
+    let is_filtered =
+        app.ext_filter != ExtensionFilter::All || !app.ext_search_query.trim().is_empty();
+
+    let visible_rows = filter_and_sort_extensions(
+        &app.ext_timings,
+        app.ext_filter,
+        &app.ext_search_query,
+        app.ext_sort_col,
+        app.ext_sort_dir,
+    );
+    let shown_count = visible_rows.len();
+
+    let max_measured_us = app
+        .ext_timings
+        .iter()
+        .filter_map(|r| r.last_elapsed_us)
+        .max()
+        .unwrap_or(0)
+        .max(crate::ui_tweaks::EXT_TIMING_VERY_SLOW_US);
+
+    // Conditional prerequisite alert only when live profiling cannot capture right-clicks.
+    let hook_alert = (!app.installed || !app.enabled).then(|| {
+        let (desc, action_label, target_page) = if !app.installed {
+            (s.ext_hook_not_installed_desc, s.ext_open_system, AppPage::System)
+        } else {
+            (s.ext_hook_paused_desc, s.extra_tb_open_general, AppPage::General)
+        };
+        HeroAlert::warning("ext-hook-required-alert", desc)
+            .title(s.ext_hook_required_title)
+            .icon(icons::solar_linear_icon("danger-circle"))
+            .surface_opacity(card_alpha)
+            .action(
+                HeroButton::new("ext-hook-required-action")
+                    .sm()
+                    .outline()
+                    .label(action_label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_page(target_page, cx);
+                    })),
+            )
+    });
+
+    // Responsive filter & search toolbar (shown once extensions are present).
+    let toolbar = has_rows.then(|| {
+        let filter_label = |base: &str, count: usize, always_count: bool| -> String {
+            if always_count || count > 0 {
+                format!("{base} ({count})")
+            } else {
+                base.to_string()
+            }
+        };
+
+        let filter_group = HeroToggleButtonGroup::new("ext-filter-group")
+            .md()
+            .full_width(narrow_toolbar)
+            .item(
+                HeroToggleButton::new("ext-filter-all", filter_label(s.ext_filter_all, total_count, true))
+                    .selected(app.ext_filter == ExtensionFilter::All)
+                    .on_select(cx.listener(|this, _, _, cx| {
+                        this.set_ext_filter(ExtensionFilter::All, cx);
+                    })),
+            )
+            .item(
+                HeroToggleButton::new("ext-filter-slow", filter_label(s.ext_filter_slow, slow_count, false))
+                    .selected(app.ext_filter == ExtensionFilter::Slow)
+                    .on_select(cx.listener(|this, _, _, cx| {
+                        this.set_ext_filter(ExtensionFilter::Slow, cx);
+                    })),
+            )
+            .item(
+                HeroToggleButton::new(
+                    "ext-filter-blocked",
+                    filter_label(s.ext_filter_blocked, blocked_count, false),
+                )
+                .selected(app.ext_filter == ExtensionFilter::Blocked)
+                .on_select(cx.listener(|this, _, _, cx| {
+                    this.set_ext_filter(ExtensionFilter::Blocked, cx);
+                })),
+            );
+
+        let clear_entity = cx.entity().clone();
+        let search_field = HeroSearchField::new("ext-search-field", &app.ext_search_input)
+            .secondary()
+            .placeholder(s.ext_search_placeholder)
+            .clear_label(s.ext_action_clear)
+            .on_clear(move |window, cx| {
+                clear_entity.update(cx, |this, cx| {
+                    this.clear_ext_search(window, cx);
+                });
+            })
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    this.clear_ext_search(window, cx);
+                    cx.stop_propagation();
+                }
+            }));
+
+        if narrow_toolbar {
+            v_flex()
+                .w_full()
+                .gap_2p5()
+                .child(search_field.w_full())
+                .child(filter_group)
+                .into_any_element()
+        } else {
+            h_flex()
+                .flex_row_dir(cx)
+                .w_full()
+                .justify_between()
+                .items_center()
+                .gap_3()
+                .child(filter_group)
+                .child(search_field.w(px(220.)))
+                .into_any_element()
+        }
+    });
+
+    let load_col_w = if compact_table { px(84.) } else { px(112.) };
+    let status_col_w = if compact_table { px(78.) } else { px(96.) };
+    let switch_col_w = if compact_table { px(42.) } else { px(48.) };
+
+    let sort_dir_for = |col: ExtensionSortColumn| -> Option<HeroTableSortDirection> {
+        (app.ext_sort_col == col).then_some(app.ext_sort_dir)
+    };
+
+    let mut table = HeroTable::new("ext-diagnostics-table")
+        .primary()
+        .surface_opacity(card_alpha)
+        .compact(compact_table)
+        .column(
+            HeroTableColumn::new("col-name", s.ext_col_name)
+                .align(HeroTableAlign::Start)
+                .sort_direction(sort_dir_for(ExtensionSortColumn::Name))
+                .on_sort(cx.listener(|this, _, _, cx| {
+                    this.toggle_ext_sort(ExtensionSortColumn::Name, cx);
+                })),
+        )
+        .column(
+            HeroTableColumn::new("col-load-time", s.ext_col_load_time)
+                .width(load_col_w)
+                .align(HeroTableAlign::End)
+                .sort_direction(sort_dir_for(ExtensionSortColumn::LoadTime))
+                .on_sort(cx.listener(|this, _, _, cx| {
+                    this.toggle_ext_sort(ExtensionSortColumn::LoadTime, cx);
+                })),
+        )
+        .column(
+            HeroTableColumn::new("col-status", s.ext_col_status)
+                .width(status_col_w)
+                .align(HeroTableAlign::Center)
+                .sort_direction(sort_dir_for(ExtensionSortColumn::Status))
+                .on_sort(cx.listener(|this, _, _, cx| {
+                    this.toggle_ext_sort(ExtensionSortColumn::Status, cx);
+                })),
+        )
+        .column(
+            HeroTableColumn::new("col-toggle", "")
+                .width(switch_col_w)
+                .align(HeroTableAlign::End),
+        );
+
+    if has_rows {
+        // Fit the full table (including its footer) inside the viewport so only the table body
+        // scrolls instead of creating a double vertical scroll with the outer settings pane.
+        let mut chrome_h = if narrow_toolbar { 354.0_f32 } else { 306.0_f32 };
+        if !app.installed || !app.enabled {
+            chrome_h += 84.0;
+        }
+        let body_max_h = (f32::from(viewport_h) - chrome_h)
+            .clamp(168.0, crate::ui_tweaks::EXT_TIMING_LIST_MAX_HEIGHT_PX);
+        table = table.scrollable(app.ext_timings_scroll.clone(), px(body_max_h));
+    }
+
+    for row in visible_rows {
+        let row_hash = ext_clsid_hash(&row.clsid);
+        let status = ExtensionRowStatus::from_row(&row);
+        let is_blocked = row.blocked;
+        let show_clsid_sub = row.name != row.clsid;
+        let shape_name_rtl = rtl && has_rtl_script(&row.name);
+        let name_display = crate::i18n::rtl_text(&row.name, shape_name_rtl);
+        let name_for_tip = name_display.clone();
+        let subline_tip = if show_clsid_sub && row.is_local_server {
+            SharedString::from(format!("{} · {}", row.clsid, s.ext_tag_uwp))
+        } else {
+            SharedString::from(row.clsid.clone())
+        };
+        let clsid_for_switch = row.clsid.clone();
+        let switch_tip = if is_blocked {
+            s.ext_action_enable
+        } else {
+            s.ext_action_disable
+        };
+        let switch_aria = format!("{switch_tip} {}", row.name);
+
+        let subline_el: Option<AnyElement> = if show_clsid_sub && row.is_local_server {
+            let tip = subline_tip.clone();
+            Some(
+                h_flex()
+                    .id(("ext-clsid", row_hash))
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .when(rtl, |r| r.justify_end())
+                    .gap_1()
+                    .text_xs()
+                    .font_family(mono_font.clone())
+                    .text_color(hero.muted)
+                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    .child(div().min_w_0().truncate().child(row.clsid.clone()))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .child(format!("· {}", s.ext_tag_uwp)),
+                    )
+                    .into_any_element(),
+            )
+        } else if show_clsid_sub {
+            let tip = subline_tip.clone();
+            Some(
+                div()
+                    .id(("ext-clsid", row_hash))
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .font_family(mono_font.clone())
+                    .text_color(hero.muted)
+                    .text_start(cx)
+                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    .child(row.clsid.clone())
+                    .into_any_element(),
+            )
+        } else if row.is_local_server {
+            Some(
+                div()
+                    .id(("ext-clsid", row_hash))
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .font_family(mono_font.clone())
+                    .text_color(hero.muted)
+                    .text_start(cx)
+                    .child(s.ext_tag_uwp)
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+
+        let name_cell = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_0p5()
+            .when(rtl, |col| col.items_end())
+            .child(
+                div()
+                    .id(("ext-name", row_hash))
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_medium()
+                    .line_height(relative(1.35))
+                    .when(!show_clsid_sub, |d| d.font_family(mono_font.clone()))
+                    .text_color(if is_blocked {
+                        hero.muted
+                    } else {
+                        hero.foreground
+                    })
+                    .text_start(cx)
+                    .tooltip(move |w, cx| Tooltip::new(name_for_tip.clone()).build(w, cx))
+                    .child(name_display),
+            )
+            .when_some(subline_el, |col, sub| col.child(sub));
+
+        let time_label = row
+            .last_elapsed_us
+            .map(format_elapsed_us)
+            .unwrap_or_else(|| "—".to_string());
+        let meter_ratio = row
+            .last_elapsed_us
+            .map(|us| (us as f32 / max_measured_us as f32).clamp(0.06, 1.0))
+            .unwrap_or(0.0);
+        let meter_color = match status {
+            ExtensionRowStatus::VerySlow => HeroMeterColor::Danger,
+            ExtensionRowStatus::Slow => HeroMeterColor::Warning,
+            ExtensionRowStatus::Fast => HeroMeterColor::Success,
+            ExtensionRowStatus::Pending | ExtensionRowStatus::Blocked => HeroMeterColor::Default,
+        };
+
+        let load_cell = v_flex()
+            .w_full()
+            .gap_1()
+            .child(
+                div()
+                    .w_full()
+                    .font_family(mono_font.clone())
+                    .text_xs()
+                    .font_medium()
+                    .text_color(if is_blocked || row.last_elapsed_us.is_none() {
+                        hero.muted
+                    } else {
+                        hero.foreground
+                    })
+                    .when(!rtl, |d| d.text_right())
+                    .when(rtl, |d| d.text_left())
+                    .child(time_label),
+            )
+            .child(
+                HeroMeter::new()
+                    .id(("ext-meter", row_hash))
+                    .sm()
+                    .color(meter_color)
+                    .value(if is_blocked { 0.0 } else { meter_ratio }),
+            );
+
+        let (badge_label, badge_color) = match status {
+            ExtensionRowStatus::VerySlow => (s.ext_status_very_slow, HeroChipColor::Danger),
+            ExtensionRowStatus::Slow => (s.ext_status_slow, HeroChipColor::Warning),
+            ExtensionRowStatus::Fast => (s.ext_status_fast, HeroChipColor::Success),
+            ExtensionRowStatus::Pending => (s.ext_status_pending, HeroChipColor::Default),
+            ExtensionRowStatus::Blocked => (s.ext_status_blocked, HeroChipColor::Default),
+        };
+
+        let status_cell = HeroChip::new(badge_label)
+            .color(badge_color)
+            .variant(HeroChipVariant::Soft)
+            .sm();
+
+        let switch_cell = HeroSwitch::new(("ext-switch", row_hash))
+            .sm()
+            .checked(!is_blocked)
+            .accessibility_label(switch_aria)
+            .tooltip(switch_tip)
+            .on_change(cx.listener(move |this, next_enabled, _, cx| {
+                this.set_extension_blocked(clsid_for_switch.clone(), !*next_enabled, cx);
+            }));
+
+        table = table.row(
+            HeroTableRow::new(("ext-row", row_hash))
+                .cell(name_cell)
+                .cell(load_cell)
+                .cell(status_cell)
+                .cell(switch_cell),
+        );
+    }
+
+    if shown_count == 0 {
+        let empty: AnyElement = if !has_rows {
+            v_flex()
+                .w_full()
+                .items_center()
+                .justify_center()
+                .px_6()
+                .py_10()
+                .gap_3()
+                .child(
+                    div()
+                        .size(px(40.))
+                        .rounded_full()
+                        .bg(hero.fill)
+                        .border_1()
+                        .border_color(hero.border.opacity(0.55))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            icons::solar_linear_icon("speedometer-middle")
+                                .size(px(20.))
+                                .text_color(hero.muted),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .w_full()
+                        .max_w(px(380.))
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(hero.foreground)
+                                .text_center()
+                                .child(crate::i18n::rtl_text(s.ext_empty_title, rtl)),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .text_xs()
+                                .text_color(hero.muted)
+                                .text_center()
+                                .child(crate::i18n::rtl_paragraph_centered(s.ext_empty_hint, rtl)),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            v_flex()
+                .w_full()
+                .items_center()
+                .justify_center()
+                .px_6()
+                .py_8()
+                .gap_3()
+                .child(
+                    div()
+                        .size(px(36.))
+                        .rounded_full()
+                        .bg(hero.fill)
+                        .border_1()
+                        .border_color(hero.border.opacity(0.55))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            icons::solar_linear_icon("minimalistic-magnifier")
+                                .size(px(18.))
+                                .text_color(hero.muted),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(hero.foreground)
+                        .text_center()
+                        .child(crate::i18n::rtl_text(s.ext_no_matches_title, rtl)),
+                )
+                .child(
+                    HeroButton::new("ext-reset-filters")
+                        .sm()
+                        .outline()
+                        .label(s.ext_reset_filters)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.reset_ext_filters(window, cx);
+                        })),
+                )
+                .into_any_element()
+        };
+        table = table.empty_state(empty);
+    }
+
+    let profiling_active = app.installed && app.enabled;
+    let (dot_color, dot_halo, profiling_text) = if profiling_active {
+        (HeroBadgeColor::Success, true, s.ext_profiling_live)
+    } else if app.installed {
+        (HeroBadgeColor::Warning, true, s.ext_profiling_paused)
+    } else {
+        (HeroBadgeColor::Default, false, s.ext_profiling_paused)
+    };
+
+    let count_text = if !has_rows {
+        None
+    } else if is_filtered {
+        Some(
+            s.ext_showing_tpl
+                .replace("{shown}", &shown_count.to_string())
+                .replace("{total}", &total_count.to_string()),
+        )
+    } else if total_count == 1 {
+        Some(s.ext_count_singular.to_string())
+    } else {
+        Some(s.ext_count_tpl.replace("{count}", &total_count.to_string()))
+    };
+
+    let footer = h_flex()
+        .flex_row_dir(cx)
+        .w_full()
+        .justify_between()
+        .items_center()
+        .gap_3()
+        .child(
+            h_flex()
+                .flex_row_dir(cx)
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_2()
+                .child(
+                    HeroBadge::dot()
+                        .color(dot_color)
+                        .dot_size(px(6.))
+                        .halo(dot_halo),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .line_height(relative(1.35))
+                        .text_color(hero.muted)
+                        .text_start(cx)
+                        .child(crate::i18n::rtl_text(profiling_text, rtl)),
+                ),
+        )
+        .when_some(count_text, |row, label| {
+            row.child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(hero.muted)
+                    .child(crate::i18n::rtl_text(&label, rtl)),
+            )
+        });
+
+    table = table.footer(footer);
+
     v_flex()
         .w_full()
-        .gap_6()
-        .child(render_shell_extensions_section(app, card_alpha, rtl, cx))
+        .gap_4()
+        .when_some(hook_alert, |this, alert| this.child(alert))
+        .when_some(toolbar, |this, bar| this.child(bar))
+        .child(table)
+        .into_any_element()
 }
 
 fn render_updates_page(app: &LynxMenuApp, cx: &mut Context<LynxMenuApp>) -> impl IntoElement {
@@ -8487,299 +9193,11 @@ fn mono_value(id: &'static str, value: String, theme: &Theme) -> AnyElement {
 }
 
 fn format_elapsed_us(us: u64) -> String {
-    let ms = us as f64 / 1000.0;
-    if ms < 10.0 {
-        format!("{ms:.1} ms")
+    if us < 9_950 {
+        format!("{:.1} ms", us as f64 / 1000.0)
     } else {
-        format!("{ms:.0} ms")
+        format!("{} ms", rounded_display_ms(us))
     }
-}
-
-fn render_shell_extensions_section(
-    app: &LynxMenuApp,
-    card_alpha: f32,
-    rtl: bool,
-    cx: &mut Context<LynxMenuApp>,
-) -> impl IntoElement {
-    let theme = cx.theme();
-    let s = app.language.strings();
-    let hero = HeroTokens::for_theme(theme);
-    let mono_font = theme.mono_font_family.clone();
-    let has_measured = app.ext_timings.iter().any(|r| r.last_elapsed_us.is_some());
-    let rows = app.ext_timings.clone();
-    let scroll_handle = app.ext_timings_scroll.clone();
-    let scroll_for_wheel = scroll_handle.clone();
-    let card_bg = hero.surface.opacity(card_alpha);
-
-    let header = h_flex()
-        .w_full()
-        .px_4()
-        .py_2p5()
-        .gap_3()
-        .items_center()
-        .when(rtl, |r| r.flex_row_reverse())
-        .text_xs()
-        .font_medium()
-        .text_color(hero.muted)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .when(rtl, |d| d.text_right())
-                .child(s.ext_col_name),
-        )
-        .child(
-            div()
-                .w(px(76.))
-                .flex_shrink_0()
-                .when(!rtl, |d| d.text_right())
-                .when(rtl, |d| d.text_left())
-                .child(s.ext_col_load_time),
-        )
-        .child(
-            div()
-                .w(px(86.))
-                .flex_shrink_0()
-                .text_center()
-                .child(s.ext_col_status),
-        )
-        .child(div().w(px(88.)).flex_shrink_0());
-
-    let body: AnyElement = if rows.is_empty() {
-        div()
-            .w_full()
-            .px_4()
-            .py_5()
-            .text_xs()
-            .text_color(hero.muted)
-            .text_center()
-            .child(s.ext_empty_hint)
-            .into_any_element()
-    } else {
-        let list = v_flex()
-            .w_full()
-            .children(rows.into_iter().enumerate().map(|(ix, row)| {
-                let clsid_for_btn = row.clsid.clone();
-                let show_clsid_sub = row.name != row.clsid;
-                let clsid_for_tip = SharedString::from(row.clsid.clone());
-                let name_for_tip = SharedString::from(row.name.clone());
-                let is_blocked = row.blocked;
-                let time_label = row
-                    .last_elapsed_us
-                    .map(format_elapsed_us)
-                    .unwrap_or_else(|| "—".to_string());
-                let (badge_label, badge_color) = if is_blocked {
-                    (s.ext_status_blocked, HeroChipColor::Default)
-                } else if row
-                    .last_elapsed_us
-                    .is_some_and(|us| us >= crate::ui_tweaks::EXT_TIMING_VERY_SLOW_US)
-                {
-                    (s.ext_status_slow, HeroChipColor::Danger)
-                } else if row
-                    .last_elapsed_us
-                    .is_some_and(|us| us >= crate::ui_tweaks::EXT_TIMING_SLOW_US)
-                {
-                    (s.ext_status_slow, HeroChipColor::Warning)
-                } else {
-                    (s.ext_status_fast, HeroChipColor::Success)
-                };
-
-                v_flex()
-                    .w_full()
-                    .when(ix > 0, |this| {
-                        this.child(div().w_full().px_4().child(HeroSeparator::horizontal()))
-                    })
-                    .child(
-                        h_flex()
-                            .id(("ext-row", ix))
-                            .w_full()
-                            .px_4()
-                            .py_2p5()
-                            .gap_3()
-                            .items_center()
-                            .when(rtl, |r| r.flex_row_reverse())
-                            .hover(|st| st.bg(hero.default.opacity(0.45)))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_0p5()
-                                    .when(rtl, |c| c.items_end())
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .min_w_0()
-                                            .gap_1p5()
-                                            .items_center()
-                                            .when(rtl, |r| r.flex_row_reverse())
-                                            .child(
-                                                div()
-                                                    .id(("ext-name", ix))
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .text_sm()
-                                                    .font_medium()
-                                                    .text_color(if is_blocked {
-                                                        hero.muted
-                                                    } else {
-                                                        hero.foreground
-                                                    })
-                                                    .tooltip(move |w, cx| {
-                                                        Tooltip::new(name_for_tip.clone())
-                                                            .build(w, cx)
-                                                    })
-                                                    .child(row.name),
-                                            )
-                                            .when(row.is_local_server, |r| {
-                                                r.child(
-                                                    HeroChip::new(s.ext_tag_uwp)
-                                                        .color(HeroChipColor::Accent)
-                                                        .variant(HeroChipVariant::Soft)
-                                                        .sm(),
-                                                )
-                                            }),
-                                    )
-                                    .when(show_clsid_sub, |col| {
-                                        col.child(
-                                            div()
-                                                .id(("ext-clsid", ix))
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_xs()
-                                                .font_family(mono_font.clone())
-                                                .text_color(hero.muted)
-                                                .tooltip(move |w, cx| {
-                                                    Tooltip::new(clsid_for_tip.clone())
-                                                        .build(w, cx)
-                                                })
-                                                .child(row.clsid),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .w(px(76.))
-                                    .flex_shrink_0()
-                                    .font_family(mono_font.clone())
-                                    .text_xs()
-                                    .text_color(if is_blocked {
-                                        hero.muted
-                                    } else {
-                                        hero.foreground
-                                    })
-                                    .when(!rtl, |d| d.text_right())
-                                    .when(rtl, |d| d.text_left())
-                                    .child(time_label),
-                            )
-                            .child(
-                                h_flex()
-                                    .w(px(86.))
-                                    .flex_shrink_0()
-                                    .justify_center()
-                                    .child(
-                                        HeroChip::new(badge_label)
-                                            .color(badge_color)
-                                            .variant(HeroChipVariant::Soft)
-                                            .sm(),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .w(px(88.))
-                                    .flex_shrink_0()
-                                    .justify_end()
-                                    .when(rtl, |r| r.justify_start())
-                                    .child(
-                                        HeroButton::new(("ext-toggle", ix))
-                                            .sm()
-                                            .outline()
-                                            .label(if is_blocked {
-                                                s.ext_action_enable
-                                            } else {
-                                                s.ext_action_disable
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.set_extension_blocked(
-                                                    clsid_for_btn.clone(),
-                                                    !is_blocked,
-                                                    cx,
-                                                );
-                                            })),
-                                    ),
-                            ),
-                    )
-            }));
-
-        div()
-            .relative()
-            .w_full()
-            .on_scroll(move |_, _, cx| {
-                if scroll_for_wheel.max_offset().y > px(0.5) {
-                    cx.stop_propagation();
-                }
-            })
-            .child(
-                div()
-                    .id("ext-timings-scroll")
-                    .w_full()
-                    .max_h(px(crate::ui_tweaks::EXT_TIMING_LIST_MAX_HEIGHT_PX))
-                    .overflow_y_scroll()
-                    .lock_scroll_axis()
-                    .track_scroll(&scroll_handle)
-                    .child(list),
-            )
-            .child(HeroScrollShadow::vertical(&scroll_handle).alpha_mask(true))
-            .child(
-                Scrollbar::vertical(&scroll_handle).placement(if rtl {
-                    ScrollbarPlacement::BottomLeft
-                } else {
-                    ScrollbarPlacement::BottomRight
-                }),
-            )
-            .into_any_element()
-    };
-
-    let card = v_flex()
-        .w_full()
-        .rounded(px(crate::ui_tweaks::SETTINGS_CARD_RADIUS_PX))
-        .bg(card_bg)
-        .border_1()
-        .border_color(hero.border.opacity(crate::ui_tweaks::SETTINGS_BORDER_OPACITY))
-        .shadow(hero.surface_shadow())
-        .child(header)
-        .child(div().w_full().px_4().child(HeroSeparator::horizontal()))
-        .child(body)
-        .child(div().w_full().px_4().child(HeroSeparator::horizontal()))
-        .child(
-            h_flex()
-                .w_full()
-                .px_4()
-                .py_2p5()
-                .justify_between()
-                .items_center()
-                .gap_3()
-                .when(rtl, |r| r.flex_row_reverse())
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(hero.muted)
-                        .when(rtl, |d| d.text_right())
-                        .child(s.ext_profiling_hint),
-                )
-                .when(has_measured, |r| {
-                    r.child(
-                        HeroButton::new("clear-ext-timings")
-                            .ghost()
-                            .sm()
-                            .label(s.ext_action_clear)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.clear_extension_timings(cx);
-                            })),
-                    )
-                }),
-        );
-
-    section_block(s.section_shell_extensions, card, cx.theme(), rtl)
 }
 
 fn render_cache_section(
@@ -9322,6 +9740,144 @@ mod tests {
         assert_eq!(
             super::go_to_group_hidden_count(crate::shell_go_to::BUILTIN_TOOLS, &hidden),
             0
+        );
+    }
+
+    #[test]
+    fn extensions_filter_sort_and_status_classification_work() {
+        let rows = vec![
+            crate::ExtensionDiagRow {
+                clsid: "{AAAA}".into(),
+                name: "Alpha Fast".into(),
+                last_elapsed_us: Some(4_200),
+                is_local_server: false,
+                blocked: false,
+            },
+            crate::ExtensionDiagRow {
+                clsid: "{BBBB}".into(),
+                name: "Beta Slow".into(),
+                last_elapsed_us: Some(48_000),
+                is_local_server: true,
+                blocked: false,
+            },
+            crate::ExtensionDiagRow {
+                clsid: "{CCCC}".into(),
+                name: "Gamma Very Slow".into(),
+                last_elapsed_us: Some(142_000),
+                is_local_server: false,
+                blocked: false,
+            },
+            crate::ExtensionDiagRow {
+                clsid: "{DDDD}".into(),
+                name: "Delta Blocked".into(),
+                last_elapsed_us: None,
+                is_local_server: false,
+                blocked: true,
+            },
+            crate::ExtensionDiagRow {
+                clsid: "{EEEE}".into(),
+                name: "Epsilon Pending".into(),
+                last_elapsed_us: None,
+                is_local_server: false,
+                blocked: false,
+            },
+        ];
+
+        assert_eq!(
+            super::ExtensionRowStatus::from_row(&rows[0]),
+            super::ExtensionRowStatus::Fast
+        );
+        assert_eq!(
+            super::ExtensionRowStatus::from_row(&rows[1]),
+            super::ExtensionRowStatus::Slow
+        );
+        assert_eq!(
+            super::ExtensionRowStatus::from_row(&rows[2]),
+            super::ExtensionRowStatus::VerySlow
+        );
+        assert_eq!(
+            super::ExtensionRowStatus::from_row(&rows[3]),
+            super::ExtensionRowStatus::Blocked
+        );
+        assert_eq!(
+            super::ExtensionRowStatus::from_row(&rows[4]),
+            super::ExtensionRowStatus::Pending
+        );
+
+        let slowest_first = super::filter_and_sort_extensions(
+            &rows,
+            super::ExtensionFilter::All,
+            "",
+            super::ExtensionSortColumn::LoadTime,
+            crate::heroui::HeroTableSortDirection::Descending,
+        );
+        assert_eq!(slowest_first[0].name, "Gamma Very Slow");
+        assert_eq!(slowest_first[1].name, "Beta Slow");
+        assert_eq!(slowest_first[2].name, "Alpha Fast");
+
+        let slow_only = super::filter_and_sort_extensions(
+            &rows,
+            super::ExtensionFilter::Slow,
+            "",
+            super::ExtensionSortColumn::LoadTime,
+            crate::heroui::HeroTableSortDirection::Descending,
+        );
+        assert_eq!(slow_only.len(), 2);
+
+        let blocked_only = super::filter_and_sort_extensions(
+            &rows,
+            super::ExtensionFilter::Blocked,
+            "",
+            super::ExtensionSortColumn::Name,
+            crate::heroui::HeroTableSortDirection::Ascending,
+        );
+        assert_eq!(blocked_only.len(), 1);
+        assert_eq!(blocked_only[0].name, "Delta Blocked");
+
+        let by_clsid = super::filter_and_sort_extensions(
+            &rows,
+            super::ExtensionFilter::All,
+            "bbbb",
+            super::ExtensionSortColumn::Name,
+            crate::heroui::HeroTableSortDirection::Ascending,
+        );
+        assert_eq!(by_clsid.len(), 1);
+        assert_eq!(by_clsid[0].name, "Beta Slow");
+        assert!(!super::has_rtl_script("Notepad++"));
+        assert!(super::has_rtl_script("افزونه Notepad++"));
+
+        // Rounded display thresholds agree between readout and status classification.
+        let make_row = |us: u64| crate::ExtensionDiagRow {
+            clsid: "{TEST}".into(),
+            name: "Boundary".into(),
+            last_elapsed_us: Some(us),
+            is_local_server: false,
+            blocked: false,
+        };
+        assert_eq!(super::format_elapsed_us(29_499), "29 ms");
+        assert_eq!(
+            super::ExtensionRowStatus::from_row(&make_row(29_499)),
+            super::ExtensionRowStatus::Fast
+        );
+        assert_eq!(super::format_elapsed_us(29_500), "30 ms");
+        assert_eq!(
+            super::ExtensionRowStatus::from_row(&make_row(29_500)),
+            super::ExtensionRowStatus::Slow
+        );
+        assert_eq!(super::format_elapsed_us(99_499), "99 ms");
+        assert_eq!(
+            super::ExtensionRowStatus::from_row(&make_row(99_499)),
+            super::ExtensionRowStatus::Slow
+        );
+        assert_eq!(super::format_elapsed_us(99_500), "100 ms");
+        assert_eq!(
+            super::ExtensionRowStatus::from_row(&make_row(99_500)),
+            super::ExtensionRowStatus::VerySlow
+        );
+        assert_eq!(super::format_elapsed_us(99_999), "100 ms");
+        assert_eq!(
+            super::ExtensionRowStatus::from_row(&make_row(99_999)),
+            super::ExtensionRowStatus::VerySlow
         );
     }
 

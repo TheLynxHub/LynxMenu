@@ -311,7 +311,8 @@ impl gpui_kit::RenderOnce for HeroSwitch {
                 this.flex_row_reverse()
             })
             .when_some(self.tooltip, |this, tip| {
-                this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                let shaped = SharedString::from(crate::i18n::rtl_text(tip.as_ref(), rtl));
+                this.tooltip(move |window, cx| Tooltip::new(shaped.clone()).build(window, cx))
             })
             .child(
                 SwitchTrack::new((self.id.clone(), "track"))
@@ -353,7 +354,7 @@ impl gpui_kit::RenderOnce for HeroSwitch {
                         .font_weight(gpui_kit::FontWeight::MEDIUM)
                         .line_height(relative(1.25))
                         .text_color(tokens.foreground)
-                        .child(label),
+                        .child(crate::i18n::rtl_text(label.as_ref(), rtl)),
                 )
             });
 

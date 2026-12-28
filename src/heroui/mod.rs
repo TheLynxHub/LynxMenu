@@ -16,6 +16,7 @@ pub mod color_swatch_picker;
 pub mod disclosure;
 pub mod kbd;
 pub mod list_box;
+pub mod meter;
 pub mod progress_bar;
 pub mod radio_group;
 pub mod scroll_shadow;
@@ -23,6 +24,7 @@ pub mod search_field;
 pub mod select;
 pub mod slider;
 pub mod switch;
+pub mod table;
 pub mod tabs;
 pub mod text_field;
 pub mod toggle_button_group;
@@ -57,6 +59,8 @@ pub use disclosure::HeroDisclosure;
 pub use kbd::HeroKbd;
 pub use list_box::{HeroListBox, HeroListBoxItem, HeroListBoxSection};
 #[allow(unused_imports)]
+pub use meter::{HeroMeter, HeroMeterColor, HeroMeterSize};
+#[allow(unused_imports)]
 pub use progress_bar::{HeroProgressBar, HeroProgressColor, HeroProgressSize};
 #[allow(unused_imports)]
 pub use radio_group::{HeroRadioCard, HeroRadioGroup};
@@ -66,6 +70,11 @@ pub use search_field::{HeroSearchField, HeroSearchFieldVariant};
 pub use select::{HeroSelect, HeroSelectEvent, HeroSelectState};
 pub use slider::HeroSlider;
 pub use switch::HeroSwitch;
+#[allow(unused_imports)]
+pub use table::{
+    HeroTable, HeroTableAlign, HeroTableColumn, HeroTableRow, HeroTableSortDirection,
+    HeroTableVariant,
+};
 pub use tabs::{HeroTabItem, HeroTabs};
 #[allow(unused_imports)]
 pub use text_field::{HeroTextField, HeroTextFieldVariant};
@@ -119,5 +128,50 @@ mod tests {
         assert_eq!(soft_fg, tokens.success_soft_foreground);
         assert_eq!(solid_bg, tokens.success);
         assert_eq!(solid_fg, tokens.success_foreground);
+    }
+
+    #[test]
+    fn meter_normalizes_ranges_and_resolves_semantic_fills() {
+        assert_eq!(HeroMeter::normalize_range(50.0, 0.0, 100.0), 0.5);
+        assert_eq!(HeroMeter::normalize_range(150.0, 0.0, 100.0), 1.0);
+        assert_eq!(HeroMeter::normalize_range(-10.0, 0.0, 100.0), 0.0);
+        assert_eq!(HeroMeter::normalize_range(10.0, 10.0, 10.0), 0.0);
+
+        let tokens = HeroTokens::dark();
+        assert_eq!(
+            HeroMeter::new()
+                .color(HeroMeterColor::Success)
+                .resolve_fill(&tokens),
+            tokens.success
+        );
+        assert_eq!(
+            HeroMeter::new()
+                .color(HeroMeterColor::Warning)
+                .resolve_fill(&tokens),
+            tokens.warning
+        );
+        assert_eq!(
+            HeroMeter::new()
+                .color(HeroMeterColor::Danger)
+                .resolve_fill(&tokens),
+            tokens.danger
+        );
+    }
+
+    #[test]
+    fn table_sort_direction_toggles_and_variants_separate_surfaces() {
+        assert_eq!(
+            HeroTableSortDirection::Descending.toggle(),
+            HeroTableSortDirection::Ascending
+        );
+        assert_eq!(
+            HeroTableSortDirection::Ascending.toggle(),
+            HeroTableSortDirection::Descending
+        );
+        for tokens in [HeroTokens::light(), HeroTokens::dark()] {
+            let (outer, inner) =
+                HeroTable::resolve_surface_colors(HeroTableVariant::Primary, &tokens, 0.92);
+            assert_ne!(outer, inner);
+        }
     }
 }
