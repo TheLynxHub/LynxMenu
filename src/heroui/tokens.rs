@@ -646,6 +646,7 @@ pub fn apply_to_gpui_theme(theme: &mut Theme) {
     theme.border = hero.border;
     theme.input = hero.border;
     theme.ring = hero.focus;
+    theme.overlay = hero.backdrop;
 
     // `popup_menu.rs` reads `group_box` in dark mode and `popover` in light mode.
     // Light `--overlay` is pure white (matching `popover`), and dark `popover` only

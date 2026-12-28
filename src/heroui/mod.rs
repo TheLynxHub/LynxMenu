@@ -3,6 +3,7 @@
 //! Styled directly from `@heroui/styles` v3 (`variables.css` and component BEM stylesheets).
 
 pub mod alert;
+pub mod alert_dialog;
 pub mod badge;
 pub mod breadcrumbs;
 pub mod button;
@@ -32,6 +33,8 @@ pub mod tokens;
 pub mod tooltip;
 
 pub use alert::HeroAlert;
+#[allow(unused_imports)]
+pub use alert_dialog::{HeroAlertDialog, HeroAlertDialogStatus};
 #[allow(unused_imports)]
 pub use badge::{HeroBadge, HeroBadgeAnchor, HeroBadgeColor, HeroBadgePlacement, HeroBadgeVariant};
 #[allow(unused_imports)]
@@ -104,6 +107,7 @@ mod tests {
             assert_eq!(theme.primary, hero.accent);
             assert_eq!(theme.border, hero.border);
             assert_eq!(theme.ring, hero.focus);
+            assert_eq!(theme.overlay, hero.backdrop);
             if hero.is_dark {
                 assert_eq!(theme.popover, hero.overlay);
             }
@@ -172,6 +176,24 @@ mod tests {
             let (outer, inner) =
                 HeroTable::resolve_surface_colors(HeroTableVariant::Primary, &tokens, 0.92);
             assert_ne!(outer, inner);
+        }
+    }
+
+    #[test]
+    fn alert_dialog_statuses_resolve_distinct_semantic_surfaces() {
+        for tokens in [HeroTokens::light(), HeroTokens::dark()] {
+            let (warn_bg, warn_fg) = HeroAlertDialogStatus::Warning.resolve_colors(&tokens);
+            let (danger_bg, danger_fg) = HeroAlertDialogStatus::Danger.resolve_colors(&tokens);
+            let (accent_bg, accent_fg) = HeroAlertDialogStatus::Accent.resolve_colors(&tokens);
+
+            assert_eq!(warn_bg, tokens.warning_soft);
+            assert_eq!(warn_fg, tokens.warning_soft_foreground);
+            assert_eq!(danger_bg, tokens.danger_soft);
+            assert_eq!(danger_fg, tokens.danger_soft_foreground);
+            assert_eq!(accent_bg, tokens.accent_soft);
+            assert_eq!(accent_fg, tokens.accent_soft_foreground);
+            assert_ne!(warn_bg, danger_bg);
+            assert_ne!(accent_bg, danger_bg);
         }
     }
 }

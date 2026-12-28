@@ -7,9 +7,8 @@ use gpui_kit::base::{
     LogicalStyledExt as _, Scrollbar, ScrollbarPlacement, StyledExt as _, motion::transition,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, Size, Theme, TitleBar, WindowExt as _,
-    button::ButtonVariant, dialog::Dialog, h_flex, notification::Notification,
-    slider::SliderState, tooltip::Tooltip, v_flex,
+    ActiveTheme as _, Icon, Sizable as _, Size, Theme, TitleBar, WindowExt as _, dialog::Dialog,
+    h_flex, notification::Notification, slider::SliderState, tooltip::Tooltip, v_flex,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, Context, ElementId, Entity,
@@ -21,14 +20,14 @@ use gpui_kit::{
 };
 
 use crate::heroui::{
-    HeroAlert, HeroBadge, HeroBadgeAnchor, HeroBadgeColor, HeroBreadcrumbItem, HeroBreadcrumbs,
-    HeroButton, HeroCard, HeroCheckbox, HeroCheckboxCard, HeroCheckboxGroup, HeroChip,
-    HeroChipColor, HeroChipVariant, HeroColorPicker, HeroColorSwatchPicker, HeroDescriptionList,
-    HeroDisclosure, HeroKbd, HeroListBox, HeroListBoxItem, HeroListBoxSection, HeroMeter,
-    HeroMeterColor, HeroMotion, HeroProgressBar, HeroProgressColor, HeroRadioCard, HeroRadioGroup,
-    HeroScrollShadow, HeroSearchField, HeroSelect, HeroSeparator, HeroSlider, HeroSwatchSize,
-    HeroSwitch, HeroTable, HeroTableAlign, HeroTableColumn, HeroTableRow, HeroTableSortDirection,
-    HeroTextField, HeroToggleButton, HeroToggleButtonGroup, HeroTokens, HeroTooltip,
+    HeroAlert, HeroAlertDialog, HeroBadge, HeroBadgeAnchor, HeroBadgeColor, HeroBreadcrumbItem, HeroBreadcrumbs, HeroButton, HeroCard, HeroCheckbox, HeroCheckboxCard,
+    HeroCheckboxGroup, HeroChip, HeroChipColor, HeroChipVariant, HeroColorPicker,
+    HeroColorSwatchPicker, HeroDescriptionList, HeroDisclosure, HeroKbd, HeroListBox,
+    HeroListBoxItem, HeroListBoxSection, HeroMeter, HeroMeterColor, HeroMotion, HeroProgressBar,
+    HeroProgressColor, HeroRadioCard, HeroRadioGroup, HeroScrollShadow, HeroSearchField,
+    HeroSelect, HeroSeparator, HeroSlider, HeroSwatchSize, HeroSwitch, HeroTable, HeroTableAlign,
+    HeroTableColumn, HeroTableRow, HeroTableSortDirection, HeroTextField, HeroToggleButton,
+    HeroToggleButtonGroup, HeroTokens, HeroTooltip,
 };
 use crate::{
     FocusSearch, LynxMenuApp, NavAppearance, NavBack, NavExtensions, NavGeneral, NavGoTo,
@@ -240,11 +239,49 @@ impl GoToSubPage {
     }
 }
 
+/// Focused drill-down sub-pages nested inside [`AppPage::System`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SystemSubPage {
+    Cache,
+    Diagnostics,
+}
+
+impl SystemSubPage {
+    fn title(self, s: &'static Strings) -> &'static str {
+        match self {
+            Self::Cache => s.card_cache,
+            Self::Diagnostics => s.section_diagnostics,
+        }
+    }
+
+    fn subtitle(self, s: &'static Strings) -> &'static str {
+        match self {
+            Self::Cache => s.sys_cache_nav_desc,
+            Self::Diagnostics => s.sys_diagnostics_nav_desc,
+        }
+    }
+
+    fn solar_icon_slug(self) -> &'static str {
+        match self {
+            Self::Cache => "ssd-round",
+            Self::Diagnostics => "clipboard-list",
+        }
+    }
+
+    fn scroll_key(self) -> usize {
+        match self {
+            Self::Cache => 1,
+            Self::Diagnostics => 2,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ActiveSubPage {
     Appearance(AppearanceSubPage),
     MenuTools(MenuToolsSubPage),
     GoTo(GoToSubPage),
+    System(SystemSubPage),
 }
 
 impl ActiveSubPage {
@@ -253,6 +290,7 @@ impl ActiveSubPage {
             Self::Appearance(sub) => sub.title(s),
             Self::MenuTools(sub) => sub.title(s),
             Self::GoTo(sub) => sub.title(s),
+            Self::System(sub) => sub.title(s),
         }
     }
 
@@ -261,6 +299,7 @@ impl ActiveSubPage {
             Self::Appearance(sub) => sub.subtitle(s),
             Self::MenuTools(sub) => sub.subtitle(s),
             Self::GoTo(sub) => sub.subtitle(s),
+            Self::System(sub) => sub.subtitle(s),
         }
     }
 
@@ -269,6 +308,7 @@ impl ActiveSubPage {
             Self::Appearance(sub) => sub.scroll_key(),
             Self::MenuTools(sub) => sub.scroll_key(),
             Self::GoTo(sub) => sub.scroll_key(),
+            Self::System(sub) => sub.scroll_key(),
         }
     }
 }
@@ -433,6 +473,7 @@ pub(crate) enum SearchTarget {
     AppearanceSub(AppearanceSubPage),
     MenuToolsSub(MenuToolsSubPage),
     GoToSub(GoToSubPage),
+    SystemSub(SystemSubPage),
     ShortcutsDialog,
 }
 
@@ -444,6 +485,7 @@ impl SearchTarget {
             Self::AppearanceSub(sub) => sub.solar_icon_slug(),
             Self::MenuToolsSub(sub) => sub.solar_icon_slug(),
             Self::GoToSub(sub) => sub.solar_icon_slug(),
+            Self::SystemSub(sub) => sub.solar_icon_slug(),
             Self::ShortcutsDialog => "keyboard",
         }
     }
@@ -455,6 +497,7 @@ impl SearchTarget {
             Self::AppearanceSub(_) => s.page_appearance_title,
             Self::MenuToolsSub(_) => s.page_menu_tools_title,
             Self::GoToSub(_) => s.page_go_to_title,
+            Self::SystemSub(_) => s.page_system_title,
             Self::ShortcutsDialog => s.page_shortcuts_title,
         }
     }
@@ -713,19 +756,46 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
             "hit-shell-hook",
             SearchTarget::Page(AppPage::System),
             s.card_shell_hook,
-            &[s.page_system_title, s.per_user_reg_title, s.section_diagnostics],
-            "system integration shell hook install uninstall reattach restart explorer diagnostics dll com pipe",
+            &[s.page_system_title, s.per_user_reg_title, s.reattach_explorer],
+            "system integration shell hook install uninstall reattach restart explorer hkcu",
         ),
         (
-            "hit-cache-troubleshooting",
-            SearchTarget::Page(AppPage::System),
+            "hit-cache",
+            SearchTarget::SystemSub(SystemSubPage::Cache),
             s.card_cache,
             &[
-                s.card_troubleshooting,
+                s.sys_cache_nav_desc,
+                s.cache_menu_snapshots_title,
+                s.cache_learned_title,
+                s.cache_icons_title,
+                s.cache_warm_title,
+                s.cache_system_lists_title,
+            ],
+            "cache clear storage snapshots icons warm up temp system lists",
+        ),
+        (
+            "hit-diagnostics",
+            SearchTarget::SystemSub(SystemSubPage::Diagnostics),
+            s.section_diagnostics,
+            &[
+                s.sys_diagnostics_nav_desc,
+                s.diag_hook_dll,
+                s.diag_com_handler,
+                s.diag_explorer_module,
+                s.diag_named_pipe,
+            ],
+            "diagnostics health check dll com handler win11 override explorer module named pipe",
+        ),
+        (
+            "hit-troubleshooting",
+            SearchTarget::Page(AppPage::System),
+            s.card_troubleshooting,
+            &[
                 s.trace_logging_title,
+                s.hook_log_file_title,
                 s.reset_prefs_title,
             ],
-            "cache clear snapshots icons troubleshooting debug trace log reset preferences",
+            "troubleshooting debug trace log file open clear reset preferences defaults",
         ),
         (
             "hit-updates",
@@ -1684,6 +1754,7 @@ fn render_main_pane(
         AppPage::Appearance => app.appearance_subpage.map(ActiveSubPage::Appearance),
         AppPage::MenuTools => app.menu_tools_subpage.map(ActiveSubPage::MenuTools),
         AppPage::GoTo => app.go_to_subpage.map(ActiveSubPage::GoTo),
+        AppPage::System => app.system_subpage.map(ActiveSubPage::System),
         _ => None,
     };
     let s = app.language.strings();
@@ -1694,7 +1765,7 @@ fn render_main_pane(
             HeroButton::new("refresh-diagnostics")
                 .sm()
                 .outline()
-                .icon(IconName::RefreshCw)
+                .icon(icons::solar_linear_icon("refresh"))
                 .label(s.refresh)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.refresh_diagnostics(cx);
@@ -1731,7 +1802,7 @@ fn render_main_pane(
         AppPage::MenuTools => render_menu_tools_page(app, window, cx),
         AppPage::GoTo => render_go_to_page(app, window, cx),
         AppPage::Extensions => render_extensions_page(app, window, cx),
-        AppPage::System => render_system_page(app, window, cx).into_any_element(),
+        AppPage::System => render_system_page(app, window, cx),
         AppPage::Updates => render_updates_page(app, cx).into_any_element(),
     };
 
@@ -2488,6 +2559,37 @@ fn nav_setting_row(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    nav_setting_row_styled(
+        id,
+        icon_slug,
+        accent,
+        title,
+        description,
+        trailing,
+        round_top,
+        round_bottom,
+        false,
+        on_click,
+        window,
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn nav_setting_row_styled(
+    id: impl Into<ElementId>,
+    icon_slug: &'static str,
+    accent: bool,
+    title: &'static str,
+    description: impl Into<SharedString>,
+    trailing: Option<AnyElement>,
+    round_top: bool,
+    round_bottom: bool,
+    compact: bool,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let id = id.into();
     let (tokens, focus_ring_enabled, rtl) = {
         let theme = cx.theme();
@@ -2531,7 +2633,8 @@ fn nav_setting_row(
         .justify_between()
         .gap_3()
         .px_4()
-        .py_3()
+        .when(compact, |this| this.py_2())
+        .when(!compact, |this| this.py_3())
         .bg(bg)
         .when(round_top, |this| {
             this.rounded_tl(card_radius).rounded_tr(card_radius)
@@ -4976,12 +5079,19 @@ fn optional_icon_setting_row(
                                 .child(crate::i18n::rtl_paragraph(title, rtl)),
                         )
                         .when(!description.is_empty(), |this| {
+                            let use_rtl_wrap = rtl && has_rtl_script(&description);
                             this.child(
                                 div()
                                     .w_full()
                                     .text_xs()
                                     .text_color(hero.muted)
-                                    .child(crate::i18n::rtl_paragraph(description, rtl)),
+                                    .when(rtl, |d| d.text_right())
+                                    .child(if use_rtl_wrap {
+                                        crate::i18n::rtl_paragraph(description, true)
+                                            .into_any_element()
+                                    } else {
+                                        SharedString::from(description).into_any_element()
+                                    }),
                             )
                         }),
                 ),
@@ -7865,233 +7975,477 @@ fn render_updates_page(app: &LynxMenuApp, cx: &mut Context<LynxMenuApp>) -> impl
         .child(render_updates_card(app, rtl, cx))
 }
 
+/// One-look live health summary for the per-user shell hook.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SystemHookHealth {
+    Active,
+    Waiting,
+    Mismatch,
+    Paused,
+    NotInstalled,
+}
+
+impl SystemHookHealth {
+    fn from_state(
+        installed: bool,
+        enabled: bool,
+        registered_path_matches: bool,
+        explorer_hook_loaded: bool,
+    ) -> Self {
+        if !installed {
+            Self::NotInstalled
+        } else if !registered_path_matches {
+            Self::Mismatch
+        } else if !enabled {
+            Self::Paused
+        } else if explorer_hook_loaded {
+            Self::Active
+        } else {
+            Self::Waiting
+        }
+    }
+
+    fn chip_label(self, s: &'static Strings) -> &'static str {
+        match self {
+            Self::Active => s.tray_active,
+            Self::Waiting => s.sys_status_waiting,
+            Self::Mismatch => s.sys_status_mismatch,
+            Self::Paused => s.tray_paused,
+            Self::NotInstalled => s.status_not_installed,
+        }
+    }
+
+    fn chip_color(self) -> HeroChipColor {
+        match self {
+            Self::Active => HeroChipColor::Success,
+            Self::Waiting => HeroChipColor::Accent,
+            Self::Mismatch => HeroChipColor::Warning,
+            Self::Paused | Self::NotInstalled => HeroChipColor::Default,
+        }
+    }
+
+    fn dot_color(self, hero: &HeroTokens) -> Hsla {
+        match self {
+            Self::Active => hero.success,
+            Self::Waiting => hero.accent,
+            Self::Mismatch => hero.warning,
+            Self::Paused | Self::NotInstalled => hero.muted,
+        }
+    }
+
+    fn icon_slug(self) -> &'static str {
+        match self {
+            Self::Active => "monitor-check",
+            Self::Mismatch => "danger-circle",
+            Self::Waiting | Self::Paused | Self::NotInstalled => "monitor-cog",
+        }
+    }
+
+    fn badge_colors(self, hero: &HeroTokens, is_dark: bool) -> (Hsla, Hsla) {
+        match self {
+            Self::Active => (hero.success_soft, hero.success_soft_foreground),
+            Self::Waiting => (hero.accent_soft, hero.accent),
+            Self::Mismatch => (hero.warning_soft, hero.warning_soft_foreground),
+            Self::Paused | Self::NotInstalled => (
+                hero.default.opacity(if is_dark { 0.55 } else { 0.65 }),
+                hero.muted,
+            ),
+        }
+    }
+
+    fn diag_summary(self, hook_dll_exists: bool, s: &'static Strings) -> (&'static str, bool) {
+        if !hook_dll_exists || self == Self::Mismatch {
+            (s.sys_diag_attention, true)
+        } else {
+            match self {
+                Self::Active => (s.sys_diag_healthy, false),
+                Self::Waiting => (s.sys_status_waiting, false),
+                Self::Paused => (s.tray_paused, false),
+                Self::NotInstalled => (s.status_not_installed, false),
+                Self::Mismatch => (s.sys_diag_attention, true),
+            }
+        }
+    }
+}
+
 fn render_system_page(
     app: &LynxMenuApp,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<LynxMenuApp>,
-) -> impl IntoElement {
+) -> AnyElement {
+    match app.system_subpage {
+        None => render_system_root(app, window, cx),
+        Some(SystemSubPage::Cache) => render_system_cache_subpage(app, cx),
+        Some(SystemSubPage::Diagnostics) => render_system_diagnostics_subpage(app, cx),
+    }
+}
+
+fn render_system_alerts(
+    app: &LynxMenuApp,
+    card_alpha: f32,
+    cx: &Context<LynxMenuApp>,
+) -> Vec<AnyElement> {
+    let s = app.language.strings();
+    let diag = &app.diagnostics;
+    let mut alerts = Vec::new();
+
+    if app.installed && !diag.registered_path_matches {
+        alerts.push(
+            HeroAlert::warning("dll-path-mismatch", s.dll_mismatch_body)
+                .title(s.dll_mismatch_title)
+                .icon(icons::solar_linear_icon("danger-circle"))
+                .surface_opacity(card_alpha)
+                .action(
+                    HeroButton::new("alert-reinstall-hook")
+                        .primary()
+                        .sm()
+                        .icon(icons::solar_linear_icon("bolt"))
+                        .label(s.reinstall_hook)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.install_hook(Some(window), cx);
+                        })),
+                )
+                .into_any_element(),
+        );
+    }
+
+    if app.installed && app.enabled && !diag.explorer_hook_loaded {
+        alerts.push(
+            HeroAlert::accent("explorer-not-loaded", s.waiting_explorer_body)
+                .title(s.waiting_explorer_title)
+                .icon(icons::solar_linear_icon("monitor-cog"))
+                .surface_opacity(card_alpha)
+                .action(
+                    HeroButton::new("alert-reattach-explorer")
+                        .outline()
+                        .sm()
+                        .icon(icons::solar_linear_icon("link-minimalistic-2"))
+                        .label(s.reattach_explorer)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.reattach_explorer(window, cx);
+                        })),
+                )
+                .into_any_element(),
+        );
+    }
+
+    if let Some(err) = app.hook_error.clone() {
+        alerts.push(
+            HeroAlert::danger("system-hook-error", err)
+                .title(s.action_failed_title)
+                .icon(icons::solar_linear_icon("danger-circle"))
+                .surface_opacity(card_alpha)
+                .on_close(cx.listener(|this, _, _, cx| {
+                    this.hook_error = None;
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
+    }
+
+    alerts
+}
+
+fn render_system_root(
+    app: &LynxMenuApp,
+    window: &mut Window,
+    cx: &mut Context<LynxMenuApp>,
+) -> AnyElement {
     let lang = app.language;
     let s = lang.strings();
     let rtl = app.is_rtl();
     let card_alpha = card_surface_alpha(cx.theme(), app.window_opacity);
-    let cache_section = render_cache_section(app, card_alpha, rtl, cx).into_any_element();
-    let theme = cx.theme();
     let diag = &app.diagnostics;
-    let hero = HeroTokens::for_theme(theme);
+    let health = SystemHookHealth::from_state(
+        app.installed,
+        app.enabled,
+        diag.registered_path_matches,
+        diag.explorer_hook_loaded,
+    );
 
-    let dll_path_str = diag.hook_dll_path.display().to_string();
-    let dll_status = if diag.hook_dll_exists {
-        lang.fmt_found_path(&dll_path_str)
+    let total_cache_bytes = app.cache_sizes.total_bytes();
+    let cache_summary = if total_cache_bytes > 0 {
+        format_bytes(total_cache_bytes)
     } else {
-        lang.fmt_missing_path(&dll_path_str)
+        s.cache_empty.to_string()
     };
-    let handler_status = match diag.registered_dll_path.as_deref() {
-        Some(path) if diag.registered_path_matches => lang.fmt_registered_path(path),
-        Some(path) => lang.fmt_mismatch_path(path),
-        None => s.diag_not_registered.to_string(),
-    };
-    let win11_status = if diag.win11_override_active {
-        s.diag_win11_active.to_string()
-    } else {
-        s.diag_win11_inactive.to_string()
-    };
-    let explorer_status = if diag.explorer_hook_loaded {
-        s.diag_explorer_loaded.to_string()
-    } else if app.installed && app.enabled {
-        s.diag_explorer_pending.to_string()
-    } else {
-        s.diag_explorer_not_loaded.to_string()
-    };
+    let (diag_label, diag_attention) = health.diag_summary(diag.hook_dll_exists, s);
     let log_summary = match diag.debug_log_bytes {
         Some(bytes) if bytes > 0 => lang.fmt_log_size(&format_bytes(bytes)),
         _ => lang.fmt_log_empty(),
     };
 
-    let entity_uninstall = cx.entity().clone();
+    let alerts = render_system_alerts(app, card_alpha, cx);
+    let cache_nav = {
+        let hero = HeroTokens::for_theme(cx.theme());
+        let trailing = div()
+            .text_xs()
+            .text_color(hero.muted)
+            .child(rtl_safe_text(cache_summary, rtl))
+            .into_any_element();
+        let on_open = cx.listener(|this, _, window, cx| {
+            this.select_system_subpage(Some(SystemSubPage::Cache), window, cx);
+        });
+        nav_setting_row_styled(
+            "nav-system-cache",
+            SystemSubPage::Cache.solar_icon_slug(),
+            false,
+            s.card_cache,
+            s.sys_cache_nav_desc,
+            Some(trailing),
+            true,
+            false,
+            true,
+            on_open,
+            window,
+            cx,
+        )
+    };
+    let diag_nav = {
+        let hero = HeroTokens::for_theme(cx.theme());
+        let dot_color = if diag_attention {
+            hero.warning
+        } else {
+            health.dot_color(&hero)
+        };
+        let label_color = if diag_attention {
+            hero.warning_soft_foreground
+        } else {
+            hero.muted
+        };
+        let trailing = h_flex()
+            .flex_row_dir(cx)
+            .items_center()
+            .gap_1p5()
+            .child(div().size_2().rounded_full().bg(dot_color).flex_shrink_0())
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(label_color)
+                    .child(crate::i18n::rtl_text(diag_label, rtl)),
+            )
+            .into_any_element();
+        let on_open = cx.listener(|this, _, window, cx| {
+            this.select_system_subpage(Some(SystemSubPage::Diagnostics), window, cx);
+        });
+        nav_setting_row_styled(
+            "nav-system-diagnostics",
+            SystemSubPage::Diagnostics.solar_icon_slug(),
+            false,
+            s.section_diagnostics,
+            s.sys_diagnostics_nav_desc,
+            Some(trailing),
+            false,
+            true,
+            true,
+            on_open,
+            window,
+            cx,
+        )
+    };
+
+    let theme = cx.theme();
+    let hero = HeroTokens::for_theme(theme);
+    let (badge_bg, badge_fg) = health.badge_colors(&hero, theme.is_dark());
+    let status_chip = HeroChip::new(health.chip_label(s))
+        .color(health.chip_color())
+        .variant(HeroChipVariant::Soft)
+        .dot(health.dot_color(&hero))
+        .sm();
+
     let entity_restart = cx.entity().clone();
+    let entity_uninstall = cx.entity().clone();
     let entity_reset = cx.entity().clone();
 
-    v_flex()
+    let hook_status_row = h_flex()
         .w_full()
-        .gap_6()
-        .when(app.installed && !diag.registered_path_matches, |this| {
-            this.child(
-                HeroAlert::warning("dll-path-mismatch", s.dll_mismatch_body)
-                    .title(s.dll_mismatch_title)
-                    .surface_opacity(card_alpha),
-            )
-        })
-        .when(
-            app.installed && app.enabled && !diag.explorer_hook_loaded,
-            |this| {
-                this.child(
-                    HeroAlert::accent("explorer-not-loaded", s.waiting_explorer_body)
-                        .title(s.waiting_explorer_title)
-                        .surface_opacity(card_alpha),
+        .justify_between()
+        .items_center()
+        .gap_4()
+        .when(rtl, |this| this.flex_row_reverse())
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_3()
+                .when(rtl, |this| this.flex_row_reverse())
+                .child(
+                    div()
+                        .size(px(34.))
+                        .flex_shrink_0()
+                        .rounded(hero.radius.lg)
+                        .bg(badge_bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            icons::solar_linear_icon(health.icon_slug())
+                                .size(px(17.))
+                                .text_color(badge_fg),
+                        ),
                 )
-            },
-        )
-        .when_some(app.hook_error.clone(), |this, err| {
-            this.child(
-                HeroAlert::danger("system-hook-error", err)
-                    .title(s.action_failed_title)
-                    .surface_opacity(card_alpha)
-                    .on_close(cx.listener(|this, _, _, cx| {
-                        this.hook_error = None;
-                        cx.notify();
-                    })),
-            )
-        })
-        .child(settings_card(
-            s.card_shell_hook,
-            vec![
-                v_flex()
-                    .w_full()
-                    .gap_3()
-                    .when(rtl, |this| this.items_end())
-                    .child(
-                        v_flex()
-                            .gap_0p5()
-                            .when(rtl, |this| this.items_end().text_right())
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_medium()
-                                    .text_color(hero.foreground)
-                                    .child(s.per_user_reg_title),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(hero.muted)
-                                    .child(s.per_user_reg_desc),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .when(rtl, |this| this.flex_row_reverse())
-                            .when(!app.installed || !diag.registered_path_matches, |this| {
-                                this.child(
-                                    HeroButton::new("install-hook")
-                                        .primary()
-                                        .sm()
-                                        .icon(IconName::PlugZap)
-                                        .label(if app.installed {
-                                            s.reinstall_hook
-                                        } else {
-                                            s.install_hook
-                                        })
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.install_hook(Some(window), cx);
-                                        })),
-                                )
-                            })
-                            .when(app.installed, |this| {
-                                this.child(
-                                    HeroButton::new("reattach-explorer")
-                                        .outline()
-                                        .sm()
-                                        .icon(IconName::Plug)
-                                        .label(s.reattach_explorer)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.reattach_explorer(window, cx);
-                                        })),
-                                )
-                            })
-                            .child(
-                                HeroButton::new("restart-explorer")
-                                    .outline()
-                                    .sm()
-                                    .icon(IconName::RefreshCw)
-                                    .loading(app.restarting_explorer)
-                                    .label(if app.restarting_explorer {
-                                        s.restarting_explorer
-                                    } else {
-                                        s.restart_explorer_ellipsis
-                                    })
-                                    .on_click(move |_, window, cx| {
-                                        let entity = entity_restart.clone();
-                                        window.open_alert_dialog(cx, move |alert, _, cx| {
-                                            let entity = entity.clone();
-                                            alert
-                                                .centered()
-                                                .bg(HeroTokens::for_theme(cx.theme()).overlay)
-                                                .title(s.restart_explorer_confirm_title)
-                                                .description(s.restart_explorer_confirm_body)
-                                                .confirm()
-                                                .ok_text(s.restart_explorer_confirm_ok)
-                                                .ok_variant(ButtonVariant::Primary)
-                                                .on_ok(move |_, window, cx| {
-                                                    entity.update(cx, |this, cx| {
-                                                        this.restart_explorer(Some(window), cx);
-                                                    });
-                                                    true
-                                                })
-                                        });
-                                    }),
-                            )
-                            .when(app.installed, |this| {
-                                this.child(
-                                    HeroButton::new("uninstall-hook")
-                                        .danger()
-                                        .sm()
-                                        .icon(IconName::Trash)
-                                        .label(s.uninstall_hook_ellipsis)
-                                        .on_click(move |_, window, cx| {
-                                            let entity = entity_uninstall.clone();
-                                            window.open_alert_dialog(cx, move |alert, _, cx| {
-                                                let entity = entity.clone();
-                                                alert
-                                                    .centered()
-                                                    .bg(HeroTokens::for_theme(cx.theme()).overlay)
-                                                    .title(s.uninstall_confirm_title)
-                                                    .description(s.uninstall_confirm_body)
-                                                    .confirm()
-                                                    .ok_text(s.uninstall_confirm_ok)
-                                                    .ok_variant(ButtonVariant::Danger)
-                                                    .on_ok(move |_, window, cx| {
-                                                        entity.update(cx, |this, cx| {
-                                                            this.uninstall_hook(Some(window), cx);
-                                                        });
-                                                        true
-                                                    })
-                                            });
-                                        }),
-                                )
-                            }),
-                    )
-                    .into_any_element(),
-            ],
-            theme,
-            rtl,
-            app.window_opacity,
-        ))
-        .child(section_block(
-            s.section_diagnostics,
-            HeroDescriptionList::new()
-                .surface_opacity(card_alpha)
-                .label_width(rems(10.5).to_pixels(px(16.)))
-                .item(s.diag_hook_dll, mono_value("diag-dll", dll_status, theme))
-                .item(
-                    s.diag_com_handler,
-                    mono_value("diag-handler", handler_status, theme),
-                )
-                .item(s.diag_win11_override, win11_status)
-                .item(s.diag_explorer_module, explorer_status)
-                .item(
-                    s.diag_named_pipe,
-                    mono_value("diag-pipe", diag.pipe_name.to_string(), theme),
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .when(rtl, |this| this.items_end().text_right())
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(hero.foreground)
+                                .child(crate::i18n::rtl_paragraph(s.per_user_reg_title, rtl)),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .text_xs()
+                                .text_color(hero.muted)
+                                .child(crate::i18n::rtl_paragraph(s.per_user_reg_desc, rtl)),
+                        ),
                 ),
-            theme,
-            rtl,
-        ))
-        .child(cache_section)
-        .child(settings_card(
-            s.card_troubleshooting,
-            vec![
-                setting_row(
+        )
+        .child(status_chip);
+
+    let hook_actions_row = h_flex()
+        .w_full()
+        .flex_wrap()
+        .justify_between()
+        .items_center()
+        .gap_2()
+        .when(rtl, |this| this.flex_row_reverse())
+        .child(
+            h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .when(rtl, |this| this.flex_row_reverse())
+                .when(!app.installed || !diag.registered_path_matches, |this| {
+                    this.child(
+                        HeroButton::new("install-hook")
+                            .primary()
+                            .sm()
+                            .icon(icons::solar_linear_icon("bolt"))
+                            .label(if app.installed {
+                                s.reinstall_hook
+                            } else {
+                                s.install_hook
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.install_hook(Some(window), cx);
+                            })),
+                    )
+                })
+                .when(app.installed, |this| {
+                    this.child(
+                        HeroButton::new("reattach-explorer")
+                            .outline()
+                            .sm()
+                            .icon(icons::solar_linear_icon("link-minimalistic-2"))
+                            .label(s.reattach_explorer)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.reattach_explorer(window, cx);
+                            })),
+                    )
+                })
+                .child(
+                    HeroButton::new("restart-explorer")
+                        .outline()
+                        .sm()
+                        .icon(icons::solar_linear_icon("refresh"))
+                        .loading(app.restarting_explorer)
+                        .label(if app.restarting_explorer {
+                            s.restarting_explorer
+                        } else {
+                            s.restart_explorer_ellipsis
+                        })
+                        .on_click(move |_, window, cx| {
+                            let entity = entity_restart.clone();
+                            let focus_entity = entity_restart.clone();
+                            HeroAlertDialog::warning(
+                                "restart-explorer-dialog",
+                                s.restart_explorer_confirm_title,
+                                s.restart_explorer_confirm_body,
+                            )
+                            .icon(icons::solar_linear_icon("refresh"))
+                            .cancel_label(s.extra_go_to_cancel)
+                            .confirm_label(s.restart_explorer_confirm_ok)
+                            .on_confirm(move |window, cx| {
+                                entity.update(cx, |this, cx| {
+                                    this.restart_explorer(Some(window), cx);
+                                });
+                            })
+                            .on_close(move |window, cx| {
+                                focus_entity.update(cx, |this, cx| {
+                                    this.focus_handle.focus(window, cx);
+                                });
+                            })
+                            .open(window, cx);
+                        }),
+                ),
+        )
+        .when(app.installed, |this| {
+            this.child(
+                HeroButton::new("uninstall-hook")
+                    .danger_soft()
+                    .sm()
+                    .icon(icons::solar_linear_icon("trash-bin-minimalistic"))
+                    .label(s.uninstall_hook_ellipsis)
+                    .on_click(move |_, window, cx| {
+                        let entity = entity_uninstall.clone();
+                        let focus_entity = entity_uninstall.clone();
+                        HeroAlertDialog::danger(
+                            "uninstall-hook-dialog",
+                            s.uninstall_confirm_title,
+                            s.uninstall_confirm_body,
+                        )
+                        .icon(icons::solar_linear_icon("trash-bin-minimalistic"))
+                        .cancel_label(s.extra_go_to_cancel)
+                        .confirm_label(s.uninstall_confirm_ok)
+                        .on_confirm(move |window, cx| {
+                            entity.update(cx, |this, cx| {
+                                this.uninstall_hook(Some(window), cx);
+                            });
+                        })
+                        .on_close(move |window, cx| {
+                            focus_entity.update(cx, |this, cx| {
+                                this.focus_handle.focus(window, cx);
+                            });
+                        })
+                        .open(window, cx);
+                    }),
+            )
+        });
+
+    let shell_hook_card = section_block(
+        s.card_shell_hook,
+        HeroCard::new()
+            .surface_opacity(card_alpha)
+            .flush_row(div().w_full().px_4().py_2().child(hook_status_row))
+            .flush_row(div().w_full().px_4().py_2().child(hook_actions_row)),
+        theme,
+        rtl,
+    );
+
+    let maintenance_card = section_block(
+        s.sys_section_maintenance,
+        HeroCard::new()
+            .surface_opacity(card_alpha)
+            .flush_row(cache_nav)
+            .flush_row(diag_nav),
+        theme,
+        rtl,
+    );
+
+    let troubleshooting_card = section_block(
+        s.card_troubleshooting,
+        HeroCard::new()
+            .surface_opacity(card_alpha)
+            .flush_row(
+                div().w_full().px_4().py_2().child(icon_setting_row(
+                    "programming",
                     s.trace_logging_title,
                     s.trace_logging_desc,
                     HeroSwitch::new("debug-logging")
@@ -8101,9 +8455,12 @@ fn render_system_page(
                         })),
                     theme,
                     rtl,
-                )
-                .into_any_element(),
-                setting_row_owned(
+                )),
+            )
+            .flush_row(
+                div().w_full().px_4().py_2().child(hero_setting_row_owned(
+                    icons::solar_linear_icon("document-text"),
+                    false,
                     s.hook_log_file_title,
                     log_summary,
                     h_flex()
@@ -8113,7 +8470,7 @@ fn render_system_page(
                             HeroButton::new("open-debug-log")
                                 .outline()
                                 .sm()
-                                .icon(IconName::ExternalLink)
+                                .icon(icons::solar_linear_icon("square-top-down"))
                                 .label(s.open_log)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_debug_log(window, cx);
@@ -8131,45 +8488,418 @@ fn render_system_page(
                         ),
                     theme,
                     rtl,
-                )
-                .into_any_element(),
-                setting_row(
+                )),
+            )
+            .flush_row(
+                div().w_full().px_4().py_2().child(icon_setting_row(
+                    "undo-left-round",
                     s.reset_prefs_title,
                     s.reset_prefs_desc,
                     HeroButton::new("reset-preferences")
                         .outline()
                         .sm()
-                        .icon(IconName::RotateCcw)
                         .label(s.reset_ellipsis)
                         .on_click(move |_, window, cx| {
                             let entity = entity_reset.clone();
-                            window.open_alert_dialog(cx, move |alert, _, cx| {
-                                let entity = entity.clone();
-                                alert
-                                    .centered()
-                                    .bg(HeroTokens::for_theme(cx.theme()).overlay)
-                                    .title(s.reset_confirm_title)
-                                    .description(s.reset_confirm_body)
-                                    .confirm()
-                                    .ok_text(s.reset_confirm_ok)
-                                    .ok_variant(ButtonVariant::Danger)
-                                    .on_ok(move |_, window, cx| {
-                                        entity.update(cx, |this, cx| {
-                                            this.reset_preferences(window, cx);
-                                        });
-                                        true
-                                    })
-                            });
+                            let focus_entity = entity_reset.clone();
+                            HeroAlertDialog::danger(
+                                "reset-preferences-dialog",
+                                s.reset_confirm_title,
+                                s.reset_confirm_body,
+                            )
+                            .icon(icons::solar_linear_icon("undo-left-round"))
+                            .cancel_label(s.extra_go_to_cancel)
+                            .confirm_label(s.reset_confirm_ok)
+                            .on_confirm(move |window, cx| {
+                                entity.update(cx, |this, cx| {
+                                    this.reset_preferences(window, cx);
+                                });
+                            })
+                            .on_close(move |window, cx| {
+                                focus_entity.update(cx, |this, cx| {
+                                    this.focus_handle.focus(window, cx);
+                                });
+                            })
+                            .open(window, cx);
                         }),
                     theme,
                     rtl,
+                )),
+            ),
+        theme,
+        rtl,
+    );
+
+    v_flex()
+        .w_full()
+        .gap_3()
+        .children(alerts)
+        .child(shell_hook_card)
+        .child(maintenance_card)
+        .child(troubleshooting_card)
+        .into_any_element()
+}
+
+fn render_system_cache_subpage(
+    app: &LynxMenuApp,
+    cx: &mut Context<LynxMenuApp>,
+) -> AnyElement {
+    let s = app.language.strings();
+    let rtl = app.is_rtl();
+    let theme = cx.theme();
+    let hero = HeroTokens::for_theme(theme);
+    let card_alpha = card_surface_alpha(theme, app.window_opacity);
+    let sel = app.cache_selection;
+    let sizes = app.cache_sizes;
+    let selected_count = sel.selected_count();
+    let all_selected = sel.all();
+    let some_selected = selected_count > 0 && !all_selected;
+    let total_bytes = sizes.total_bytes();
+    let total_label = if total_bytes > 0 {
+        format_bytes(total_bytes)
+    } else {
+        s.cache_empty.to_string()
+    };
+
+    let fmt_size = |bytes: u64| {
+        if bytes > 0 {
+            format_bytes(bytes)
+        } else {
+            s.cache_empty.to_string()
+        }
+    };
+
+    #[derive(Clone, Copy)]
+    enum CacheKind {
+        MenuSnapshots,
+        Learned,
+        Icons,
+        WarmFiles,
+        SystemLists,
+    }
+
+    let items = [
+        (
+            CacheKind::MenuSnapshots,
+            "cache-menu-snapshots",
+            s.cache_menu_snapshots_title,
+            s.cache_menu_snapshots_desc,
+            sel.menu_snapshots,
+            fmt_size(sizes.menu_snapshots),
+        ),
+        (
+            CacheKind::Learned,
+            "cache-learned",
+            s.cache_learned_title,
+            s.cache_learned_desc,
+            sel.learned,
+            fmt_size(sizes.learned),
+        ),
+        (
+            CacheKind::Icons,
+            "cache-icons",
+            s.cache_icons_title,
+            s.cache_icons_desc,
+            sel.icons,
+            fmt_size(sizes.icons),
+        ),
+        (
+            CacheKind::WarmFiles,
+            "cache-warm-files",
+            s.cache_warm_title,
+            s.cache_warm_desc,
+            sel.warm_files,
+            fmt_size(sizes.warm_files),
+        ),
+        (
+            CacheKind::SystemLists,
+            "cache-system-lists",
+            s.cache_system_lists_title,
+            s.cache_system_lists_desc,
+            sel.system_lists,
+            s.cache_in_memory.to_string(),
+        ),
+    ];
+
+    let single_selection = |kind: CacheKind| match kind {
+        CacheKind::MenuSnapshots => crate::CacheSelection {
+            menu_snapshots: true,
+            ..Default::default()
+        },
+        CacheKind::Learned => crate::CacheSelection {
+            learned: true,
+            ..Default::default()
+        },
+        CacheKind::Icons => crate::CacheSelection {
+            icons: true,
+            ..Default::default()
+        },
+        CacheKind::WarmFiles => crate::CacheSelection {
+            warm_files: true,
+            ..Default::default()
+        },
+        CacheKind::SystemLists => crate::CacheSelection {
+            system_lists: true,
+            ..Default::default()
+        },
+    };
+
+    let header_row = h_flex()
+        .w_full()
+        .justify_between()
+        .items_center()
+        .gap_3()
+        .when(rtl, |r| r.flex_row_reverse())
+        .child(
+            HeroCheckbox::new("cache-select-all")
+                .checked(all_selected)
+                .indeterminate(some_selected)
+                .label(s.cache_select_all)
+                .on_change(cx.listener(move |this, _, _, cx| {
+                    this.cache_selection.set_all(!all_selected);
+                    cx.notify();
+                })),
+        )
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .when(rtl, |r| r.flex_row_reverse())
+                .when(selected_count > 0, |r| {
+                    r.child(
+                        HeroChip::new(format!(
+                            "{selected_count}/{}",
+                            crate::CacheSelection::TOTAL_KINDS
+                        ))
+                        .color(HeroChipColor::Accent)
+                        .variant(HeroChipVariant::Soft)
+                        .sm(),
+                    )
+                })
+                .child(
+                    div()
+                        .text_xs()
+                        .font_medium()
+                        .text_color(hero.muted)
+                        .child(rtl_safe_text(total_label, rtl)),
+                ),
+        );
+
+    let mut card = HeroCard::new()
+        .surface_opacity(card_alpha)
+        .row(header_row);
+
+    for (kind, id, title, desc, checked, size_label) in items {
+        let one_sel = single_selection(kind);
+        let clear_tip = format!("{} · {}", s.cache_clear_one, title);
+        let row = h_flex()
+            .w_full()
+            .justify_between()
+            .items_center()
+            .gap_3()
+            .when(rtl, |r| r.flex_row_reverse())
+            .child(
+                div().flex_1().min_w_0().child(
+                    HeroCheckbox::new(id)
+                        .checked(checked)
+                        .label(title)
+                        .description(desc)
+                        .on_change(cx.listener(move |this, next, _, cx| {
+                            match kind {
+                                CacheKind::MenuSnapshots => {
+                                    this.cache_selection.menu_snapshots = *next
+                                }
+                                CacheKind::Learned => this.cache_selection.learned = *next,
+                                CacheKind::Icons => this.cache_selection.icons = *next,
+                                CacheKind::WarmFiles => this.cache_selection.warm_files = *next,
+                                CacheKind::SystemLists => this.cache_selection.system_lists = *next,
+                            }
+                            cx.notify();
+                        })),
+                ),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_2()
+                    .when(rtl, |r| r.flex_row_reverse())
+                    .child(
+                        div()
+                            .min_w(px(68.))
+                            .text_xs()
+                            .text_color(hero.muted)
+                            .when(rtl, |d| d.text_left())
+                            .when(!rtl, |d| d.text_right())
+                            .child(rtl_safe_text(size_label, rtl)),
+                    )
+                    .child(
+                        HeroButton::new(SharedString::from(format!("cache-clear-{id}")))
+                            .ghost()
+                            .sm()
+                            .icon_only()
+                            .icon(icons::solar_linear_icon("trash-bin-minimalistic"))
+                            .accessibility_label(clear_tip.clone())
+                            .tooltip(clear_tip)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.clear_caches(one_sel, window, cx);
+                            })),
+                    ),
+            );
+        card = card.row(row);
+    }
+
+    let footer = h_flex()
+        .w_full()
+        .flex_wrap()
+        .justify_between()
+        .items_center()
+        .gap_3()
+        .when(rtl, |r| r.flex_row_reverse())
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(180.))
+                .text_xs()
+                .text_color(hero.muted)
+                .when(rtl, |d| d.text_right())
+                .child(crate::i18n::rtl_paragraph(s.cache_hint, rtl)),
+        )
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .when(rtl, |r| r.flex_row_reverse())
+                .child(
+                    HeroButton::new("clear-selected-caches")
+                        .outline()
+                        .sm()
+                        .label(s.cache_clear_selected)
+                        .disabled(!sel.any())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.clear_caches(sel, window, cx);
+                        })),
                 )
-                .into_any_element(),
-            ],
-            theme,
-            rtl,
-            app.window_opacity,
-        ))
+                .child(
+                    HeroButton::new("clear-all-caches")
+                        .danger_soft()
+                        .sm()
+                        .icon(icons::solar_linear_icon("trash-bin-minimalistic"))
+                        .label(s.cache_clear_all)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.clear_caches(crate::CacheSelection::ALL, window, cx);
+                        })),
+                ),
+        );
+
+    card.footer(footer).into_any_element()
+}
+
+fn diag_status_value(dot_color: Hsla, text: AnyElement, rtl: bool) -> AnyElement {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap_2()
+        .when(rtl, |r| r.flex_row_reverse())
+        .child(div().size_2().rounded_full().bg(dot_color).flex_shrink_0())
+        .child(div().flex_1().min_w_0().child(text))
+        .into_any_element()
+}
+
+fn render_system_diagnostics_subpage(
+    app: &LynxMenuApp,
+    cx: &Context<LynxMenuApp>,
+) -> AnyElement {
+    let lang = app.language;
+    let s = lang.strings();
+    let rtl = app.is_rtl();
+    let theme = cx.theme();
+    let hero = HeroTokens::for_theme(theme);
+    let card_alpha = card_surface_alpha(theme, app.window_opacity);
+    let diag = &app.diagnostics;
+
+    let dll_path_str = diag.hook_dll_path.display().to_string();
+    let (dll_dot, dll_status) = if diag.hook_dll_exists {
+        (hero.success, lang.fmt_found_path(&dll_path_str))
+    } else {
+        (hero.danger, lang.fmt_missing_path(&dll_path_str))
+    };
+    let (handler_dot, handler_status) = match diag.registered_dll_path.as_deref() {
+        Some(path) if diag.registered_path_matches => (hero.success, lang.fmt_registered_path(path)),
+        Some(path) => (hero.warning, lang.fmt_mismatch_path(path)),
+        None => (hero.muted, s.diag_not_registered.to_string()),
+    };
+    let (win11_dot, win11_status) = if diag.win11_override_active {
+        (hero.accent, s.diag_win11_active)
+    } else {
+        (hero.muted, s.diag_win11_inactive)
+    };
+    let (explorer_dot, explorer_status) = if diag.explorer_hook_loaded {
+        (hero.success, s.diag_explorer_loaded)
+    } else if app.installed && app.enabled {
+        (hero.accent, s.diag_explorer_pending)
+    } else {
+        (hero.muted, s.diag_explorer_not_loaded)
+    };
+
+    let alerts = render_system_alerts(app, card_alpha, cx);
+    let list = HeroDescriptionList::new()
+        .surface_opacity(card_alpha)
+        .label_width(rems(10.5).to_pixels(px(16.)))
+        .item(
+            s.diag_hook_dll,
+            diag_status_value(dll_dot, mono_value("diag-dll", dll_status, theme, rtl), rtl),
+        )
+        .item(
+            s.diag_com_handler,
+            diag_status_value(
+                handler_dot,
+                mono_value("diag-handler", handler_status, theme, rtl),
+                rtl,
+            ),
+        )
+        .item(
+            s.diag_explorer_module,
+            diag_status_value(
+                explorer_dot,
+                div()
+                    .w_full()
+                    .text_xs()
+                    .text_color(hero.foreground)
+                    .when(rtl, |d| d.text_right())
+                    .child(crate::i18n::rtl_paragraph(explorer_status, rtl))
+                    .into_any_element(),
+                rtl,
+            ),
+        )
+        .item(
+            s.diag_win11_override,
+            diag_status_value(
+                win11_dot,
+                div()
+                    .w_full()
+                    .text_xs()
+                    .text_color(hero.foreground)
+                    .when(rtl, |d| d.text_right())
+                    .child(crate::i18n::rtl_paragraph(win11_status, rtl))
+                    .into_any_element(),
+                rtl,
+            ),
+        )
+        .item(
+            s.diag_named_pipe,
+            mono_value("diag-pipe", diag.pipe_name.to_string(), theme, rtl),
+        );
+
+    v_flex()
+        .w_full()
+        .gap_5()
+        .children(alerts)
+        .child(list)
+        .into_any_element()
 }
 
 fn render_updates_card(
@@ -9075,12 +9805,19 @@ fn hero_setting_row_owned(
                                 .child(crate::i18n::rtl_paragraph(title, rtl)),
                         )
                         .when(!description.is_empty(), |this| {
+                            let use_rtl_wrap = rtl && has_rtl_script(&description);
                             this.child(
                                 div()
                                     .w_full()
                                     .text_xs()
                                     .text_color(hero.muted)
-                                    .child(crate::i18n::rtl_paragraph(description, rtl)),
+                                    .when(rtl, |d| d.text_right())
+                                    .child(if use_rtl_wrap {
+                                        crate::i18n::rtl_paragraph(description, true)
+                                            .into_any_element()
+                                    } else {
+                                        SharedString::from(description).into_any_element()
+                                    }),
                             )
                         }),
                 ),
@@ -9176,19 +9913,33 @@ fn combo_hint(
         )
 }
 
-fn mono_value(id: &'static str, value: String, theme: &Theme) -> AnyElement {
+/// Applies RLE BiDi shaping only when `rtl` is enabled and `text` actually contains RTL script,
+/// preventing pure-Latin values like `"32.6 KB"` or file paths from visually reversing.
+fn rtl_safe_text(text: impl Into<SharedString>, rtl: bool) -> SharedString {
+    let text = text.into();
+    if rtl && has_rtl_script(text.as_ref()) {
+        crate::i18n::rtl_text(text, true)
+    } else {
+        text
+    }
+}
+
+fn mono_value(id: &'static str, value: String, theme: &Theme, rtl: bool) -> AnyElement {
     let hero = HeroTokens::for_theme(theme);
-    let text = SharedString::from(value);
-    let tooltip_text = text.clone();
+    let display = rtl_safe_text(value.clone(), rtl);
+    let tooltip_text = SharedString::from(value);
     div()
         .id(id)
+        .w_full()
         .min_w_0()
         .truncate()
         .text_xs()
+        .line_height(relative(1.4))
         .font_family(theme.mono_font_family.clone())
         .text_color(hero.foreground)
-        .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
-        .child(text)
+        .when(rtl, |d| d.text_right())
+        .tooltip(move |window, cx| HeroTooltip::new(tooltip_text.clone()).build(window, cx))
+        .child(display)
         .into_any_element()
 }
 
@@ -9198,280 +9949,6 @@ fn format_elapsed_us(us: u64) -> String {
     } else {
         format!("{} ms", rounded_display_ms(us))
     }
-}
-
-fn render_cache_section(
-    app: &LynxMenuApp,
-    card_alpha: f32,
-    rtl: bool,
-    cx: &mut Context<LynxMenuApp>,
-) -> impl IntoElement {
-    let s = app.language.strings();
-    let theme = cx.theme();
-    let hero = HeroTokens::for_theme(theme);
-    let card_bg = if theme.is_dark() {
-        hero.surface.opacity(card_alpha)
-    } else {
-        theme.popover.opacity(card_alpha)
-    };
-    let sel = app.cache_selection;
-    let sizes = app.cache_sizes;
-    let selected_count = sel.selected_count();
-    let all_selected = sel.all();
-    let some_selected = selected_count > 0 && !all_selected;
-    let total_bytes = sizes.total_bytes();
-    let total_label = if total_bytes > 0 {
-        format_bytes(total_bytes)
-    } else {
-        s.cache_empty.to_string()
-    };
-
-    let fmt_size = |bytes: u64| {
-        if bytes > 0 {
-            format_bytes(bytes)
-        } else {
-            s.cache_empty.to_string()
-        }
-    };
-
-    #[derive(Clone, Copy)]
-    enum CacheKind {
-        MenuSnapshots,
-        Learned,
-        Icons,
-        WarmFiles,
-        SystemLists,
-    }
-
-    let items = [
-        (
-            CacheKind::MenuSnapshots,
-            "cache-menu-snapshots",
-            s.cache_menu_snapshots_title,
-            s.cache_menu_snapshots_desc,
-            sel.menu_snapshots,
-            fmt_size(sizes.menu_snapshots),
-        ),
-        (
-            CacheKind::Learned,
-            "cache-learned",
-            s.cache_learned_title,
-            s.cache_learned_desc,
-            sel.learned,
-            fmt_size(sizes.learned),
-        ),
-        (
-            CacheKind::Icons,
-            "cache-icons",
-            s.cache_icons_title,
-            s.cache_icons_desc,
-            sel.icons,
-            fmt_size(sizes.icons),
-        ),
-        (
-            CacheKind::WarmFiles,
-            "cache-warm-files",
-            s.cache_warm_title,
-            s.cache_warm_desc,
-            sel.warm_files,
-            fmt_size(sizes.warm_files),
-        ),
-        (
-            CacheKind::SystemLists,
-            "cache-system-lists",
-            s.cache_system_lists_title,
-            s.cache_system_lists_desc,
-            sel.system_lists,
-            s.cache_in_memory.to_string(),
-        ),
-    ];
-
-    let single_selection = |kind: CacheKind| match kind {
-        CacheKind::MenuSnapshots => crate::CacheSelection {
-            menu_snapshots: true,
-            ..Default::default()
-        },
-        CacheKind::Learned => crate::CacheSelection {
-            learned: true,
-            ..Default::default()
-        },
-        CacheKind::Icons => crate::CacheSelection {
-            icons: true,
-            ..Default::default()
-        },
-        CacheKind::WarmFiles => crate::CacheSelection {
-            warm_files: true,
-            ..Default::default()
-        },
-        CacheKind::SystemLists => crate::CacheSelection {
-            system_lists: true,
-            ..Default::default()
-        },
-    };
-
-    let header = h_flex()
-        .w_full()
-        .px_4()
-        .py_3()
-        .justify_between()
-        .items_center()
-        .gap_3()
-        .when(rtl, |r| r.flex_row_reverse())
-        .child(
-            HeroCheckbox::new("cache-select-all")
-                .checked(all_selected)
-                .indeterminate(some_selected)
-                .label(s.cache_select_all)
-                .on_change(cx.listener(move |this, _, _, cx| {
-                    this.cache_selection.set_all(!all_selected);
-                    cx.notify();
-                })),
-        )
-        .child(
-            h_flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap_2()
-                .when(rtl, |r| r.flex_row_reverse())
-                .when(selected_count > 0, |r| {
-                    r.child(
-                        HeroChip::new(format!(
-                            "{selected_count}/{}",
-                            crate::CacheSelection::TOTAL_KINDS
-                        ))
-                        .color(HeroChipColor::Accent)
-                        .variant(HeroChipVariant::Soft)
-                        .sm(),
-                    )
-                })
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(hero.muted)
-                        .child(total_label),
-                ),
-        );
-
-    let mut rows = v_flex().w_full();
-    for (ix, (kind, id, title, desc, checked, size_label)) in items.into_iter().enumerate() {
-        let one_sel = single_selection(kind);
-        let row = h_flex()
-            .w_full()
-            .px_4()
-            .py_2p5()
-            .justify_between()
-            .items_center()
-            .gap_3()
-            .when(rtl, |r| r.flex_row_reverse())
-            .child(
-                div().flex_1().min_w_0().child(
-                    HeroCheckbox::new(id)
-                        .checked(checked)
-                        .label(title)
-                        .description(desc)
-                        .on_change(cx.listener(move |this, next, _, cx| {
-                            match kind {
-                                CacheKind::MenuSnapshots => {
-                                    this.cache_selection.menu_snapshots = *next
-                                }
-                                CacheKind::Learned => this.cache_selection.learned = *next,
-                                CacheKind::Icons => this.cache_selection.icons = *next,
-                                CacheKind::WarmFiles => this.cache_selection.warm_files = *next,
-                                CacheKind::SystemLists => this.cache_selection.system_lists = *next,
-                            }
-                            cx.notify();
-                        })),
-                ),
-            )
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap_2()
-                    .when(rtl, |r| r.flex_row_reverse())
-                    .child(
-                        div()
-                            .min_w(px(64.))
-                            .text_xs()
-                            .text_color(hero.muted)
-                            .when(rtl, |d| d.text_left())
-                            .when(!rtl, |d| d.text_right())
-                            .child(size_label),
-                    )
-                    .child(
-                        HeroButton::new(("cache-clear", ix))
-                            .ghost()
-                            .sm()
-                            .label(s.cache_clear_one)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.clear_caches(one_sel, window, cx);
-                            })),
-                    ),
-            );
-        if ix > 0 {
-            rows = rows.child(div().w_full().px_4().child(HeroSeparator::horizontal()));
-        }
-        rows = rows.child(row);
-    }
-
-    let footer = h_flex()
-        .w_full()
-        .px_4()
-        .py_3()
-        .flex_wrap()
-        .justify_between()
-        .items_center()
-        .gap_3()
-        .when(rtl, |r| r.flex_row_reverse())
-        .child(
-            div()
-                .text_xs()
-                .text_color(hero.muted)
-                .when(rtl, |d| d.text_right())
-                .child(s.cache_hint),
-        )
-        .child(
-            h_flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap_2()
-                .when(rtl, |r| r.flex_row_reverse())
-                .child(
-                    HeroButton::new("clear-selected-caches")
-                        .outline()
-                        .sm()
-                        .label(s.cache_clear_selected)
-                        .disabled(!sel.any())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.clear_caches(sel, window, cx);
-                        })),
-                )
-                .child(
-                    HeroButton::new("clear-all-caches")
-                        .danger_soft()
-                        .sm()
-                        .icon(IconName::Trash)
-                        .label(s.cache_clear_all)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.clear_caches(crate::CacheSelection::ALL, window, cx);
-                        })),
-                ),
-        );
-
-    let card = v_flex()
-        .w_full()
-        .rounded(px(crate::ui_tweaks::SETTINGS_CARD_RADIUS_PX))
-        .bg(card_bg)
-        .border_1()
-        .border_color(hero.border.opacity(crate::ui_tweaks::SETTINGS_BORDER_OPACITY))
-        .shadow(hero.surface_shadow())
-        .child(header)
-        .child(div().w_full().px_4().child(HeroSeparator::horizontal()))
-        .child(rows)
-        .child(div().w_full().px_4().child(HeroSeparator::horizontal()))
-        .child(footer);
-
-    section_block(s.card_cache, card, theme, rtl)
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -9890,6 +10367,60 @@ mod tests {
         assert_eq!(
             super::split_status_parts("Not installed", "Install hook"),
             ("Not installed", "Install hook")
+        );
+    }
+
+    #[test]
+    fn system_hook_health_and_search_deep_links_work() {
+        use super::{SearchTarget, SystemHookHealth, SystemSubPage};
+        use crate::i18n::Language;
+
+        assert_eq!(
+            SystemHookHealth::from_state(false, false, false, false),
+            SystemHookHealth::NotInstalled
+        );
+        assert_eq!(
+            SystemHookHealth::from_state(true, true, false, true),
+            SystemHookHealth::Mismatch
+        );
+        assert_eq!(
+            SystemHookHealth::from_state(true, false, true, true),
+            SystemHookHealth::Paused
+        );
+        assert_eq!(
+            SystemHookHealth::from_state(true, true, true, false),
+            SystemHookHealth::Waiting
+        );
+        assert_eq!(
+            SystemHookHealth::from_state(true, true, true, true),
+            SystemHookHealth::Active
+        );
+
+        let s = Language::English.strings();
+        assert_eq!(
+            SystemHookHealth::Active.diag_summary(true, s),
+            (s.sys_diag_healthy, false)
+        );
+        assert_eq!(
+            SystemHookHealth::Active.diag_summary(false, s),
+            (s.sys_diag_attention, true)
+        );
+        assert_eq!(
+            SystemHookHealth::Mismatch.diag_summary(true, s),
+            (s.sys_diag_attention, true)
+        );
+
+        let cache_hits = super::search_settings_entries("cache", Language::English);
+        assert!(
+            cache_hits
+                .iter()
+                .any(|h| h.target == SearchTarget::SystemSub(SystemSubPage::Cache))
+        );
+        let diag_hits = super::search_settings_entries("named pipe", Language::English);
+        assert!(
+            diag_hits
+                .iter()
+                .any(|h| h.target == SearchTarget::SystemSub(SystemSubPage::Diagnostics))
         );
     }
 }

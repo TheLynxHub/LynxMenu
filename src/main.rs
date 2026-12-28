@@ -531,6 +531,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) appearance_subpage: Option<ui::AppearanceSubPage>,
     pub(crate) menu_tools_subpage: Option<ui::MenuToolsSubPage>,
     pub(crate) go_to_subpage: Option<ui::GoToSubPage>,
+    pub(crate) system_subpage: Option<ui::SystemSubPage>,
     pub(crate) sidebar_collapsed: bool,
     pub(crate) sidebar_search_input: Entity<InputState>,
     pub(crate) sidebar_search_query: String,
@@ -1267,6 +1268,7 @@ impl LynxMenuApp {
             appearance_subpage: None,
             menu_tools_subpage: None,
             go_to_subpage: None,
+            system_subpage: None,
             sidebar_collapsed: false,
             sidebar_search_input,
             sidebar_search_query: String::new(),
@@ -1417,7 +1419,8 @@ impl LynxMenuApp {
     pub(crate) fn select_page(&mut self, page: ui::AppPage, cx: &mut Context<Self>) {
         let cleared_subpage = self.appearance_subpage.take().is_some()
             | self.menu_tools_subpage.take().is_some()
-            | self.go_to_subpage.take().is_some();
+            | self.go_to_subpage.take().is_some()
+            | self.system_subpage.take().is_some();
         self.go_to_adding_link = false;
         self.go_to_editing_idx = None;
         if self.active_page != page {
@@ -1451,6 +1454,7 @@ impl LynxMenuApp {
         self.appearance_subpage = subpage;
         self.menu_tools_subpage = None;
         self.go_to_subpage = None;
+        self.system_subpage = None;
         self.focus_handle.focus(window, cx);
         if page_changed {
             self.sync_profiling_state();
@@ -1472,6 +1476,7 @@ impl LynxMenuApp {
         self.menu_tools_subpage = subpage;
         self.appearance_subpage = None;
         self.go_to_subpage = None;
+        self.system_subpage = None;
         self.focus_handle.focus(window, cx);
         if page_changed {
             self.sync_profiling_state();
@@ -1493,8 +1498,35 @@ impl LynxMenuApp {
         self.go_to_subpage = subpage;
         self.appearance_subpage = None;
         self.menu_tools_subpage = None;
+        self.system_subpage = None;
         self.go_to_adding_link = false;
         self.go_to_editing_idx = None;
+        self.focus_handle.focus(window, cx);
+        if page_changed {
+            self.sync_profiling_state();
+        }
+        if page_changed || sub_changed {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn select_system_subpage(
+        &mut self,
+        subpage: Option<ui::SystemSubPage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let page_changed = self.active_page != ui::AppPage::System;
+        let sub_changed = self.system_subpage != subpage;
+        self.active_page = ui::AppPage::System;
+        self.system_subpage = subpage;
+        self.appearance_subpage = None;
+        self.menu_tools_subpage = None;
+        self.go_to_subpage = None;
+        if page_changed || sub_changed {
+            self.diagnostics = registry::collect_diagnostics();
+            self.cache_sizes = CacheSizes::collect();
+        }
         self.focus_handle.focus(window, cx);
         if page_changed {
             self.sync_profiling_state();
@@ -1517,6 +1549,10 @@ impl LynxMenuApp {
             self.go_to_subpage = None;
             self.go_to_adding_link = false;
             self.go_to_editing_idx = None;
+            self.focus_handle.focus(window, cx);
+            cx.notify();
+        } else if self.active_page == ui::AppPage::System && self.system_subpage.is_some() {
+            self.system_subpage = None;
             self.focus_handle.focus(window, cx);
             cx.notify();
         }
@@ -1629,6 +1665,9 @@ impl LynxMenuApp {
             }
             ui::SearchTarget::GoToSub(sub) => {
                 self.select_go_to_subpage(Some(sub), window, cx)
+            }
+            ui::SearchTarget::SystemSub(sub) => {
+                self.select_system_subpage(Some(sub), window, cx)
             }
             ui::SearchTarget::ShortcutsDialog => self.open_shortcuts_dialog(window, cx),
         }

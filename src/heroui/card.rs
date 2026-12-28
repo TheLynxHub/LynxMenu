@@ -386,6 +386,7 @@ impl Styled for HeroDescriptionList {
 impl gpui_kit::RenderOnce for HeroDescriptionList {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = HeroTokens::for_theme(cx.theme());
+        let rtl = gpui_kit::base::LayoutDirection::global(cx).is_rtl();
         let label_width = self.label_width;
 
         let mut card = HeroCard::new().compact(true);
@@ -409,7 +410,7 @@ impl gpui_kit::RenderOnce for HeroDescriptionList {
                             .font_weight(gpui_kit::FontWeight::MEDIUM)
                             .text_color(tokens.muted)
                             .text_start(cx)
-                            .child(item.label),
+                            .child(crate::i18n::rtl_text(item.label, rtl)),
                     )
                     .child(
                         div()
