@@ -2,8 +2,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::{Button as BaseButton, LogicalStyledExt as _, motion::transition};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, h_flex, spinner::Spinner,
-    tooltip::Tooltip,
+    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, h_flex, tooltip::Tooltip,
 };
 use gpui_kit::{
     AnyElement, App, Axis, ClickEvent, Corners, Edges, ElementId, FocusHandle, Hsla,
@@ -12,6 +11,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px, relative,
 };
 
+use super::spinner::{HeroSpinner, HeroSpinnerSize};
 use super::tokens::{HeroMotion, HeroTokens};
 
 /// Shared size ladder matching HeroUI v3 (`sm`, `md`, `lg`).
@@ -470,7 +470,11 @@ impl gpui_kit::RenderOnce for HeroButton {
                 .justify_center()
                 .gap_2()
                 .when(self.loading, |this| {
-                    this.child(Spinner::new().with_size(icon_size))
+                    let spinner_size = match self.size {
+                        HeroSize::Lg => HeroSpinnerSize::Md,
+                        HeroSize::Sm | HeroSize::Md => HeroSpinnerSize::Sm,
+                    };
+                    this.child(HeroSpinner::new().current().with_size(spinner_size))
                 })
                 .when(!self.loading, |this| {
                     this.when_some(self.icon, |this, icon| {

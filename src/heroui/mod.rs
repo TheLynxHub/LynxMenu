@@ -16,6 +16,7 @@ pub mod color_picker;
 pub mod color_swatch_picker;
 pub mod disclosure;
 pub mod kbd;
+pub mod link;
 pub mod list_box;
 pub mod meter;
 pub mod progress_bar;
@@ -24,6 +25,7 @@ pub mod scroll_shadow;
 pub mod search_field;
 pub mod select;
 pub mod slider;
+pub mod spinner;
 pub mod switch;
 pub mod table;
 pub mod tabs;
@@ -60,6 +62,8 @@ pub use color_swatch_picker::{
 #[allow(unused_imports)]
 pub use disclosure::HeroDisclosure;
 pub use kbd::HeroKbd;
+#[allow(unused_imports)]
+pub use link::{HeroLink, HeroLinkColor};
 pub use list_box::{HeroListBox, HeroListBoxItem, HeroListBoxSection};
 #[allow(unused_imports)]
 pub use meter::{HeroMeter, HeroMeterColor, HeroMeterSize};
@@ -72,6 +76,8 @@ pub use scroll_shadow::HeroScrollShadow;
 pub use search_field::{HeroSearchField, HeroSearchFieldVariant};
 pub use select::{HeroSelect, HeroSelectEvent, HeroSelectState};
 pub use slider::HeroSlider;
+#[allow(unused_imports)]
+pub use spinner::{HeroSpinner, HeroSpinnerColor, HeroSpinnerSize};
 pub use switch::HeroSwitch;
 #[allow(unused_imports)]
 pub use table::{

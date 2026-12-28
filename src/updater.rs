@@ -1586,17 +1586,18 @@ fn hash_reader_inner(
 }
 
 /// Initial update state; in debug builds, `LYNXMENU_PREVIEW_UPDATE` lets you preview every UI state
-/// (`1`/`available`, `downloading`, `verifying`, `error`, `nochecksum`) without publishing a release.
+/// (`1`/`available`, `checking`, `uptodate`, `downloading`, `verifying`, `ready`, `error`,
+/// `nochecksum`) without publishing a release.
 pub fn initial_state() -> UpdateState {
     #[cfg(debug_assertions)]
     if let Ok(mode) = std::env::var("LYNXMENU_PREVIEW_UPDATE") {
         let info = ReleaseInfo {
-            version: "0.2.0".to_string(),
-            tag_name: "v0.2.0".to_string(),
+            version: "0.4.0".to_string(),
+            tag_name: "v0.4.0".to_string(),
             html_url: RELEASES_PAGE_URL.to_string(),
-            published_date: Some("2026-12-20".to_string()),
+            published_date: Some("2026-12-28".to_string()),
             body: concat!(
-                "LynxMenu 0.2.0 adds **built-in update checks**, switches verification to `SHA-256` via Windows CNG, and brings a richer changelog viewer matching your GitHub releases.\n",
+                "LynxMenu 0.4.0 adds **built-in update checks**, switches verification to `SHA-256` via Windows CNG, and brings a richer changelog viewer matching your GitHub releases.\n",
                 "\n",
                 "> [!NOTE]\n",
                 "> Auto-install requires a matching `SHA-256` checksum on the release. Older releases still offer a direct **Open on GitHub** button.\n",
@@ -1607,9 +1608,9 @@ pub fn initial_state() -> UpdateState {
                 "### ✨ New Features\n",
                 "- **Built-in Update Checker**\n",
                 "  - Daily background polling and a subtle tray indicator.\n",
-                "  - Switch automatic checks from **Settings > System / Integration**.\n",
+                "  - Switch automatic checks from **Settings > Updates**.\n",
                 "- **Verified Auto-Install**\n",
-                "  - Downloads `LynxMenu-0.2.0-Setup.exe` and checks `SHA-256` before running setup.\n",
+                "  - Downloads `LynxMenu-0.4.0-Setup.exe` and checks `SHA-256` before running setup.\n",
                 "  - Supports **Skip this version** for dismissed releases.\n",
                 "\n",
                 "### ⚡ Improvements\n",
@@ -1623,17 +1624,17 @@ pub fn initial_state() -> UpdateState {
                 "- Fixed nested changelog scrolling moving the parent Settings page.\n",
                 "\n",
                 "### 📌 Minor Changes\n",
-                "- Updated `scripts/package-installer.ps1` to generate `LynxMenu-0.2.0-Setup.exe.sha256`.\n",
+                "- Updated `scripts/package-installer.ps1` to generate `LynxMenu-0.4.0-Setup.exe.sha256`.\n",
                 "- Refreshed translations across all 13 supported languages.\n",
                 "\n",
                 "### 🌱 Source\n",
-                "- Full Changes: [`v0.1.0 -> v0.2.0`](https://github.com/TheLynxHub/LynxMenu/compare/96154fb0624d12c4336417db2dfe0eec43d04ad9...78bbb6295b548a4ab80b5df02002785a8749e30a)\n",
+                "- Full Changes: [`v0.3.0 -> v0.4.0`](https://github.com/TheLynxHub/LynxMenu/compare/96154fb0624d12c4336417db2dfe0eec43d04ad9...78bbb6295b548a4ab80b5df02002785a8749e30a)\n",
                 "- Source Point: [`78bbb62`](https://github.com/TheLynxHub/LynxMenu/tree/78bbb6295b548a4ab80b5df02002785a8749e30a)\n"
             )
             .to_string(),
             setup_url: Some(format!(
-                "{RELEASES_PAGE_URL}/download/v0.2.0/{}",
-                setup_asset_name("0.2.0")
+                "{RELEASES_PAGE_URL}/download/v0.4.0/{}",
+                setup_asset_name("0.4.0")
             )),
             setup_size: Some(14_680_064),
             sha256: (!mode.eq_ignore_ascii_case("nochecksum"))
@@ -1641,6 +1642,8 @@ pub fn initial_state() -> UpdateState {
             sha256_url: None,
         };
         return match mode.trim().to_ascii_lowercase().as_str() {
+            "checking" => UpdateState::Checking,
+            "uptodate" | "up_to_date" => UpdateState::UpToDate,
             "1" | "true" | "available" | "nochecksum" => UpdateState::Available(info),
             "downloading" => UpdateState::Downloading {
                 info,
@@ -1650,7 +1653,7 @@ pub fn initial_state() -> UpdateState {
             "verifying" => UpdateState::Verifying { info },
             "ready" => UpdateState::ReadyToInstall {
                 info,
-                installer_path: temp_update_dir().join("LynxMenu-0.2.0-Setup.exe"),
+                installer_path: temp_update_dir().join("LynxMenu-0.4.0-Setup.exe"),
                 sha256: "0".repeat(64),
             },
             "error" => UpdateState::Error {

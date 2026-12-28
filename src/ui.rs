@@ -7,8 +7,8 @@ use gpui_kit::base::{
     LogicalStyledExt as _, Scrollbar, ScrollbarPlacement, StyledExt as _, motion::transition,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, Size, Theme, TitleBar, WindowExt as _, dialog::Dialog,
-    h_flex, notification::Notification, slider::SliderState, tooltip::Tooltip, v_flex,
+    ActiveTheme as _, Icon, Theme, TitleBar, WindowExt as _, dialog::Dialog, h_flex,
+    notification::Notification, slider::SliderState, tooltip::Tooltip, v_flex,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, Context, ElementId, Entity,
@@ -22,12 +22,12 @@ use gpui_kit::{
 use crate::heroui::{
     HeroAlert, HeroAlertDialog, HeroBadge, HeroBadgeAnchor, HeroBadgeColor, HeroBreadcrumbItem, HeroBreadcrumbs, HeroButton, HeroCard, HeroCheckbox, HeroCheckboxCard,
     HeroCheckboxGroup, HeroChip, HeroChipColor, HeroChipVariant, HeroColorPicker,
-    HeroColorSwatchPicker, HeroDescriptionList, HeroDisclosure, HeroKbd, HeroListBox,
+    HeroColorSwatchPicker, HeroDescriptionList, HeroDisclosure, HeroKbd, HeroLink, HeroListBox,
     HeroListBoxItem, HeroListBoxSection, HeroMeter, HeroMeterColor, HeroMotion, HeroProgressBar,
     HeroProgressColor, HeroRadioCard, HeroRadioGroup, HeroScrollShadow, HeroSearchField,
-    HeroSelect, HeroSeparator, HeroSlider, HeroSwatchSize, HeroSwitch, HeroTable, HeroTableAlign,
-    HeroTableColumn, HeroTableRow, HeroTableSortDirection, HeroTextField, HeroToggleButton,
-    HeroToggleButtonGroup, HeroTokens, HeroTooltip,
+    HeroSelect, HeroSeparator, HeroSlider, HeroSpinner, HeroSwatchSize, HeroSwitch, HeroTable,
+    HeroTableAlign, HeroTableColumn, HeroTableRow, HeroTableSortDirection, HeroTextField,
+    HeroToggleButton, HeroToggleButtonGroup, HeroTokens, HeroTooltip,
 };
 use crate::{
     FocusSearch, LynxMenuApp, NavAppearance, NavBack, NavExtensions, NavGeneral, NavGoTo,
@@ -803,11 +803,12 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
             s.page_updates_title,
             &[
                 s.card_updates,
+                s.update_section_auto,
                 s.update_auto_check_title,
                 s.update_auto_download_title,
                 s.update_release_notes_title,
             ],
-            "updates version check download install github release notes changelog",
+            "updates version check download install github release notes changelog automatic",
         ),
         (
             "hit-shell-triggers",
@@ -1760,7 +1761,7 @@ fn render_main_pane(
     let s = app.language.strings();
     let rtl = app.is_rtl();
 
-    let header_action: Option<HeroButton> = match page {
+    let header_action: Option<AnyElement> = match page {
         AppPage::System => Some(
             HeroButton::new("refresh-diagnostics")
                 .sm()
@@ -1774,7 +1775,8 @@ fn render_main_pane(
                         Notification::info(s.diagnostics_updated).title(s.page_system_title),
                         cx,
                     );
-                })),
+                }))
+                .into_any_element(),
         ),
         AppPage::Extensions
             if app
@@ -1790,8 +1792,35 @@ fn render_main_pane(
                     .label(s.ext_action_clear)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.clear_extension_timings(cx);
-                    })),
+                    }))
+                    .into_any_element(),
             )
+        }
+        AppPage::Updates => {
+            let github_is_primary = matches!(
+                app.update_state,
+                updater::UpdateState::Available(ref info) if !info.can_auto_install()
+            );
+            if github_is_primary {
+                None
+            } else {
+                let gh_url = match &app.update_state {
+                    updater::UpdateState::Error { release_url, .. } => release_url.clone(),
+                    state => state.available_info().map(|info| info.html_url.clone()),
+                };
+                let tip = gh_url
+                    .clone()
+                    .unwrap_or_else(|| updater::RELEASES_PAGE_URL.to_string());
+                Some(
+                    HeroLink::new("updates-header-github", s.update_open_github_btn)
+                        .muted()
+                        .tooltip(tip)
+                        .on_click(cx.listener(move |this, _, _, _| {
+                            this.open_releases_page(gh_url.as_deref());
+                        }))
+                        .into_any_element(),
+                )
+            }
         }
         _ => None,
     };
@@ -1861,7 +1890,7 @@ fn render_main_pane(
             format!("v{} → v{ver} · {}", updater::APP_VERSION, s.update_ready_desc),
         )
         .title(s.update_ready_title)
-        .icon(IconName::Download)
+        .icon(icons::solar_linear_icon("cloud-download"))
         .surface_opacity(card_alpha)
         .action(
             h_flex()
@@ -1881,7 +1910,7 @@ fn render_main_pane(
                     HeroButton::new("banner-install-update")
                         .primary()
                         .sm()
-                        .icon(IconName::RefreshCw)
+                        .icon(icons::solar_linear_icon("refresh"))
                         .label(s.update_install_now_btn)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.install_ready_update(cx);
@@ -1981,6 +2010,7 @@ fn render_main_pane(
                                 .into_any_element()
                         } else {
                             v_flex()
+                                .flex_1()
                                 .gap_0p5()
                                 .min_w_0()
                                 .when(rtl, |this| this.items_end().text_right())
@@ -7967,12 +7997,276 @@ fn render_extensions_page(
         .into_any_element()
 }
 
+/// Visual presentation state for the Updates status card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpdatesStatusView {
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Downloading,
+    Verifying,
+    Ready,
+    Error,
+}
+
+impl UpdatesStatusView {
+    fn from_state(state: &updater::UpdateState) -> Self {
+        match state {
+            updater::UpdateState::Idle => Self::Idle,
+            updater::UpdateState::Checking => Self::Checking,
+            updater::UpdateState::UpToDate => Self::UpToDate,
+            updater::UpdateState::Available(_) => Self::Available,
+            updater::UpdateState::Downloading { .. } => Self::Downloading,
+            updater::UpdateState::Verifying { .. } => Self::Verifying,
+            updater::UpdateState::ReadyToInstall { .. } => Self::Ready,
+            updater::UpdateState::Error { .. } => Self::Error,
+        }
+    }
+
+    fn icon_slug(self) -> &'static str {
+        match self {
+            Self::Idle | Self::Available | Self::Downloading => "cloud-download",
+            Self::Checking => "refresh",
+            Self::UpToDate | Self::Ready => "check",
+            Self::Verifying => "shield",
+            Self::Error => "danger-circle",
+        }
+    }
+
+    fn badge_colors(self, hero: &HeroTokens, is_dark: bool) -> (Hsla, Hsla) {
+        match self {
+            Self::Idle => {
+                let bg = if is_dark {
+                    hero.surface_secondary
+                } else {
+                    hero.default.opacity(0.75)
+                };
+                (bg, hero.muted)
+            }
+            Self::Checking | Self::Available | Self::Downloading | Self::Verifying => {
+                (hero.accent_soft, hero.accent_soft_foreground)
+            }
+            Self::UpToDate | Self::Ready => {
+                (hero.success_soft, hero.success_soft_foreground)
+            }
+            Self::Error => (hero.danger_soft, hero.danger_soft_foreground),
+        }
+    }
+
+    fn chip(self, s: &'static Strings) -> Option<(&'static str, HeroChipColor)> {
+        match self {
+            Self::Idle | Self::Checking | Self::Downloading | Self::Verifying => None,
+            Self::UpToDate => Some((s.update_status_up_to_date, HeroChipColor::Success)),
+            Self::Available => Some((s.update_status_available, HeroChipColor::Accent)),
+            Self::Ready => Some((s.update_status_ready, HeroChipColor::Success)),
+            Self::Error => Some((s.update_error_title, HeroChipColor::Danger)),
+        }
+    }
+
+    fn subtitle(self, s: &'static Strings) -> &'static str {
+        match self {
+            Self::Idle => s.update_status_idle,
+            Self::Checking => s.update_status_checking,
+            Self::UpToDate | Self::Downloading | Self::Verifying | Self::Error => {
+                s.update_current_version_title
+            }
+            Self::Available => s.notif_update_available,
+            Self::Ready => s.update_ready_desc,
+        }
+    }
+}
+
 fn render_updates_page(app: &LynxMenuApp, cx: &mut Context<LynxMenuApp>) -> impl IntoElement {
+    let s = app.language.strings();
     let rtl = app.is_rtl();
+    let card_alpha = card_surface_alpha(cx.theme(), app.window_opacity);
+    let available_info = app.update_state.available_info().cloned();
+    let has_release_card = available_info.is_some();
+    let release_card = available_info
+        .map(|info| render_updates_release_card(app, info, card_alpha, rtl, cx));
+
+    let theme = cx.theme();
+    let hero = HeroTokens::for_theme(theme);
+
+    let status_view = UpdatesStatusView::from_state(&app.update_state);
+    let is_checking = matches!(app.update_state, updater::UpdateState::Checking);
+    let is_busy = app.update_state.is_busy();
+
+    let (badge_bg, badge_fg) = status_view.badge_colors(&hero, theme.is_dark());
+    let status_badge = div()
+        .size(px(38.))
+        .flex_shrink_0()
+        .rounded(hero.radius.xl)
+        .bg(badge_bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(if is_checking {
+            HeroSpinner::new()
+                .id("updates-status-spinner")
+                .accent()
+                .sm()
+                .into_any_element()
+        } else {
+            icons::solar_linear_icon(status_view.icon_slug())
+                .size(px(18.))
+                .text_color(badge_fg)
+                .into_any_element()
+        });
+
+    let check_btn = HeroButton::new("check-updates")
+        .sm()
+        .when(has_release_card, |b| b.outline())
+        .when(!has_release_card, |b| b.primary())
+        .icon(icons::solar_linear_icon("refresh"))
+        .loading(is_checking)
+        .disabled(is_busy)
+        .label(if is_checking {
+            s.update_checking_btn
+        } else {
+            s.update_check_btn
+        })
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.check_for_updates(true, cx);
+        }));
+
+    let status_subtitle: AnyElement = match &app.update_state {
+        updater::UpdateState::Error { message, .. } => {
+            if rtl && has_rtl_script(message) {
+                crate::i18n::rtl_paragraph(message.clone(), true).into_any_element()
+            } else {
+                SharedString::from(message.clone()).into_any_element()
+            }
+        }
+        _ => crate::i18n::rtl_paragraph(status_view.subtitle(s), rtl).into_any_element(),
+    };
+
+    let status_card = HeroCard::new().surface_opacity(card_alpha).row(
+        h_flex()
+            .w_full()
+            .justify_between()
+            .items_center()
+            .gap_4()
+            .when(rtl, |r| r.flex_row_reverse())
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_3p5()
+                    .when(rtl, |r| r.flex_row_reverse())
+                    .child(status_badge)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .when(rtl, |c| c.items_end().text_right())
+                            .child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .when(rtl, |r| r.flex_row_reverse())
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(hero.foreground)
+                                            .whitespace_nowrap()
+                                            .child(format!("LynxMenu v{}", updater::APP_VERSION)),
+                                    )
+                                    .when_some(status_view.chip(s), |row, (label, color)| {
+                                        row.child(
+                                            HeroChip::new(label)
+                                                .color(color)
+                                                .variant(HeroChipVariant::Soft)
+                                                .sm(),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_xs()
+                                    .text_color(if status_view == UpdatesStatusView::Error {
+                                        hero.foreground.opacity(0.84)
+                                    } else {
+                                        hero.muted
+                                    })
+                                    .when(rtl, |d| d.text_right())
+                                    .child(status_subtitle),
+                            ),
+                    ),
+            )
+            .child(h_flex().flex_shrink_0().items_center().child(check_btn)),
+    );
+
+    let restart_alert = app.post_update_restart_prompt.then(|| {
+        HeroAlert::warning(
+            "update-restart-explorer-alert",
+            s.update_restart_explorer_desc,
+        )
+        .title(s.update_restart_explorer_title)
+        .icon(icons::solar_linear_icon("danger-circle"))
+        .surface_opacity(card_alpha)
+        .action(
+            HeroButton::new("update-restart-explorer-btn")
+                .outline()
+                .sm()
+                .icon(icons::solar_linear_icon("refresh"))
+                .loading(app.restarting_explorer)
+                .disabled(app.restarting_explorer)
+                .label(s.restart_explorer_confirm_ok)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.restart_explorer(Some(window), cx);
+                })),
+        )
+        .into_any_element()
+    });
+
+    let auto_card = section_block(
+        s.update_section_auto,
+        HeroCard::new()
+            .surface_opacity(card_alpha)
+            .row(hero_setting_row(
+                icons::solar_linear_icon("clock-circle"),
+                app.auto_check_updates,
+                s.update_auto_check_title,
+                s.update_auto_check_desc,
+                HeroSwitch::new("auto-check-updates")
+                    .checked(app.auto_check_updates)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_auto_check_updates(*next, cx);
+                    })),
+                theme,
+                rtl,
+            ))
+            .row(hero_setting_row(
+                icons::solar_linear_icon("cloud-download"),
+                app.auto_download_updates,
+                s.update_auto_download_title,
+                s.update_auto_download_desc,
+                HeroSwitch::new("auto-download-updates")
+                    .checked(app.auto_download_updates)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_auto_download_updates(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )),
+        theme,
+        rtl,
+    );
+
     v_flex()
         .w_full()
-        .gap_6()
-        .child(render_updates_card(app, rtl, cx))
+        .gap_5()
+        .child(status_card)
+        .when_some(restart_alert, |col, alert| col.child(alert))
+        .when_some(release_card, |col, card| col.child(card))
+        .child(auto_card)
 }
 
 /// One-look live health summary for the per-user shell hook.
@@ -8902,386 +9196,314 @@ fn render_system_diagnostics_subpage(
         .into_any_element()
 }
 
-fn render_updates_card(
+fn render_updates_release_card(
     app: &LynxMenuApp,
+    info: updater::ReleaseInfo,
+    card_alpha: f32,
     rtl: bool,
     cx: &mut Context<LynxMenuApp>,
 ) -> gpui_kit::AnyElement {
     let theme = cx.theme();
     let hero = HeroTokens::for_theme(theme);
     let s = app.language.strings();
-    let is_checking = matches!(app.update_state, updater::UpdateState::Checking);
-    let is_busy = app.update_state.is_busy();
 
-    let status_text = match &app.update_state {
-        updater::UpdateState::Idle => s.update_status_idle.to_string(),
-        updater::UpdateState::Checking => s.update_status_checking.to_string(),
-        updater::UpdateState::UpToDate => s.update_status_up_to_date.to_string(),
-        updater::UpdateState::Available(_) => s.update_status_available.to_string(),
-        updater::UpdateState::Downloading { .. } => s.update_status_downloading.to_string(),
-        updater::UpdateState::Verifying { .. } => s.update_status_verifying.to_string(),
-        updater::UpdateState::ReadyToInstall { .. } => s.update_status_ready.to_string(),
-        updater::UpdateState::Error { .. } => s.update_error_title.to_string(),
+    let can_auto_install = info.can_auto_install();
+    let is_downloading = matches!(app.update_state, updater::UpdateState::Downloading { .. });
+    let is_verifying = matches!(app.update_state, updater::UpdateState::Verifying { .. });
+    let is_ready = matches!(app.update_state, updater::UpdateState::ReadyToInstall { .. });
+    let is_transferring = is_downloading || is_verifying;
+
+    let mut meta_parts = Vec::new();
+    if let Some(date) = &info.published_date {
+        meta_parts.push(date.clone());
+    }
+    if let Some(size) = info.setup_size {
+        meta_parts.push(format_bytes(size));
+    }
+    let meta_line = meta_parts.join(" · ");
+
+    let (update_kind, ver_prefix, ver_changed) =
+        updater::compare_version_change(updater::APP_VERSION, &info.version);
+    let (kind_chip_color, kind_fg, kind_label) = match update_kind {
+        updater::UpdateKind::Major => (
+            HeroChipColor::Danger,
+            hero.danger_soft_foreground,
+            s.update_kind_major,
+        ),
+        updater::UpdateKind::Minor => (
+            HeroChipColor::Accent,
+            hero.accent_soft_foreground,
+            s.update_kind_minor,
+        ),
+        updater::UpdateKind::Patch => (
+            HeroChipColor::Success,
+            hero.success_soft_foreground,
+            s.update_kind_patch,
+        ),
+        updater::UpdateKind::PreRelease => (
+            HeroChipColor::Warning,
+            hero.warning_soft_foreground,
+            s.update_kind_prerelease,
+        ),
     };
 
-    let mut rows: Vec<AnyElement> = vec![
-        setting_row_owned(
-            s.update_current_version_title,
-            format!("v{} · {status_text}", updater::APP_VERSION),
-            HeroButton::new("check-updates")
-                .outline()
-                .sm()
-                .icon(IconName::RefreshCw)
-                .loading(is_checking)
-                .disabled(is_busy)
-                .label(if is_checking {
-                    s.update_checking_btn
-                } else {
-                    s.update_check_btn
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.check_for_updates(true, cx);
-                })),
-            theme,
-            rtl,
-        )
-        .into_any_element(),
-    ];
-
-    if let Some(info) = app.update_state.available_info().cloned() {
-        let can_auto_install = info.can_auto_install();
-        let is_downloading = matches!(app.update_state, updater::UpdateState::Downloading { .. });
-        let is_verifying = matches!(app.update_state, updater::UpdateState::Verifying { .. });
-        let is_ready = matches!(app.update_state, updater::UpdateState::ReadyToInstall { .. });
-        let mut meta_parts = Vec::new();
-        if let Some(date) = &info.published_date {
-            meta_parts.push(date.clone());
-        }
-        if let Some(size) = info.setup_size {
-            meta_parts.push(format_bytes(size));
-        }
-        let meta_line = meta_parts.join(" · ");
-
-        let categorized = updater::categorize_release_notes(&info.body);
-        let notes_content = if categorized.sections.is_empty()
-            && categorized.intro.is_empty()
-            && categorized.source.is_empty()
-        {
-            div()
-                .text_size(px(13.))
-                .text_color(hero.muted)
-                .child(s.update_release_notes_empty)
-                .into_any_element()
+    // Keep dotted semver transitions strictly LTR even in RTL locales.
+    let version_diff_pill = h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap_1p5()
+        .rounded(hero.radius.lg)
+        .border_1()
+        .border_color(hero.border.opacity(0.8))
+        .bg(if theme.is_dark() {
+            hero.surface_secondary
         } else {
-            render_release_notes_categories(categorized, s, &hero, theme, rtl).into_any_element()
-        };
-
-        let progress_el = match &app.update_state {
-            updater::UpdateState::Downloading { downloaded, total, .. } => {
-                let (val, output) = match total {
-                    Some(t) if *t > 0 => {
-                        let frac = (*downloaded as f64 / *t as f64).clamp(0.0, 1.0) as f32;
-                        let pct = (frac * 100.0).round() as u32;
-                        (
-                            Some(frac),
-                            format!(
-                                "{pct}% ({} / {})",
-                                format_bytes(*downloaded),
-                                format_bytes(*t)
-                            ),
-                        )
-                    }
-                    _ => (None, format_bytes(*downloaded)),
-                };
-                Some(
-                    HeroProgressBar::new()
-                        .value(val)
-                        .color(HeroProgressColor::Accent)
-                        .label(s.update_status_downloading)
-                        .output(output)
-                        .sm()
-                        .into_any_element(),
+            hero.default.opacity(0.75)
+        })
+        .px_2p5()
+        .py_0p5()
+        .text_xs()
+        .line_height(relative(1.35))
+        .child(
+            div()
+                .font_medium()
+                .text_color(hero.muted)
+                .child(format!("v{}", updater::APP_VERSION)),
+        )
+        .child(
+            icons::solar_linear_icon("alt-arrow-right")
+                .size(px(12.))
+                .text_color(hero.muted.opacity(0.8)),
+        )
+        .child(
+            h_flex()
+                .items_center()
+                .child(
+                    div()
+                        .font_medium()
+                        .text_color(hero.foreground.opacity(0.82))
+                        .child(format!("v{ver_prefix}")),
                 )
-            }
-            updater::UpdateState::Verifying { .. } => Some(
-                HeroProgressBar::new()
-                    .value(None)
-                    .color(HeroProgressColor::Success)
-                    .label(s.update_status_verifying)
-                    .sm()
-                    .into_any_element(),
-            ),
-            updater::UpdateState::ReadyToInstall { .. } => Some(
-                HeroAlert::success("update-ready-card-alert", s.update_ready_desc)
-                    .title(s.update_ready_title)
-                    .surface_opacity(card_surface_alpha(theme, app.window_opacity))
-                    .into_any_element(),
-            ),
-            _ => None,
-        };
+                .child(div().font_bold().text_color(kind_fg).child(ver_changed)),
+        );
 
-        let info_install = info.clone();
-        let ver_skip = info.version.clone();
-        let gh_url = info.html_url.clone();
+    let info_install = info.clone();
+    let ver_skip = info.version.clone();
+    let gh_url = info.html_url.clone();
 
-        let (update_kind, ver_prefix, ver_changed) =
-            updater::compare_version_change(updater::APP_VERSION, &info.version);
-        let (kind_chip_color, kind_bg, kind_fg, kind_label) = match update_kind {
-            updater::UpdateKind::Major => (
-                HeroChipColor::Danger,
-                hero.danger_soft,
-                hero.danger_soft_foreground,
-                s.update_kind_major,
-            ),
-            updater::UpdateKind::Minor => (
-                HeroChipColor::Accent,
-                hero.accent_soft,
-                hero.accent_soft_foreground,
-                s.update_kind_minor,
-            ),
-            updater::UpdateKind::Patch => (
-                HeroChipColor::Success,
-                hero.success_soft,
-                hero.success_soft_foreground,
-                s.update_kind_patch,
-            ),
-            updater::UpdateKind::PreRelease => (
-                HeroChipColor::Warning,
-                hero.warning_soft,
-                hero.warning_soft_foreground,
-                s.update_kind_prerelease,
-            ),
-        };
-        // Keep the version transition pill LTR even in RTL locales so dotted numbers read cleanly.
-        let version_diff_pill = h_flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap_1p5()
-            .rounded(hero.radius.xxl)
-            .border_1()
-            .border_color(kind_fg.opacity(0.22))
-            .bg(kind_bg)
-            .px_2p5()
-            .py_0p5()
-            .text_xs()
-            .line_height(relative(1.35))
-            .child(
-                div()
-                    .font_medium()
-                    .text_color(hero.muted)
-                    .child(format!("v{}", updater::APP_VERSION)),
-            )
-            .child(
-                Icon::new(IconName::ArrowRight)
-                    .with_size(Size::XSmall)
-                    .text_color(kind_fg.opacity(0.8)),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .font_medium()
-                            .text_color(hero.foreground.opacity(0.75))
-                            .child(format!("v{ver_prefix}")),
-                    )
-                    .child(div().font_bold().text_color(kind_fg).child(ver_changed)),
-            );
+    let primary_cta = if can_auto_install || is_ready {
+        HeroButton::new("download-install-update")
+            .primary()
+            .sm()
+            .icon(icons::solar_linear_icon(if is_ready {
+                "refresh"
+            } else {
+                "cloud-download"
+            }))
+            .loading(is_transferring)
+            .disabled(is_transferring)
+            .label(if is_ready {
+                s.update_install_now_btn
+            } else {
+                s.update_download_install_btn
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if is_ready {
+                    this.install_ready_update(cx);
+                } else {
+                    this.download_and_install_update(info_install.clone(), cx);
+                }
+            }))
+    } else {
+        HeroButton::new("open-release-github")
+            .primary()
+            .sm()
+            .icon(icons::solar_linear_icon("square-top-down"))
+            .label(s.update_open_github_btn)
+            .on_click(cx.listener(move |this, _, _, _| {
+                this.open_releases_page(Some(&gh_url));
+            }))
+    };
 
-        rows.push(
+    let skip_btn = HeroButton::new("skip-update-version")
+        .ghost()
+        .sm()
+        .disabled(is_transferring)
+        .label(s.update_skip_btn)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.skip_update_version(ver_skip.clone(), cx);
+        }));
+
+    let header_row = h_flex()
+        .w_full()
+        .flex_wrap()
+        .justify_between()
+        .items_center()
+        .gap_3()
+        .when(rtl, |r| r.flex_row_reverse())
+        .child(
             v_flex()
-                .w_full()
-                .gap_3()
+                .gap_1()
+                .min_w_0()
+                .when(rtl, |c| c.items_end().text_right())
                 .child(
                     h_flex()
-                        .w_full()
                         .flex_wrap()
                         .items_center()
-                        .justify_between()
                         .gap_2()
                         .when(rtl, |r| r.flex_row_reverse())
+                        .child(version_diff_pill)
                         .child(
-                            h_flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_2()
-                                .when(rtl, |r| r.flex_row_reverse())
-                                .child(version_diff_pill)
-                                .child(
-                                    HeroChip::new(kind_label)
-                                        .color(kind_chip_color)
-                                        .variant(HeroChipVariant::Soft)
-                                        .sm(),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_medium()
-                                        .text_color(hero.foreground)
-                                        .child(s.update_release_notes_title),
-                                ),
-                        )
-                        .when(!meta_line.is_empty(), |r| {
-                            r.child(div().text_xs().text_color(hero.muted).child(meta_line))
-                        }),
+                            HeroChip::new(kind_label)
+                                .color(kind_chip_color)
+                                .variant(HeroChipVariant::Soft)
+                                .sm(),
+                        ),
                 )
-                .when_some(progress_el, |col, bar| col.child(bar))
-                .when(!can_auto_install, |col| {
+                .when(!meta_line.is_empty(), |col| {
                     col.child(
                         div()
                             .text_xs()
                             .text_color(hero.muted)
-                            .when(rtl, |d| d.text_right())
-                            .child(s.update_sha256_required_note),
+                            .child(meta_line),
                     )
-                })
-                .child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .when(rtl, |r| r.flex_row_reverse())
-                        .when(can_auto_install || is_ready, |r| {
-                            r.child(
-                                HeroButton::new("download-install-update")
-                                    .primary()
-                                    .sm()
-                                    .icon(if is_ready {
-                                        IconName::RefreshCw
-                                    } else {
-                                        IconName::Download
-                                    })
-                                    .loading(is_downloading || is_verifying)
-                                    .disabled(is_downloading || is_verifying)
-                                    .label(if is_ready {
-                                        s.update_install_now_btn
-                                    } else {
-                                        s.update_download_install_btn
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if is_ready {
-                                            this.install_ready_update(cx);
-                                        } else {
-                                            this.download_and_install_update(
-                                                info_install.clone(),
-                                                cx,
-                                            );
-                                        }
-                                    })),
-                            )
-                        })
-                        .child(
-                            HeroButton::new("open-release-github")
-                                .sm()
-                                .when(!can_auto_install, |b| b.primary())
-                                .when(can_auto_install, |b| b.outline())
-                                .icon(IconName::ExternalLink)
-                                .label(s.update_open_github_btn)
-                                .on_click(cx.listener(move |this, _, _, _| {
-                                    this.open_releases_page(Some(&gh_url));
-                                })),
-                        )
-                        .child(
-                            HeroButton::new("skip-update-version")
-                                .ghost()
-                                .sm()
-                                .disabled(is_downloading || is_verifying)
-                                .label(s.update_skip_btn)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.skip_update_version(ver_skip.clone(), cx);
-                                })),
+                }),
+        )
+        .when(!is_transferring, |row| {
+            row.child(
+                h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .when(rtl, |r| r.flex_row_reverse())
+                    .child(primary_cta)
+                    .child(skip_btn),
+            )
+        });
+
+    let progress_row = match &app.update_state {
+        updater::UpdateState::Downloading {
+            downloaded, total, ..
+        } => {
+            let (val, output) = match total {
+                Some(t) if *t > 0 => {
+                    let frac = (*downloaded as f64 / *t as f64).clamp(0.0, 1.0) as f32;
+                    let pct = (frac * 100.0).round() as u32;
+                    (
+                        Some(frac),
+                        format!(
+                            "{pct}% ({} / {})",
+                            format_bytes(*downloaded),
+                            format_bytes(*t)
                         ),
+                    )
+                }
+                _ => (None, format_bytes(*downloaded)),
+            };
+            Some(
+                HeroProgressBar::new()
+                    .id("update-download-progress")
+                    .value(val)
+                    .color(HeroProgressColor::Accent)
+                    .label(s.update_status_downloading)
+                    .output(output)
+                    .into_any_element(),
+            )
+        }
+        updater::UpdateState::Verifying { .. } => Some(
+            HeroProgressBar::new()
+                .id("update-verify-progress")
+                .value(None)
+                .color(HeroProgressColor::Accent)
+                .label(s.update_status_verifying)
+                .into_any_element(),
+        ),
+        _ => None,
+    };
+
+    let checksum_note = (!can_auto_install && !is_ready).then(|| {
+        h_flex()
+            .w_full()
+            .items_start()
+            .gap_2p5()
+            .rounded(hero.radius.md)
+            .bg(hero.warning_soft.opacity(0.45))
+            .px_3()
+            .py_2()
+            .when(rtl, |r| r.flex_row_reverse())
+            .child(
+                icons::solar_linear_icon("shield")
+                    .size(px(15.))
+                    .mt(px(1.))
+                    .flex_shrink_0()
+                    .text_color(hero.warning_soft_foreground),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(hero.foreground.opacity(0.86))
+                    .child(crate::i18n::rtl_paragraph(
+                        s.update_sha256_required_note,
+                        rtl,
+                    )),
+            )
+            .into_any_element()
+    });
+
+    let categorized = updater::categorize_release_notes(&info.body);
+    let notes_body = if categorized.sections.is_empty()
+        && categorized.intro.is_empty()
+        && categorized.source.is_empty()
+    {
+        div()
+            .w_full()
+            .text_xs()
+            .text_color(hero.muted)
+            .child(crate::i18n::rtl_paragraph(
+                s.update_release_notes_empty,
+                rtl,
+            ))
+            .into_any_element()
+    } else {
+        render_release_notes_categories(categorized, s, &hero, theme, rtl).into_any_element()
+    };
+
+    let notes_section = v_flex()
+        .w_full()
+        .gap_3()
+        .when(rtl, |c| c.items_end())
+        .child(
+            h_flex()
+                .items_center()
+                .gap_1p5()
+                .when(rtl, |r| r.flex_row_reverse())
+                .child(
+                    icons::solar_linear_icon("document-text")
+                        .size(px(14.))
+                        .flex_shrink_0()
+                        .text_color(hero.muted),
                 )
                 .child(
                     div()
-                        .w_full()
-                        .rounded(hero.radius.lg)
-                        .border_1()
-                        .border_color(hero.separator.opacity(0.6))
-                        .bg(hero.surface.opacity(0.45))
-                        .p_4()
-                        .child(notes_content),
-                )
-                .into_any_element(),
-        );
-    }
-
-    if app.post_update_restart_prompt {
-        rows.push(
-            HeroAlert::warning("update-restart-explorer-alert", s.update_restart_explorer_desc)
-                .title(s.update_restart_explorer_title)
-                .surface_opacity(card_surface_alpha(theme, app.window_opacity))
-                .action(
-                    HeroButton::new("update-restart-explorer-btn")
-                        .outline()
-                        .sm()
-                        .icon(IconName::RefreshCw)
-                        .loading(app.restarting_explorer)
-                        .disabled(app.restarting_explorer)
-                        .label(s.restart_explorer_confirm_ok)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.restart_explorer(Some(window), cx);
-                        })),
-                )
-                .into_any_element(),
-        );
-    }
-
-    if let updater::UpdateState::Error {
-        message,
-        release_url,
-    } = &app.update_state
-    {
-        let msg = message.clone();
-        let url_opt = release_url.clone();
-        rows.push(
-            HeroAlert::danger("update-error-alert", msg)
-                .title(s.update_error_title)
-                .surface_opacity(card_surface_alpha(theme, app.window_opacity))
-                .action(
-                    HeroButton::new("update-error-github")
-                        .outline()
-                        .sm()
-                        .icon(IconName::ExternalLink)
-                        .label(s.update_open_github_btn)
-                        .on_click(cx.listener(move |this, _, _, _| {
-                            this.open_releases_page(url_opt.as_deref());
-                        })),
-                )
-                .into_any_element(),
-        );
-    }
-
-    rows.push(
-        setting_row(
-            s.update_auto_check_title,
-            s.update_auto_check_desc,
-            HeroSwitch::new("auto-check-updates")
-                .checked(app.auto_check_updates)
-                .on_change(cx.listener(|this, next, _, cx| {
-                    this.toggle_auto_check_updates(*next, cx);
-                })),
-            theme,
-            rtl,
+                        .text_xs()
+                        .font_medium()
+                        .text_color(hero.muted)
+                        .child(crate::i18n::rtl_text(s.update_release_notes_title, rtl)),
+                ),
         )
-        .into_any_element(),
-    );
+        .child(notes_body);
 
-    rows.push(
-        setting_row(
-            s.update_auto_download_title,
-            s.update_auto_download_desc,
-            HeroSwitch::new("auto-download-updates")
-                .checked(app.auto_download_updates)
-                .on_change(cx.listener(|this, next, _, cx| {
-                    this.toggle_auto_download_updates(*next, cx);
-                })),
-            theme,
-            rtl,
-        )
-        .into_any_element(),
-    );
-
-    settings_card(s.card_updates, rows, theme, rtl, app.window_opacity).into_any_element()
+    let mut card = HeroCard::new().surface_opacity(card_alpha).row(header_row);
+    if let Some(progress) = progress_row {
+        card = card.row(progress);
+    }
+    if let Some(note) = checksum_note {
+        card = card.row(note);
+    }
+    card = card.row(notes_section);
+    card.into_any_element()
 }
 
 fn build_rich_highlights(
@@ -9444,31 +9666,31 @@ fn render_release_entry(
                     hero.accent,
                     hero.accent_soft.opacity(0.55),
                     hero.accent_soft_foreground,
-                    Some((IconName::Info, s.update_callout_note)),
+                    Some(("document-text", s.update_callout_note)),
                 ),
                 updater::CalloutKind::Tip => (
                     hero.success,
                     hero.success_soft.opacity(0.55),
                     hero.success_soft_foreground,
-                    Some((IconName::Star, s.update_callout_tip)),
+                    Some(("star", s.update_callout_tip)),
                 ),
                 updater::CalloutKind::Important => (
                     hero.accent,
                     hero.accent_soft.opacity(0.65),
                     hero.accent_soft_foreground,
-                    Some((IconName::Bell, s.update_callout_important)),
+                    Some(("bell", s.update_callout_important)),
                 ),
                 updater::CalloutKind::Warning => (
                     hero.warning,
                     hero.warning_soft.opacity(0.55),
                     hero.warning_soft_foreground,
-                    Some((IconName::TriangleAlert, s.update_callout_warning)),
+                    Some(("danger-circle", s.update_callout_warning)),
                 ),
                 updater::CalloutKind::Caution => (
                     hero.danger,
                     hero.danger_soft.opacity(0.55),
                     hero.danger_soft_foreground,
-                    Some((IconName::CircleX, s.update_callout_caution)),
+                    Some(("danger-circle", s.update_callout_caution)),
                 ),
                 updater::CalloutKind::Quote => (
                     hero.separator,
@@ -9499,15 +9721,20 @@ fn render_release_entry(
                         .py_2p5()
                         .gap_1p5()
                         .when(rtl, |c| c.items_end())
-                        .when_some(header, |col, (icon, label)| {
+                        .when_some(header, |col, (icon_slug, label)| {
                             col.child(
                                 h_flex()
                                     .items_center()
                                     .gap_1p5()
                                     .when(rtl, |r| r.flex_row_reverse())
                                     .text_color(title_fg)
-                                    .child(Icon::new(icon).with_size(Size::Small))
-                                    .child(div().text_size(px(13.)).font_semibold().child(label)),
+                                    .child(icons::solar_linear_icon(icon_slug).size(px(14.)))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_semibold()
+                                            .child(crate::i18n::rtl_text(label, rtl)),
+                                    ),
                             )
                         })
                         .children(paragraphs.into_iter().enumerate().map(|(pi, rt)| {
@@ -9567,26 +9794,26 @@ fn render_release_notes_categories(
     }
 
     for (cat, entries) in categorized.sections {
-        let (label, color, icon) = match cat {
+        let (label, icon_slug, icon_color) = match cat {
             updater::ReleaseCategory::NewFeatures => (
                 s.update_cat_new_features,
-                HeroChipColor::Accent,
-                IconName::Star,
+                "sparkles",
+                hero.accent_soft_foreground,
             ),
             updater::ReleaseCategory::Improvements => (
                 s.update_cat_improvements,
-                HeroChipColor::Success,
-                IconName::SlidersHorizontal,
+                "tuning-2",
+                hero.success_soft_foreground,
             ),
             updater::ReleaseCategory::BugFixes => (
                 s.update_cat_bug_fixes,
-                HeroChipColor::Warning,
-                IconName::Wrench,
+                "wrench",
+                hero.warning_soft_foreground,
             ),
             updater::ReleaseCategory::MinorChanges => (
                 s.update_cat_minor_changes,
-                HeroChipColor::Default,
-                IconName::List,
+                "list",
+                hero.muted,
             ),
         };
         let top_count = entries
@@ -9602,27 +9829,42 @@ fn render_release_notes_categories(
                 .count()
         };
 
-        let mut sec = v_flex().w_full().gap_1p5().when(rtl, |c| c.items_end()).child(
-            h_flex()
-                .items_center()
-                .gap_2()
-                .when(rtl, |r| r.flex_row_reverse())
-                .child(
-                    HeroChip::new(label)
-                        .color(color)
-                        .variant(HeroChipVariant::Soft)
-                        .icon(icon)
-                        .sm(),
-                )
-                .when(display_count > 0, |r| {
-                    r.child(
-                        div()
-                            .text_xs()
-                            .text_color(hero.muted)
-                            .child(format!("{display_count}")),
+        let mut sec = v_flex()
+            .w_full()
+            .gap_1p5()
+            .when(rtl, |c| c.items_end())
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .when(rtl, |r| r.flex_row_reverse())
+                    .child(
+                        icons::solar_linear_icon(icon_slug)
+                            .size(px(15.))
+                            .flex_shrink_0()
+                            .text_color(icon_color),
                     )
-                }),
-        );
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(hero.foreground)
+                            .child(crate::i18n::rtl_text(label, rtl)),
+                    )
+                    .when(display_count > 0, |r| {
+                        r.child(
+                            div()
+                                .rounded_full()
+                                .bg(hero.default.opacity(0.8))
+                                .px_1p5()
+                                .py(px(1.))
+                                .text_size(px(11.))
+                                .font_medium()
+                                .text_color(hero.muted)
+                                .child(format!("{display_count}")),
+                        )
+                    }),
+            );
         for entry in entries {
             seed += 1;
             sec = sec.child(render_release_entry(
@@ -9649,12 +9891,12 @@ fn render_release_notes_categories(
                     .gap_1p5()
                     .when(rtl, |r| r.flex_row_reverse())
                     .text_color(hero.muted)
-                    .child(Icon::new(IconName::GitBranch).with_size(Size::XSmall))
+                    .child(icons::solar_linear_icon("programming").size(px(13.)))
                     .child(
                         div()
                             .text_xs()
                             .font_medium()
-                            .child(s.update_cat_source),
+                            .child(crate::i18n::rtl_text(s.update_cat_source, rtl)),
                     ),
             );
         for entry in categorized.source {
@@ -10422,5 +10664,70 @@ mod tests {
                 .iter()
                 .any(|h| h.target == SearchTarget::SystemSub(SystemSubPage::Diagnostics))
         );
+    }
+
+    #[test]
+    fn updates_page_status_and_search_cover_all_states() {
+        use super::{AppPage, SearchTarget, UpdatesStatusView};
+        use crate::i18n::Language;
+        use crate::updater::{ReleaseInfo, UpdateState};
+
+        let sample = ReleaseInfo {
+            version: "0.3.0".into(),
+            tag_name: "v0.3.0".into(),
+            html_url: "https://github.com/TheLynxHub/LynxMenu/releases".into(),
+            published_date: Some("2026-12-28".into()),
+            body: String::new(),
+            setup_url: None,
+            setup_size: None,
+            sha256: None,
+            sha256_url: None,
+        };
+        let s = Language::English.strings();
+
+        assert_eq!(UpdatesStatusView::from_state(&UpdateState::Idle), UpdatesStatusView::Idle);
+        assert!(UpdatesStatusView::Idle.chip(s).is_none());
+        assert!(UpdatesStatusView::Checking.chip(s).is_none());
+        assert!(UpdatesStatusView::Downloading.chip(s).is_none());
+        assert!(UpdatesStatusView::Verifying.chip(s).is_none());
+        assert!(UpdatesStatusView::UpToDate.chip(s).is_some());
+        let dark_hero = crate::heroui::HeroTokens::dark();
+        assert_eq!(
+            UpdatesStatusView::Verifying.badge_colors(&dark_hero, true),
+            (dark_hero.accent_soft, dark_hero.accent_soft_foreground)
+        );
+        assert_eq!(
+            UpdatesStatusView::from_state(&UpdateState::Available(sample.clone())),
+            UpdatesStatusView::Available
+        );
+        assert_eq!(
+            UpdatesStatusView::from_state(&UpdateState::Verifying { info: sample.clone() }),
+            UpdatesStatusView::Verifying
+        );
+        assert_eq!(
+            UpdatesStatusView::from_state(&UpdateState::Error {
+                message: "net".into(),
+                release_url: None,
+            }),
+            UpdatesStatusView::Error
+        );
+        // Ensure chip label and subtitle never duplicate the exact same text.
+        for view in [
+            UpdatesStatusView::Idle,
+            UpdatesStatusView::Checking,
+            UpdatesStatusView::UpToDate,
+            UpdatesStatusView::Available,
+            UpdatesStatusView::Downloading,
+            UpdatesStatusView::Verifying,
+            UpdatesStatusView::Ready,
+            UpdatesStatusView::Error,
+        ] {
+            if let Some((chip, _)) = view.chip(s) {
+                assert_ne!(chip, view.subtitle(s));
+            }
+        }
+
+        let hits = super::search_settings_entries("automatic", Language::English);
+        assert!(hits.iter().any(|h| h.target == SearchTarget::Page(AppPage::Updates)));
     }
 }
