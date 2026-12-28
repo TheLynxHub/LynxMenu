@@ -1648,6 +1648,65 @@ float2 lg_snell_offset(float3 N, float ior, float thickness) {
     return (T.xy / max(-T.z, 0.25)) * thickness;
 }
 
+// Quarter-circle bevel profile, dual-bevel lens shift, hue-preserving tone curve, and wide haze
+// adapted from MasterKPG/rust-glass (MIT OR Apache-2.0).
+float lg_bevel_profile(float t) {
+    float u = 1.0 - saturate(t);
+    return 1.0 - sqrt(max(1.0 - u * u, 0.0));
+}
+
+// Signed pixel displacement along the outward normal at `depth` px inside the outline.
+// Combines a thin outward lip right at the rim with a wider inward curved bevel and a gentle
+// raised-shoulder pinch further in.
+float lg_lens_shift(
+    float depth,
+    float inner_amount,
+    float inner_height,
+    float outer_amount,
+    float outer_height,
+    float pinch,
+    float pinch_width
+) {
+    float d = outer_amount * lg_bevel_profile(depth / max(outer_height, 0.5))
+        - inner_amount * lg_bevel_profile(depth / max(inner_height, 0.5));
+    if (pinch > 0.0) {
+        float pt = saturate(depth / max(pinch_width, 1.0));
+        float h = sin(3.14159265 * pt);
+        d += pinch * h * (pt < 0.5 ? 1.0 : h);
+    }
+    return d;
+}
+
+// Wide 4-tap haze over the lowest Dual-Kawase mip (`t_glass_blur3`) so the glass center stays
+// calm and legible while keeping refracted outlines sharp.
+float3 lg_sample_haze(float2 win_pos, float radius_px) {
+    float2 half_px = g_lg_inv_backdrop_size * 0.5;
+    float2 e = float2(radius_px, radius_px) * 0.6 * g_lg_inv_backdrop_size;
+    float2 uv = (g_lg_backdrop_offset + win_pos) * g_lg_inv_backdrop_size;
+    float3 s0 = t_glass_blur3.Sample(s_sprite, clamp(uv + float2( e.x, 0.0), half_px, 1.0 - half_px)).rgb;
+    float3 s1 = t_glass_blur3.Sample(s_sprite, clamp(uv - float2( e.x, 0.0), half_px, 1.0 - half_px)).rgb;
+    float3 s2 = t_glass_blur3.Sample(s_sprite, clamp(uv + float2(0.0,  e.y), half_px, 1.0 - half_px)).rgb;
+    float3 s3 = t_glass_blur3.Sample(s_sprite, clamp(uv - float2(0.0,  e.y), half_px, 1.0 - half_px)).rgb;
+    return 0.25 * (s0 + s1 + s2 + s3);
+}
+
+// Remaps backdrop luminance into `[lo, hi]` with initial dark-end `slope`, preserving chroma.
+float lg_tone(float l, float lo, float hi, float slope) {
+    float range = max(hi - lo, 0.001);
+    if (slope <= 0.001) {
+        return lo + range * l;
+    }
+    if (slope < range) {
+        return lo + slope * l + (range - slope) * l * l;
+    }
+    float r = slope / range;
+    return lo + slope * l / pow(1.0 + (r * r * r - 1.0) * l * l * l, 1.0 / 3.0);
+}
+
+float3 lg_colored(float l, float3 chroma) {
+    return saturate(float3(l, l, l) + chroma);
+}
+
 float4 liquid_glass_fragment(FullscreenVertexOutput input): SV_Target {
     float2 pos = input.position.xy;
     float scale = g_lg_scale;
@@ -1675,25 +1734,28 @@ float4 liquid_glass_fragment(FullscreenVertexOutput input): SV_Target {
     float2 n2d = sdf.yz;
     float cov = smoothstep(0.68, -0.68, d);
 
-    // Soft physical drop shadow + subtle glass light transmission outside the outline.
+    // Soft physical drop shadow tinted by light passing through the glass.
     float3 under_rgb = float3(0.0, 0.0, 0.0);
     float under_a = 0.0;
     if (cov < 1.0) {
-        float shadow_y = (is_spatial ? 12.0 : 9.0) * scale;
-        float shadow_rad = (is_spatial ? 24.0 : 20.0) * scale;
+        float shadow_y = (is_spatial ? 12.0 : 8.0) * scale;
+        float shadow_rad = (is_spatial ? 24.0 : 22.0) * scale;
         float shadow_alpha = is_spatial
             ? (is_dark ? 0.44 : 0.22)
-            : (is_dark ? 0.36 : 0.20);
+            : (is_dark ? 0.34 : 0.18);
         float ds = lg_sd_squircle(rel - float2(0.0, shadow_y), half_size, cr, sq_n).x;
-        float soft = 1.0 / (1.0 + exp(ds / (shadow_rad * 0.18)));
-        float contact = exp(-max(d, 0.0) / (1.5 * scale)) * (is_dark ? 0.16 : 0.10);
+        float soft = 1.0 / (1.0 + exp(ds / (shadow_rad * 0.20)));
+        float contact = exp(-max(d, 0.0) / (1.3 * scale)) * (is_dark ? 0.15 : 0.09);
         float edge_dist = min(min(pos.x, pos.y), min(g_lg_viewport_size.x - pos.x, g_lg_viewport_size.y - pos.y));
         float edge_fade = smoothstep(0.0, 5.0 * scale, edge_dist);
         under_a = saturate((shadow_alpha * soft + contact) * edge_fade);
         if (under_a > 0.003) {
-            float shadow_tint = is_dark ? 0.18 : 0.34;
-            float3 bg_s = lg_vibrance(lg_sample_blur(pos, 2.8), 1.9);
-            under_rgb = min(bg_s * bg_s * 0.9, 1.0) * shadow_tint;
+            float shadow_tint = is_spatial
+                ? (is_dark ? 0.18 : 0.34)
+                : (is_dark ? 0.24 : 0.36);
+            float2 q_sh = pos - n2d * (max(d, 0.0) + half_min * 0.55);
+            float3 bg_s = lg_vibrance(lg_sample_blur(lerp(q_sh, center, 0.45), 2.85), 2.25);
+            under_rgb = min(bg_s * bg_s * 1.02, 1.0) * shadow_tint;
         }
     }
 
@@ -1705,30 +1767,55 @@ float4 liquid_glass_fragment(FullscreenVertexOutput input): SV_Target {
         float3 c;
 
         if (!is_spatial) {
-            // === CLEAR POLISHED GLASS (colorless optical glass, glossy reflection, crisp bevel) ===
-            float bezel_w = min(14.0 * scale, half_min * 0.42);
-            float bx = saturate(depth / bezel_w);
-            float u = 1.0 - bx;
-            float u4 = u * u * u * u;
-            float dh_dx = (u * u * u) / max(pow(max(1.0 - u4, 1e-4), 0.75), 0.22);
-            float slope = clamp(dh_dx * 0.45, 0.0, 1.85);
-            float3 N = normalize(float3(n2d * slope, 1.0));
+            // === LIQUID GLASS (dual-bevel lens, subtle dispersion, wide haze, hue-preserving tone) ===
+            float2 L_dir = normalize(float2(-0.55, -0.83));
+            float facing = dot(n2d, L_dir);
+            float near_l = max(facing, 0.0);
+            float far_l = max(-facing, 0.0);
 
-            // Keep blur light and glassy instead of heavy opaque fog: clear glass depth while
-            // still softening busy text smoothly behind menu items.
-            float interior_blur = lerp(0.45, 1.65, t);
-            float blur_lvl = interior_blur;
+            float inner_h = min(22.0 * scale, half_min * 0.52);
+            float inner_amt = lerp(24.0, 18.0, t) * scale;
+            float outer_h = 4.5 * scale;
+            float outer_amt = 3.5 * scale;
+            float pinch_w = min(18.0 * scale, half_min * 0.42);
+            float pinch_amt = lerp(2.2, 1.4, t) * scale;
 
-            // Clean, colorless optical bevel refraction (zero fake rainbow colors).
-            if (depth < bezel_w + 1.0) {
-                float thickness = lerp(14.0, 9.0, t) * scale;
-                float2 off = lg_snell_offset(N, 1.46, thickness);
-                c = lg_sample_blur(pos + off, blur_lvl);
+            // The curved rim stays clearer than the body so refracted edges look crisp and wet.
+            float interior_blur = lerp(0.55, 1.75, t);
+            float blur_lvl = interior_blur * lerp(0.45, 1.0, smoothstep(0.0, max(inner_h, 1.0), depth));
+
+            if (depth < max(inner_h, pinch_w) + 1.5 * scale) {
+                float shift = lg_lens_shift(depth, inner_amt, inner_h, outer_amt, outer_h, pinch_amt, pinch_w);
+                float disp = 0.095 * lerp(1.0, -0.55, smoothstep(0.0, 0.5, far_l));
+                if (abs(shift * disp) > 0.35) {
+                    c.r = lg_sample_blur(pos + n2d * (shift * (1.0 + disp)), blur_lvl).r;
+                    c.g = lg_sample_blur(pos + n2d * shift, blur_lvl).g;
+                    c.b = lg_sample_blur(pos + n2d * (shift * (1.0 - disp)), blur_lvl).b;
+                } else {
+                    c = lg_sample_blur(pos + n2d * shift, blur_lvl);
+                }
+
+                // Soft surrounding light spilling slightly onto the curved rim.
+                float spill = (is_dark ? 0.06 : 0.14) * exp(-depth / max(inner_h * 0.72, 1.0));
+                if (spill > 0.008) {
+                    c = lerp(c, lg_vibrance(lg_sample_blur(pos + n2d * (inner_h * 0.7 + 5.0 * scale), 2.5), 1.45), spill);
+                }
             } else {
                 c = lg_sample_blur(pos, interior_blur);
             }
 
-            // Live hovered-item glossy glass pill (pure colorless glass sheen + crisp top edge).
+            // Mix a wider, softer haze layer behind the center so menu labels stay effortless to read
+            // while preserving the crisp refracted outline.
+            float haze_mix = lerp(0.14, 0.42, t);
+            if (is_dark) {
+                haze_mix += smoothstep(0.35, 0.90, avg_luma) * 0.14;
+            } else {
+                haze_mix += smoothstep(0.45, 0.08, avg_luma) * 0.14;
+            }
+            float haze_edge = lerp(0.35, 1.0, smoothstep(0.0, inner_h * 0.85, depth));
+            c = lerp(c, lg_sample_haze(pos, 18.0 * scale), saturate(haze_mix * haze_edge));
+
+            // Live hovered-item glossy glass pill (pure glass sheen + crisp top edge).
             float pill_spec = 0.0;
             if (g_lg_hover_pill.z > 1.0 && g_lg_hover_pill.w > 1.0) {
                 float2 p_half = g_lg_hover_pill.zw * 0.5;
@@ -1740,54 +1827,61 @@ float4 liquid_glass_fragment(FullscreenVertexOutput input): SV_Target {
                     float p_depth = max(-dp, 0.0);
                     float p_rim = exp(-pow((p_depth - 0.65 * scale) / (0.65 * scale), 2.0));
                     float p_top = pow(saturate(dot(p_sdf.yz, float2(-0.25, -0.97)) * 0.5 + 0.5), 1.7);
-                    pill_spec = p_cov * (p_rim * (is_dark ? 0.22 : 0.46) * (0.18 + 0.82 * p_top)
+                    pill_spec = p_cov * (p_rim * (is_dark ? 0.24 : 0.48) * (0.18 + 0.82 * p_top)
                         + (is_dark ? 0.055 : 0.08));
                 }
             }
 
-            // Crisp optical saturation & high clarity so the pane reads as transparent glass,
-            // not flat opaque blur.
-            c = lg_vibrance(c, lerp(1.22, 1.42, t));
-
+            // Hue-preserving tone curve (adapts smoothly to bright white pages & dark windows
+            // without flattening colors into muddy gray).
+            float lum = lg_luma(c);
+            float sat = lerp(1.20, 1.32, t);
             if (is_dark) {
-                // Clear smoked crystal glass (high transparency, adapts smoothly over white pages).
-                float3 glass_tint = float3(0.055, 0.062, 0.075);
-                float base_veil = lerp(0.14, 0.44, t);
-                float adapt = smoothstep(0.32, 0.88, avg_luma) * lerp(0.42, 0.24, t);
-                float veil = saturate(base_veil + adapt);
-                c = lerp(c, glass_tint, veil);
+                float adapt = smoothstep(0.28, 0.90, avg_luma);
+                float lo = lerp(0.055, 0.115, t) * (1.0 - 0.25 * adapt);
+                float hi = lerp(0.54, 0.34, t);
+                hi = lerp(hi, lerp(0.32, 0.23, t), adapt);
+                float slope = lerp(0.68, 0.92, t);
+                c = lg_colored(lg_tone(lum, lo, hi, slope), (c - lum) * sat);
+                // Faint cool crystal undertone.
+                c = saturate(c + float3(0.0, 0.004, 0.011));
             } else {
-                // Clear airy crystal glass (high transparency, adapts smoothly over dark windows).
-                float3 glass_tint = float3(0.985, 0.99, 1.0);
-                float base_veil = lerp(0.16, 0.48, t);
-                float adapt = smoothstep(0.45, 0.06, avg_luma) * lerp(0.46, 0.28, t);
-                float veil = saturate(base_veil + adapt);
-                c = lerp(c, glass_tint, veil);
+                float adapt = smoothstep(0.48, 0.06, avg_luma);
+                float lo = lerp(0.34, 0.54, t);
+                lo = lerp(lo, lerp(0.64, 0.76, t), adapt);
+                float hi = 0.992;
+                float slope = lerp(0.44, 0.34, t);
+                c = lg_colored(lg_tone(lum, lo, hi, slope), (c - lum) * sat);
+                c = saturate(c + float3(0.0, 0.002, 0.006));
             }
 
-            // === POLISHED GLASS SURFACE REFLECTION ===
-            // Smooth diagonal specular glass reflection across the pane (makes it read as real
-            // reflective glass instead of flat matte blur!).
+            // Gentle diagonal glass reflection across the upper pane + soft bottom bounce.
             float2 uv_panel = saturate((pos - panel_origin) / max(panel_size, float2(1.0, 1.0)));
-            // Broad soft top-left studio glass reflection gradient.
             float diag = uv_panel.x * 0.55 + uv_panel.y * 0.85;
-            float top_gloss = pow(saturate(1.0 - diag * 1.15), 2.1);
-            // Crisp subtle secondary angled glass reflection streak across the upper pane.
-            float streak_coord = (uv_panel.x * 0.68 + uv_panel.y * 0.73) - 0.34;
-            float glass_streak = exp(-streak_coord * streak_coord * 28.0) * saturate(1.0 - uv_panel.y * 1.15);
-            // Gentle bottom-edge upward bounce sheen (physical glass internal reflection).
-            float bot_bounce = pow(saturate(uv_panel.y - 0.72) / 0.28, 2.2) * (is_dark ? 0.035 : 0.06);
+            float top_gloss = pow(saturate(1.0 - diag * 1.15), 2.2);
+            float bot_bounce = pow(saturate(uv_panel.y - 0.74) / 0.26, 2.2) * (is_dark ? 0.03 : 0.055);
+            c = lerp(c, float3(1.0, 1.0, 1.0), saturate(top_gloss * (is_dark ? 0.085 : 0.19) + bot_bounce));
 
-            float surface_sheen = top_gloss * (is_dark ? 0.115 : 0.24)
-                + glass_streak * (is_dark ? 0.050 : 0.11)
-                + bot_bounce;
-            c = lerp(c, float3(1.0, 1.0, 1.0), saturate(surface_sheen));
-
-            // Optional Windows accent tint.
+            // Optional Windows accent tint (tracks backdrop luminance so glass stays dimensional).
             if (g_lg_tint_rgb.a > 0.001) {
-                float lum = lg_luma(c);
-                float3 accented = g_lg_tint_rgb.rgb * (0.86 + 0.26 * lum) + 0.05 * lum;
+                float t_lum = lg_luma(c);
+                float3 accented = g_lg_tint_rgb.rgb * (0.86 + 0.26 * t_lum) + 0.05 * t_lum;
                 c = lerp(c, saturate(accented), g_lg_tint_rgb.a);
+            }
+
+            // Directional inner body shade (near light) and focused exit glow (far side).
+            float body_w = max(min(half_min * 0.92, 34.0 * scale), 1.0);
+            float body_e = 1.0 - smoothstep(0.0, body_w, depth);
+            c *= 1.0 - (is_dark ? 0.085 : 0.048) * body_e * body_e * near_l;
+            c = lerp(c, float3(1.0, 1.0, 1.0), (is_dark ? 0.085 : 0.14) * body_e * body_e * far_l);
+
+            // Subtle interactive exposure glow around the live cursor (kept mild for text legibility).
+            if (g_lg_cursor_pos.z > 0.5) {
+                float2 q_cur = (pos - g_lg_cursor_pos.xy) / (115.0 * scale);
+                float w_cur = (is_dark ? 0.11 : 0.07) * (0.20 + 0.80 * exp(-dot(q_cur, q_cur) * 1.6));
+                float c_lum = lg_luma(c);
+                float3 lit = (1.0 + w_cur) * (c + 0.42 * w_cur * (c - c_lum));
+                c = saturate(lit);
             }
 
             // Apply hovered glossy glass pill.
@@ -1795,44 +1889,38 @@ float4 liquid_glass_fragment(FullscreenVertexOutput input): SV_Target {
                 c = lerp(c, float3(1.0, 1.0, 1.0), saturate(pill_spec));
             }
 
-            // === PHYSICAL THICK-GLASS BEVEL EDGE (PURE NEUTRAL CRYSTAL, ZERO RAINBOWS) ===
-            float2 L1 = normalize(float2(-0.55, -0.83)); // Overhead-left glass light
-            float2 L2 = normalize(float2( 0.55,  0.83)); // Subtle bottom-right bounce
-
-            // 1. Subtle inner glass thickness shadow just inside the bevel (~2..6px),
-            // giving real physical 3D glass edge depth.
+            // === PHYSICAL THICK-GLASS BEVEL EDGE ===
+            // 1. Subtle inner glass thickness groove just inside the bevel.
             if (depth > 1.2 * scale && depth < 9.0 * scale) {
                 float groove = exp(-pow((depth - 2.8 * scale) / (2.0 * scale), 2.0));
-                float groove_k = groove * (is_dark ? 0.14 : 0.065);
-                c *= (1.0 - groove_k);
+                c *= 1.0 - groove * (is_dark ? 0.13 : 0.06);
             }
 
-            // 2. Crisp 1px outer micro-bevel hairline so light glass pops on pure white pages.
-            if (depth < 1.6 * scale) {
-                float edge_hair = exp(-pow(depth / (0.60 * scale), 2.0));
-                float dark_k = (is_dark ? 0.24 : 0.16) * edge_hair;
-                c *= (1.0 - dark_k);
+            // 2. Backdrop-colored dark refraction line right along the edge (fades on the far side).
+            if (depth < 1.8 * scale) {
+                float edge_hair = exp(-pow(max(depth - 0.18 * scale, 0.0) / max(0.50 * scale, 0.7), 2.0));
+                float3 edge_c = lg_vibrance(lg_sample_blur(lerp(pos - n2d * half_min, center, 0.75), 2.6), 1.45) * 0.42;
+                float by_light = 1.0 - 0.88 * smoothstep(0.1, 0.8, far_l);
+                c = lerp(c, edge_c, (is_dark ? 0.30 : 0.22) * edge_hair * by_light);
             }
 
-            // 3. Razor-sharp pure white/silver glass specular rim + live cursor reflection.
-            if (depth < 7.0 * scale) {
-                float rim_line = exp(-pow((depth - 0.85 * scale) / (0.62 * scale), 2.0));
-                float inner_lip = exp(-pow((depth - 2.10 * scale) / (1.05 * scale), 2.0)) * 0.22;
-
-                float spec1 = pow(max(dot(n2d, L1), 0.0), 1.8);
-                float spec2 = pow(max(dot(n2d, L2), 0.0), 2.8) * 0.36;
+            // 3. Color-kissed opposing specular rim + far-side exit halo + live cursor glint.
+            if (depth < 7.5 * scale) {
+                float rim_line = exp(-pow((depth - 0.78 * scale) / max(0.68 * scale, 0.85), 2.0));
+                float halo = exp(-depth / max(2.1 * scale, 0.9)) * 0.22 * smoothstep(0.0, 0.5, far_l);
+                float dir = min(0.84 * pow(near_l, 1.6) + pow(far_l, 1.2), 1.0);
 
                 float cursor_glint = 0.0;
                 if (g_lg_cursor_pos.z > 0.5) {
                     float d_cur = length(pos - g_lg_cursor_pos.xy) / (110.0 * scale);
-                    cursor_glint = exp(-d_cur * d_cur) * 0.45;
+                    cursor_glint = exp(-d_cur * d_cur) * 0.42;
                 }
 
-                float ambient_rim = is_dark ? 0.20 : 0.32;
-                float rim_energy = rim_line * (ambient_rim + 0.78 * spec1 + spec2 + cursor_glint)
-                    + inner_lip * (0.25 + 0.75 * spec1 + 0.35 * cursor_glint);
-                float rim_a = saturate(rim_energy * (is_dark ? 0.82 : 0.94));
-                c = lerp(c, float3(1.0, 1.0, 1.0), rim_a);
+                float ambient_rim = is_dark ? 0.22 : 0.34;
+                float rim_energy = rim_line * (ambient_rim + (1.0 - ambient_rim) * dir + cursor_glint)
+                    + halo * (dir + 0.35 * cursor_glint);
+                float3 rim_rgb = lerp(float3(1.0, 1.0, 1.0), min(lg_vibrance(c, 1.4) * 1.5 + 0.15, 1.0), 0.25);
+                c = lerp(c, rim_rgb, saturate(rim_energy * (is_dark ? 0.80 : 0.92)));
             }
         } else {
             // === SPATIAL UI (visionOS velvety frosted glass, GPU-accelerated) ===
