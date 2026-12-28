@@ -843,10 +843,6 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
     matches
 }
 
-fn split_status_parts(full: &'static str, fallback_sub: &'static str) -> (&'static str, &'static str) {
-    full.split_once(" · ").unwrap_or((full, fallback_sub))
-}
-
 pub(crate) fn render_app(
     app: &mut LynxMenuApp,
     window: &mut Window,
@@ -1341,83 +1337,7 @@ fn render_sidebar(
             .into_any_element()
     };
 
-    // Interactive Hook Status Footer + quiet version
-    let (status_title, status_sub, status_full, badge_color, show_halo) = if !app.installed {
-        (
-            s.status_not_installed,
-            s.install_hook,
-            s.status_not_installed,
-            HeroBadgeColor::Default,
-            false,
-        )
-    } else if !app.enabled {
-        let (head, sub) = split_status_parts(s.status_paused, s.tray_paused);
-        (head, sub, s.status_paused, HeroBadgeColor::Warning, true)
-    } else if app.diagnostics.explorer_hook_loaded {
-        let (head, sub) = split_status_parts(s.status_active_hooked, s.tray_active);
-        (
-            head,
-            sub,
-            s.status_active_hooked,
-            HeroBadgeColor::Success,
-            true,
-        )
-    } else {
-        let (head, sub) = split_status_parts(s.status_active_waiting, s.tray_active);
-        (
-            head,
-            sub,
-            s.status_active_waiting,
-            HeroBadgeColor::Accent,
-            true,
-        )
-    };
-
-    let status_hover =
-        window.use_keyed_state("sidebar-status-hover", cx, |_, _| false);
-    let is_status_hovered = *status_hover.read(cx);
-    let status_bg = HeroMotion::transition_color(
-        "sidebar-status-bg",
-        if is_status_hovered {
-            hero.fill_hover
-        } else {
-            hero.fill
-        },
-        HeroMotion::color_smooth(140),
-        window,
-        cx,
-    );
-    let status_border = HeroMotion::transition_color(
-        "sidebar-status-border",
-        if is_status_hovered {
-            hero.border.opacity(0.90)
-        } else {
-            hero.border.opacity(0.55)
-        },
-        HeroMotion::color_smooth(140),
-        window,
-        cx,
-    );
-    let status_focus = window
-        .use_keyed_state("sidebar-status-focus", cx, |_, cx| cx.focus_handle())
-        .read(cx)
-        .clone();
-    let status_focus_visible = status_focus.is_focused(window)
-        && window.last_input_was_keyboard()
-        && cx.theme().focus_ring;
-    let status_hover_cb = status_hover.clone();
-
     let footer = if is_rail {
-        let tip = SharedString::from(status_full);
-        let rail_bounds_state =
-            window.use_keyed_state("sidebar-status-rail-bounds", cx, |_, _| {
-                Bounds::<Pixels>::default()
-            });
-        let rail_bounds = *rail_bounds_state.read(cx);
-        let rail_bs = rail_bounds_state.clone();
-        let rail_side_tip = is_status_hovered.then(|| {
-            HeroTooltip::side_anchored("sidebar-status-rail-tip", rail_bounds, tip, None, cx)
-        });
         let shortcuts_rail_btn = sidebar_icon_btn(
             "sidebar-shortcuts-rail",
             icons::solar_linear_icon("keyboard"),
@@ -1445,53 +1365,8 @@ fn render_sidebar(
                     .child(HeroSeparator::horizontal().opacity(0.65)),
             )
             .child(shortcuts_rail_btn)
-            .child(
-                div()
-                    .id("sidebar-status-rail")
-                    .size(px(38.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(hero.radius.xl)
-                    .bg(status_bg)
-                    .border_1()
-                    .border_color(status_border)
-                    .when(status_focus_visible, |this| {
-                        this.shadow(hero.focus_ring_shadows())
-                    })
-                    .track_focus(&status_focus.tab_stop(true))
-                    .cursor_pointer()
-                    .on_prepaint(move |bounds, _, cx| {
-                        if *rail_bs.read(cx) != bounds {
-                            rail_bs.update(cx, |b, _| *b = bounds);
-                        }
-                    })
-                    .on_hover(move |hovered, _, cx| {
-                        status_hover_cb.update(cx, |h, cx| {
-                            if *h != *hovered {
-                                *h = *hovered;
-                                cx.notify();
-                            }
-                        });
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.select_page(AppPage::System, cx);
-                    }))
-                    .when_some(rail_side_tip, |this, tip| this.child(tip))
-                    .child(
-                        HeroBadge::dot()
-                            .color(badge_color)
-                            .dot_size(px(7.))
-                            .halo(show_halo),
-                    ),
-            )
             .into_any_element()
     } else {
-        let chevron = if rtl {
-            IconName::ChevronLeft
-        } else {
-            IconName::ChevronRight
-        };
         let update_hint = if has_ready_update {
             Some(s.update_status_ready)
         } else if has_update {
@@ -1549,84 +1424,6 @@ fn render_sidebar(
             .pb_3()
             .gap_2()
             .child(HeroSeparator::horizontal().opacity(0.65))
-            .child(
-                h_flex()
-                    .id("sidebar-status-card")
-                    .flex_row_dir(cx)
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap_2p5()
-                    .px_3()
-                    .py_2p5()
-                    .rounded(hero.radius.xl)
-                    .bg(status_bg)
-                    .border_1()
-                    .border_color(status_border)
-                    .when(status_focus_visible, |this| {
-                        this.shadow(hero.focus_ring_shadows())
-                    })
-                    .track_focus(&status_focus.tab_stop(true))
-                    .cursor_pointer()
-                    .on_hover(move |hovered, _, cx| {
-                        status_hover_cb.update(cx, |h, cx| {
-                            if *h != *hovered {
-                                *h = *hovered;
-                                cx.notify();
-                            }
-                        });
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.select_page(AppPage::System, cx);
-                    }))
-                    .child(
-                        h_flex()
-                            .flex_row_dir(cx)
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap_2p5()
-                            .child(
-                                HeroBadge::dot()
-                                    .color(badge_color)
-                                    .dot_size(px(7.))
-                                    .halo(show_halo),
-                            )
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_xs()
-                                            .font_semibold()
-                                            .line_height(relative(1.2))
-                                            .text_color(hero.foreground)
-                                            .text_start(cx)
-                                            .child(status_title),
-                                    )
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(11.))
-                                            .line_height(relative(1.2))
-                                            .text_color(hero.muted)
-                                            .text_start(cx)
-                                            .child(status_sub),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        Icon::new(chevron)
-                            .size(px(14.))
-                            .text_color(hero.muted.opacity(0.75))
-                            .flex_shrink_0(),
-                    ),
-            )
             .child(
                 h_flex()
                     .flex_row_dir(cx)
@@ -10596,18 +10393,6 @@ mod tests {
         assert_eq!(
             super::ExtensionRowStatus::from_row(&make_row(99_999)),
             super::ExtensionRowStatus::VerySlow
-        );
-    }
-
-    #[test]
-    fn split_status_parts_extracts_headline_and_detail() {
-        assert_eq!(
-            super::split_status_parts("Active · Explorer hooked", "fallback"),
-            ("Active", "Explorer hooked")
-        );
-        assert_eq!(
-            super::split_status_parts("Not installed", "Install hook"),
-            ("Not installed", "Install hook")
         );
     }
 
