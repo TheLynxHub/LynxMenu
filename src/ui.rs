@@ -1541,7 +1541,7 @@ fn render_sidebar(
             if shortcuts_hovered {
                 hero.fill_hover
             } else {
-                gpui_kit::transparent_black()
+                hero.fill_hover.opacity(0.0)
             },
             HeroMotion::color_smooth(120),
             window,

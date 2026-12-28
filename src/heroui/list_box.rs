@@ -19,6 +19,7 @@ struct HeroListBoxBounds {
     container: Bounds<Pixels>,
     selected_id: Option<ElementId>,
     selected_item: Option<Bounds<Pixels>>,
+    sliding_enabled: bool,
 }
 
 #[derive(Default)]
@@ -103,6 +104,15 @@ fn active_pill_bg(tokens: &HeroTokens) -> gpui_kit::Hsla {
     }
 }
 
+/// Soft translucent press tint matching `fill_hover` so clicks never flash an opaque slab.
+fn item_press_bg(tokens: &HeroTokens) -> gpui_kit::Hsla {
+    if tokens.is_dark {
+        tokens.foreground.opacity(0.16)
+    } else {
+        tokens.foreground.opacity(0.105)
+    }
+}
+
 fn active_pill_shadow(tokens: &HeroTokens) -> Vec<gpui_kit::BoxShadow> {
     if tokens.is_dark {
         vec![
@@ -120,7 +130,9 @@ impl gpui_kit::RenderOnce for HeroListBox {
         let tokens = HeroTokens::for_theme(cx.theme());
 
         let bounds_rc = if self.sliding_indicator {
-            Some(shared_list_box_bounds(window, cx, self.id.clone()))
+            let rc = shared_list_box_bounds(window, cx, self.id.clone());
+            rc.borrow_mut().sliding_enabled = true;
+            Some(rc)
         } else {
             None
         };
@@ -455,10 +467,14 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
         let bounds_rc = self
             .layout_group
             .map(|group_id| shared_list_box_bounds(window, cx, group_id));
-        let has_sliding_indicator = bounds_rc.as_ref().is_some_and(|rc| {
-            let b = rc.borrow();
-            b.container.size.width > px(0.) && b.selected_item.is_some()
-        });
+        let (has_sliding_indicator, sliding_enabled) =
+            bounds_rc.as_ref().map_or((false, false), |rc| {
+                let b = rc.borrow();
+                (
+                    b.container.size.width > px(0.) && b.selected_item.is_some(),
+                    b.sliding_enabled,
+                )
+            });
 
         let hovered_state =
             window.use_keyed_state((self.id.clone(), "hero-lbi-hover"), cx, |_, _| false);
@@ -499,21 +515,22 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
             cx,
         );
 
-        let hover_bg = if has_sliding_indicator && self.selected {
+        let show_static_pill = self.selected && !has_sliding_indicator;
+        let hover_bg = if (has_sliding_indicator || sliding_enabled) && self.selected {
             tokens.fill_hover.opacity(0.0)
         } else if is_danger {
             tokens.danger_soft
         } else if is_pressed {
-            tokens.default.opacity(0.70)
+            item_press_bg(&tokens)
         } else {
             tokens.fill_hover
         };
-        let idle_bg = if self.selected && !has_sliding_indicator {
+        let idle_bg = if show_static_pill && !sliding_enabled {
             active_pill_bg(&tokens)
         } else if self.highlighted {
             tokens.fill_hover
         } else {
-            hover_bg.opacity(0.0)
+            tokens.fill_hover.opacity(0.0)
         };
 
         let target_bg = if is_hovered || is_pressed {
@@ -528,6 +545,12 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
             window,
             cx,
         );
+        // Paint the first-frame fallback pill directly so opaque pill colors never pollute transition_color.
+        let row_bg = if show_static_pill && sliding_enabled {
+            active_pill_bg(&tokens)
+        } else {
+            animated_bg
+        };
 
         let item_id = self.id.clone();
         let is_selected = self.selected;
@@ -611,8 +634,8 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
             .when(self.disabled, |this| {
                 this.cursor_not_allowed().opacity(tokens.disabled_opacity)
             })
-            .bg(animated_bg)
-            .when(self.selected && !has_sliding_indicator, |this| {
+            .bg(row_bg)
+            .when(show_static_pill, |this| {
                 this.when(tokens.is_dark, |this| {
                     this.border_1().border_color(tokens.foreground.opacity(0.07))
                 })
@@ -740,6 +763,20 @@ impl gpui_kit::RenderOnce for HeroListBoxItem {
                 .into_any_element()
         } else {
             row.into_any_element()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn item_press_bg_stays_translucent_and_slightly_stronger_than_hover() {
+        for tokens in [HeroTokens::light(), HeroTokens::dark()] {
+            let press = item_press_bg(&tokens);
+            assert!(press.a > tokens.fill_hover.a);
+            assert!(press.a < 0.25);
         }
     }
 }

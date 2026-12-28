@@ -584,11 +584,27 @@ impl Interpolate for LinearRgba {
     fn interpolate(&self, target: &Self, t: f32) -> Self {
         let a = self.0;
         let b = target.0;
+        // Blend in premultiplied alpha so fading to/from transparent_black() preserves RGB hue.
+        let alpha = a.a + (b.a - a.a) * t;
+        if alpha <= f32::EPSILON {
+            return Self(Rgba {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            });
+        }
+        let ar = a.r * a.a;
+        let ag = a.g * a.a;
+        let ab = a.b * a.a;
+        let br = b.r * b.a;
+        let bg = b.g * b.a;
+        let bb = b.b * b.a;
         Self(Rgba {
-            r: a.r + (b.r - a.r) * t,
-            g: a.g + (b.g - a.g) * t,
-            b: a.b + (b.b - a.b) * t,
-            a: a.a + (b.a - a.a) * t,
+            r: (ar + (br - ar) * t) / alpha,
+            g: (ag + (bg - ag) * t) / alpha,
+            b: (ab + (bb - ab) * t) / alpha,
+            a: alpha,
         })
     }
 }
@@ -706,5 +722,26 @@ mod tests {
             .interpolate(&LinearRgba(dark.danger_hover.to_rgb()), 0.5)
             .0;
         assert!(mid.r > mid.g + 0.25 && mid.r > mid.b + 0.25);
+    }
+
+    #[test]
+    fn transparent_fade_preserves_rgb_with_premultiplied_alpha() {
+        let white_tint = Rgba {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.12,
+        };
+        let clear = Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        };
+        let mid = LinearRgba(white_tint).interpolate(&LinearRgba(clear), 0.5).0;
+        assert!((mid.a - 0.06).abs() < 1e-4);
+        assert!((mid.r - 1.0).abs() < 1e-4);
+        assert!((mid.g - 1.0).abs() < 1e-4);
+        assert!((mid.b - 1.0).abs() < 1e-4);
     }
 }
