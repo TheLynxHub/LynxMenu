@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -21,12 +22,12 @@ use gpui_kit::{
 
 use crate::heroui::{
     HeroAlert, HeroBadge, HeroBadgeAnchor, HeroBadgeColor, HeroBreadcrumbItem, HeroBreadcrumbs,
-    HeroButton, HeroCard, HeroCheckbox, HeroChip, HeroChipColor, HeroChipVariant, HeroColorPicker,
-    HeroColorSwatchPicker, HeroDescriptionList, HeroDisclosure, HeroKbd, HeroListBox,
-    HeroListBoxItem, HeroListBoxSection, HeroMotion, HeroProgressBar, HeroProgressColor,
-    HeroRadioCard, HeroRadioGroup, HeroScrollShadow, HeroSearchField, HeroSelect, HeroSeparator,
-    HeroSize, HeroSlider, HeroSwatchSize, HeroSwitch, HeroTabItem, HeroTabs, HeroToggleButton,
-    HeroToggleButtonGroup, HeroTokens, HeroTooltip,
+    HeroButton, HeroCard, HeroCheckbox, HeroCheckboxCard, HeroCheckboxGroup, HeroChip,
+    HeroChipColor, HeroChipVariant, HeroColorPicker, HeroColorSwatchPicker, HeroDescriptionList,
+    HeroDisclosure, HeroKbd, HeroListBox, HeroListBoxItem, HeroListBoxSection, HeroMotion,
+    HeroProgressBar, HeroProgressColor, HeroRadioCard, HeroRadioGroup, HeroScrollShadow,
+    HeroSearchField, HeroSelect, HeroSeparator, HeroSize, HeroSlider, HeroSwatchSize, HeroSwitch,
+    HeroToggleButton, HeroToggleButtonGroup, HeroTokens, HeroTooltip,
 };
 use crate::{
     FocusSearch, LynxMenuApp, NavAppearance, NavBack, NavExtensions, NavGeneral, NavGoTo,
@@ -139,12 +140,104 @@ impl AppearanceSubPage {
     }
 }
 
+/// Focused drill-down sub-pages nested inside [`AppPage::MenuTools`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum MenuToolsSubPage {
+    Clipboard,
+    ViewMenu,
+    Selection,
+    Attributes,
+    FolderSize,
+    QuickUtilities,
+    TaskbarPower,
+}
+
+impl MenuToolsSubPage {
+    fn title(self, s: &'static Strings) -> &'static str {
+        match self {
+            Self::Clipboard => s.card_extra_clipboard,
+            Self::ViewMenu => s.card_extra_view_menu,
+            Self::Selection => s.card_extra_select,
+            Self::Attributes => s.card_extra_attr,
+            Self::FolderSize => s.card_extra_folder_size,
+            Self::QuickUtilities => s.card_extra_utils,
+            Self::TaskbarPower => s.card_extra_taskbar_power,
+        }
+    }
+
+    fn subtitle(self, s: &'static Strings) -> &'static str {
+        match self {
+            Self::Clipboard => s.menu_tools_clipboard_summary,
+            Self::ViewMenu => s.menu_tools_view_summary,
+            Self::Selection => s.menu_tools_select_summary,
+            Self::Attributes => s.menu_tools_attr_summary,
+            Self::FolderSize => s.menu_tools_folder_size_summary,
+            Self::QuickUtilities => s.menu_tools_utils_summary,
+            Self::TaskbarPower => s.menu_tools_taskbar_summary,
+        }
+    }
+
+    fn solar_icon_slug(self) -> &'static str {
+        match self {
+            Self::Clipboard => "clipboard-list",
+            Self::ViewMenu => "eye",
+            Self::Selection => "checklist-minimalistic",
+            Self::Attributes => "tag-horizontal",
+            Self::FolderSize => "pie-chart-2",
+            Self::QuickUtilities => "wrench",
+            Self::TaskbarPower => "bolt",
+        }
+    }
+
+    fn scroll_key(self) -> usize {
+        match self {
+            Self::Clipboard => 1,
+            Self::ViewMenu => 2,
+            Self::Selection => 3,
+            Self::Attributes => 4,
+            Self::FolderSize => 5,
+            Self::QuickUtilities => 6,
+            Self::TaskbarPower => 7,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ActiveSubPage {
+    Appearance(AppearanceSubPage),
+    MenuTools(MenuToolsSubPage),
+}
+
+impl ActiveSubPage {
+    fn title(self, s: &'static Strings) -> &'static str {
+        match self {
+            Self::Appearance(sub) => sub.title(s),
+            Self::MenuTools(sub) => sub.title(s),
+        }
+    }
+
+    fn subtitle(self, s: &'static Strings) -> &'static str {
+        match self {
+            Self::Appearance(sub) => sub.subtitle(s),
+            Self::MenuTools(sub) => sub.subtitle(s),
+        }
+    }
+
+    fn scroll_key(self) -> usize {
+        match self {
+            Self::Appearance(sub) => sub.scroll_key(),
+            Self::MenuTools(sub) => sub.scroll_key(),
+        }
+    }
+}
+
 /// Destination opened when selecting a sidebar search hit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SearchTarget {
     Page(AppPage),
     GeneralSurfaces,
     AppearanceSub(AppearanceSubPage),
+    MenuToolsSub(MenuToolsSubPage),
     ShortcutsDialog,
 }
 
@@ -154,6 +247,7 @@ impl SearchTarget {
             Self::Page(page) => page.solar_icon_slug(),
             Self::GeneralSurfaces => "layers-minimalistic",
             Self::AppearanceSub(sub) => sub.solar_icon_slug(),
+            Self::MenuToolsSub(sub) => sub.solar_icon_slug(),
             Self::ShortcutsDialog => "keyboard",
         }
     }
@@ -163,6 +257,7 @@ impl SearchTarget {
             Self::Page(page) => page.title(s),
             Self::GeneralSurfaces => s.page_general_title,
             Self::AppearanceSub(_) => s.page_appearance_title,
+            Self::MenuToolsSub(_) => s.page_menu_tools_title,
             Self::ShortcutsDialog => s.page_shortcuts_title,
         }
     }
@@ -185,7 +280,7 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
     let needle = trimmed.to_lowercase();
     let s = lang.strings();
 
-    let catalog: [(&'static str, SearchTarget, &'static str, &[&'static str], &'static str); 24] = [
+    let catalog: [(&'static str, SearchTarget, &'static str, &[&'static str], &'static str); 25] = [
         (
             "hit-context-menu",
             SearchTarget::Page(AppPage::General),
@@ -301,21 +396,27 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
             "layout motion density compact standard quick bar icons only hotkey hints keycaps underline animation fade slide staggered speed",
         ),
         (
-            "hit-clipboard",
+            "hit-menu-tools",
             SearchTarget::Page(AppPage::MenuTools),
+            s.page_menu_tools_title,
+            &[s.page_menu_tools_subtitle, s.menu_tools_group_files],
+            "menu tools extra helpers context menu tools",
+        ),
+        (
+            "hit-clipboard",
+            SearchTarget::MenuToolsSub(MenuToolsSubPage::Clipboard),
             s.card_extra_clipboard,
             &[
-                s.page_menu_tools_title,
                 s.extra_copy_path_title,
                 s.extra_copy_relative_title,
                 s.extra_copy_hash_title,
                 s.extra_copy_contents_title,
             ],
-            "menu tools extra clipboard copy path quoted unquoted forward uri wsl relative path developer hash checksum md5 sha1 sha256 sha512 crc32 file contents text image",
+            "clipboard copy path quoted unquoted forward uri wsl relative path developer hash checksum md5 sha1 sha256 sha512 crc32 file contents text image",
         ),
         (
             "hit-view-menu",
-            SearchTarget::Page(AppPage::MenuTools),
+            SearchTarget::MenuToolsSub(MenuToolsSubPage::ViewMenu),
             s.card_extra_view_menu,
             &[
                 s.extra_view_toggles_title,
@@ -326,14 +427,14 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
         ),
         (
             "hit-selection",
-            SearchTarget::Page(AppPage::MenuTools),
+            SearchTarget::MenuToolsSub(MenuToolsSubPage::Selection),
             s.card_extra_select,
             &[s.extra_select_title, s.extra_select_same_type_title],
             "select all invert none same type extension",
         ),
         (
             "hit-attributes",
-            SearchTarget::Page(AppPage::MenuTools),
+            SearchTarget::MenuToolsSub(MenuToolsSubPage::Attributes),
             s.card_extra_attr,
             &[
                 s.extra_attr_title,
@@ -344,14 +445,14 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
         ),
         (
             "hit-folder-size",
-            SearchTarget::Page(AppPage::MenuTools),
+            SearchTarget::MenuToolsSub(MenuToolsSubPage::FolderSize),
             s.card_extra_folder_size,
-            &[s.extra_folder_size_title],
+            &[s.extra_folder_size_title, s.folder_size_details_title],
             "folder size file count item count scan",
         ),
         (
             "hit-utilities",
-            SearchTarget::Page(AppPage::MenuTools),
+            SearchTarget::MenuToolsSub(MenuToolsSubPage::QuickUtilities),
             s.card_extra_utils,
             &[
                 s.extra_utils_title,
@@ -363,7 +464,7 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
         ),
         (
             "hit-taskbar-power",
-            SearchTarget::Page(AppPage::MenuTools),
+            SearchTarget::MenuToolsSub(MenuToolsSubPage::TaskbarPower),
             s.card_extra_taskbar_power,
             &[s.extra_tb_power_title, s.extra_tb_restart_explorer_title],
             "taskbar power cascade tile minimize restart explorer lock end unresponsive",
@@ -496,7 +597,7 @@ pub(crate) fn render_app(
         .on_action(
             cx.listener(|this, _: &NavUpdates, _, cx| this.select_page(AppPage::Updates, cx)),
         )
-        .on_action(cx.listener(|this, _: &NavBack, _, cx| this.navigate_back(cx)))
+        .on_action(cx.listener(|this, _: &NavBack, window, cx| this.navigate_back(window, cx)))
         .on_action(cx.listener(|this, _: &OpenShortcuts, window, cx| {
             this.open_shortcuts_dialog(window, cx);
         }))
@@ -1353,9 +1454,11 @@ fn render_main_pane(
     cx: &mut Context<LynxMenuApp>,
 ) -> impl IntoElement {
     let page = app.active_page;
-    let subpage = (page == AppPage::Appearance)
-        .then_some(app.appearance_subpage)
-        .flatten();
+    let subpage = match page {
+        AppPage::Appearance => app.appearance_subpage.map(ActiveSubPage::Appearance),
+        AppPage::MenuTools => app.menu_tools_subpage.map(ActiveSubPage::MenuTools),
+        _ => None,
+    };
     let s = app.language.strings();
     let rtl = app.is_rtl();
 
@@ -1378,7 +1481,7 @@ fn render_main_pane(
     let page_body = match page {
         AppPage::General => render_general_page(app, cx).into_any_element(),
         AppPage::Appearance => render_appearance_page(app, window, cx),
-        AppPage::MenuTools => render_menu_tools_page(app, cx).into_any_element(),
+        AppPage::MenuTools => render_menu_tools_page(app, window, cx),
         AppPage::GoTo => render_go_to_page(app, cx).into_any_element(),
         AppPage::Extensions => render_extensions_page(app, cx).into_any_element(),
         AppPage::System => render_system_page(app, window, cx).into_any_element(),
@@ -1408,7 +1511,7 @@ fn render_main_pane(
             (current.1, current.2)
         }
     };
-    let scroll_slot = (page as usize) * 8 + subpage.map_or(0, AppearanceSubPage::scroll_key);
+    let scroll_slot = (page as usize) * 8 + subpage.map_or(0, ActiveSubPage::scroll_key);
     let page_scroll = window
         .use_keyed_state(("lynx-page-scroll", scroll_slot), cx, |_, _| {
             ScrollHandle::new()
@@ -1517,8 +1620,8 @@ fn render_main_pane(
                                         .icon(icons::solar_linear_icon(back_slug))
                                         .accessibility_label(s.nav_back)
                                         .tooltip(s.nav_back)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.navigate_back(cx);
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.navigate_back(window, cx);
                                         })),
                                 )
                                 .child(
@@ -1531,16 +1634,16 @@ fn render_main_pane(
                                             HeroBreadcrumbs::new()
                                                 .item(
                                                     HeroBreadcrumbItem::new(
-                                                        "crumb-appearance-root",
+                                                        "crumb-page-root",
                                                         page.title(s),
                                                     )
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.select_appearance_subpage(None, cx);
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.navigate_back(window, cx);
                                                     })),
                                                 )
                                                 .item(
                                                     HeroBreadcrumbItem::new(
-                                                        "crumb-appearance-sub",
+                                                        "crumb-page-sub",
                                                         sub.title(s),
                                                     )
                                                     .current(true),
@@ -1548,9 +1651,10 @@ fn render_main_pane(
                                         )
                                         .child(
                                             div()
+                                                .w_full()
                                                 .text_xs()
                                                 .text_color(hero.muted)
-                                                .child(crate::i18n::rtl_text(
+                                                .child(crate::i18n::rtl_paragraph(
                                                     sub.subtitle(s),
                                                     rtl,
                                                 )),
@@ -1571,9 +1675,10 @@ fn render_main_pane(
                                 )
                                 .child(
                                     div()
+                                        .w_full()
                                         .text_xs()
                                         .text_color(hero.muted)
-                                        .child(crate::i18n::rtl_text(page.subtitle(s), rtl)),
+                                        .child(crate::i18n::rtl_paragraph(page.subtitle(s), rtl)),
                                 )
                                 .into_any_element()
                         })
@@ -2122,9 +2227,11 @@ fn appearance_layout_summary(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn nav_setting_row(
     id: impl Into<ElementId>,
     icon_slug: &'static str,
+    accent: bool,
     title: &'static str,
     description: impl Into<SharedString>,
     trailing: Option<AnyElement>,
@@ -2206,7 +2313,7 @@ fn nav_setting_row(
                 .gap_3()
                 .child(setting_icon_badge(
                     icons::solar_linear_icon(icon_slug),
-                    false,
+                    accent,
                     cx.theme(),
                 ))
                 .child(
@@ -2227,11 +2334,11 @@ fn nav_setting_row(
                                 div()
                                     .w_full()
                                     .min_w_0()
-                                    .truncate()
                                     .text_xs()
-                                    .line_height(relative(1.45))
+                                    .line_height(relative(1.4))
                                     .text_color(tokens.muted)
-                                    .child(crate::i18n::rtl_text(desc_text, rtl)),
+                                    .text_start(cx)
+                                    .child(crate::i18n::rtl_paragraph(desc_text, rtl)),
                             )
                         }),
                 ),
@@ -2241,8 +2348,185 @@ fn nav_setting_row(
                 .flex_row_dir(cx)
                 .flex_shrink_0()
                 .items_center()
-                .gap_2()
+                .gap_3()
                 .when_some(trailing, |this, el| this.child(el))
+                .child(
+                    icons::solar_linear_icon(chevron_slug)
+                        .size(px(15.))
+                        .flex_shrink_0()
+                        .text_color(if is_hovered {
+                            tokens.foreground
+                        } else {
+                            tokens.muted
+                        }),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Two-target split-action row for a toggleable Menu tool: clicking the row (or chevron) opens
+/// the tool's focused sub-page, while the sibling `HeroSwitch` toggles the tool immediately.
+#[allow(clippy::too_many_arguments)]
+fn tool_switch_nav_row(
+    id: impl Into<ElementId>,
+    switch_id: impl Into<ElementId>,
+    icon_slug: &'static str,
+    title: &'static str,
+    description: impl Into<SharedString>,
+    checked: bool,
+    round_top: bool,
+    round_bottom: bool,
+    on_toggle: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    on_open: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let id = id.into();
+    let (tokens, focus_ring_enabled, rtl) = {
+        let theme = cx.theme();
+        (
+            HeroTokens::for_theme(theme),
+            theme.focus_ring,
+            gpui_kit::base::LayoutDirection::global(cx).is_rtl(),
+        )
+    };
+    let hover_state = window.use_keyed_state((id.clone(), "tool-row-hover"), cx, |_, _| false);
+    let focus_handle = window
+        .use_keyed_state((id.clone(), "tool-row-focus"), cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone();
+    let is_hovered = *hover_state.read(cx);
+    let focus_visible =
+        focus_ring_enabled && focus_handle.is_focused(window) && window.last_input_was_keyboard();
+
+    let bg = HeroMotion::transition_color(
+        (id.clone(), "tool-row-bg"),
+        HeroDisclosure::trigger_bg(&tokens, is_hovered),
+        HeroMotion::color_smooth(120),
+        window,
+        cx,
+    );
+    let chevron_slug = if rtl {
+        "alt-arrow-left"
+    } else {
+        "alt-arrow-right"
+    };
+    let card_radius = px(crate::ui_tweaks::SETTINGS_CARD_RADIUS_PX);
+    let desc_text: SharedString = description.into();
+    let on_open = Rc::new(on_open);
+    let on_open_main = Rc::clone(&on_open);
+    let on_open_chevron = on_open;
+    let hover_main = hover_state.clone();
+    let hover_chevron = hover_state;
+
+    h_flex()
+        .flex_row_dir(cx)
+        .w_full()
+        .items_center()
+        .bg(bg)
+        .when(round_top, |this| {
+            this.rounded_tl(card_radius).rounded_tr(card_radius)
+        })
+        .when(round_bottom, |this| {
+            this.rounded_bl(card_radius).rounded_br(card_radius)
+        })
+        .child(
+            BaseButton::new(id.clone())
+                .track_focus(&focus_handle)
+                .accessibility_label(title)
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_row_dir(cx)
+                .items_center()
+                .gap_3()
+                .ps(px(16.), cx)
+                .pe(px(12.), cx)
+                .py_3()
+                .when(round_top, |this| {
+                    this.when(!rtl, |d| d.rounded_tl(card_radius))
+                        .when(rtl, |d| d.rounded_tr(card_radius))
+                })
+                .when(round_bottom, |this| {
+                    this.when(!rtl, |d| d.rounded_bl(card_radius))
+                        .when(rtl, |d| d.rounded_br(card_radius))
+                })
+                .when(focus_visible, |this| {
+                    this.shadow(tokens.focus_ring_shadows())
+                })
+                .on_hover(move |hovered, _, cx| {
+                    hover_main.update(cx, |s, cx| {
+                        if *s != *hovered {
+                            *s = *hovered;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_click(move |ev, window, cx| on_open_main(ev, window, cx))
+                .child(setting_icon_badge(
+                    icons::solar_linear_icon(icon_slug),
+                    checked,
+                    cx.theme(),
+                ))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .when(rtl, |this| this.items_end().text_right())
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(tokens.foreground)
+                                .child(crate::i18n::rtl_text(title, rtl)),
+                        )
+                        .when(!desc_text.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .line_height(relative(1.4))
+                                    .text_color(tokens.muted)
+                                    .text_start(cx)
+                                    .child(crate::i18n::rtl_paragraph(desc_text, rtl)),
+                            )
+                        }),
+                ),
+        )
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .py_2()
+                .child(
+                    HeroSwitch::new(switch_id)
+                        .checked(checked)
+                        .accessibility_label(title)
+                        .on_change(on_toggle),
+                ),
+        )
+        .child(
+            BaseButton::new((id, "chevron"))
+                .tab_stop(false)
+                .accessibility_label(title)
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .ps(px(12.), cx)
+                .pe(px(16.), cx)
+                .py_3()
+                .on_hover(move |hovered, _, cx| {
+                    hover_chevron.update(cx, |s, cx| {
+                        if *s != *hovered {
+                            *s = *hovered;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_click(move |ev, window, cx| on_open_chevron(ev, window, cx))
                 .child(
                     icons::solar_linear_icon(chevron_slug)
                         .size(px(15.))
@@ -3134,13 +3418,14 @@ fn render_appearance_root(
     let menu_theme_nav = nav_setting_row(
         "nav-appearance-menu-theme",
         "palette",
+        false,
         s.menu_theme_title,
         s.menu_theme_desc,
         Some(menu_theme_value),
         true,
         false,
-        cx.listener(|this, _, _, cx| {
-            this.select_appearance_subpage(Some(AppearanceSubPage::MenuTheme), cx);
+        cx.listener(|this, _, window, cx| {
+            this.select_appearance_subpage(Some(AppearanceSubPage::MenuTheme), window, cx);
         }),
         window,
         cx,
@@ -3148,13 +3433,14 @@ fn render_appearance_root(
     let icons_nav = nav_setting_row(
         "nav-appearance-icons",
         "paint-brush",
+        false,
         s.card_icons,
         appearance_icons_summary(app.icon_pack, app.solar_icon_style, s),
         Some(mini_icons_preview),
         false,
         false,
-        cx.listener(|this, _, _, cx| {
-            this.select_appearance_subpage(Some(AppearanceSubPage::Icons), cx);
+        cx.listener(|this, _, window, cx| {
+            this.select_appearance_subpage(Some(AppearanceSubPage::Icons), window, cx);
         }),
         window,
         cx,
@@ -3162,13 +3448,14 @@ fn render_appearance_root(
     let layout_nav = nav_setting_row(
         "nav-appearance-layout-motion",
         "tuning-2",
+        false,
         s.layout_motion_title,
         appearance_layout_summary(app.menu_density, app.menu_animation, app.animation_speed, s),
         None,
         false,
         true,
-        cx.listener(|this, _, _, cx| {
-            this.select_appearance_subpage(Some(AppearanceSubPage::LayoutMotion), cx);
+        cx.listener(|this, _, window, cx| {
+            this.select_appearance_subpage(Some(AppearanceSubPage::LayoutMotion), window, cx);
         }),
         window,
         cx,
@@ -4278,540 +4565,357 @@ pub(crate) fn build_shortcuts_dialog(
         .child(body)
 }
 
-fn render_menu_tools_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
-    let theme = cx.theme();
+fn clipboard_active_count(extra: &crate::config::ExtraFeatures) -> usize {
+    usize::from(extra.copy_path_submenu)
+        + usize::from(extra.copy_relative_path)
+        + usize::from(extra.copy_file_hash)
+        + usize::from(extra.copy_file_contents)
+}
+
+fn copy_path_format_example(fmt: crate::config::CopyPathFormat) -> &'static str {
+    match fmt {
+        crate::config::CopyPathFormat::Quoted => "\"C:\\Folder\\file.txt\"",
+        crate::config::CopyPathFormat::Unquoted => "C:\\Folder\\file.txt",
+        crate::config::CopyPathFormat::ForwardSlashes => "C:/Folder/file.txt",
+    }
+}
+
+fn menu_layout_style_preview(
+    style: crate::config::SelectMenuStyle,
+    theme: &Theme,
+    rtl: bool,
+) -> AnyElement {
+    let hero = HeroTokens::for_theme(theme);
+    let panel_bg = hero.overlay.opacity(if theme.is_dark() { 0.85 } else { 0.96 });
+    let panel_border = hero.border.opacity(0.75);
+    let muted_bar = hero.muted.opacity(0.32);
+    let accent_bar = hero.accent.opacity(0.85);
+    let accent_row = hero.accent_soft.opacity(if theme.is_dark() { 0.85 } else { 0.95 });
+    let stage_bg = hero.default.opacity(if theme.is_dark() { 0.38 } else { 0.48 });
+
+    let mini_row = |w: f32, color: Hsla| div().h(px(4.)).w(px(w)).rounded_full().bg(color);
+
+    let stage = match style {
+        crate::config::SelectMenuStyle::Submenu => {
+            let main_panel = v_flex()
+                .w(px(72.))
+                .p_1p5()
+                .gap_1()
+                .rounded(hero.radius.md)
+                .bg(panel_bg)
+                .border_1()
+                .border_color(panel_border)
+                .child(div().px_1().py_0p5().child(mini_row(38., muted_bar)))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .px_1()
+                        .py_0p5()
+                        .rounded(px(3.))
+                        .bg(accent_row)
+                        .when(rtl, |r| r.flex_row_reverse())
+                        .child(mini_row(32., accent_bar))
+                        .child(div().size(px(3.5)).rounded_full().bg(accent_bar)),
+                )
+                .child(div().px_1().py_0p5().child(mini_row(44., muted_bar)));
+
+            let flyout_panel = v_flex()
+                .w(px(62.))
+                .p_1p5()
+                .gap_1()
+                .rounded(hero.radius.md)
+                .bg(panel_bg)
+                .border_1()
+                .border_color(hero.accent.opacity(0.45))
+                .child(div().px_1().py_0p5().child(mini_row(36., accent_bar)))
+                .child(div().px_1().py_0p5().child(mini_row(42., muted_bar)))
+                .child(div().px_1().py_0p5().child(mini_row(30., muted_bar)));
+
+            h_flex()
+                .items_center()
+                .justify_center()
+                .gap_1p5()
+                .when(rtl, |r| r.flex_row_reverse())
+                .child(main_panel)
+                .child(flyout_panel)
+                .into_any_element()
+        }
+        crate::config::SelectMenuStyle::Inline => v_flex()
+            .w(px(116.))
+            .p_1p5()
+            .gap_1()
+            .rounded(hero.radius.md)
+            .bg(panel_bg)
+            .border_1()
+            .border_color(panel_border)
+            .child(div().px_1().py_0p5().child(mini_row(46., muted_bar)))
+            .child(div().w_full().h(px(1.)).bg(hero.separator.opacity(0.65)))
+            .child(
+                div()
+                    .w_full()
+                    .px_1()
+                    .py_0p5()
+                    .rounded(px(3.))
+                    .bg(accent_row)
+                    .child(mini_row(62., accent_bar)),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .px_1()
+                    .py_0p5()
+                    .rounded(px(3.))
+                    .bg(accent_row.opacity(0.70))
+                    .child(mini_row(50., accent_bar)),
+            )
+            .into_any_element(),
+    };
+
+    h_flex()
+        .w_full()
+        .h(px(64.))
+        .items_center()
+        .justify_center()
+        .rounded(hero.radius.lg)
+        .bg(stage_bg)
+        .border_1()
+        .border_color(hero.separator.opacity(0.45))
+        .child(stage)
+        .into_any_element()
+}
+
+fn optional_icon_setting_row(
+    icon_slug: &'static str,
+    title: &'static str,
+    description: &'static str,
+    enabled: bool,
+    control: impl IntoElement,
+    theme: &Theme,
+    rtl: bool,
+) -> AnyElement {
+    let hero = HeroTokens::for_theme(theme);
+    h_flex()
+        .w_full()
+        .justify_between()
+        .items_center()
+        .gap_4()
+        .when(rtl, |this| this.flex_row_reverse())
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_3()
+                .when(rtl, |this| this.flex_row_reverse())
+                .when(!enabled, |this| this.opacity(hero.disabled_opacity))
+                .child(setting_icon_badge(
+                    icons::solar_linear_icon(icon_slug),
+                    false,
+                    theme,
+                ))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .when(rtl, |this| this.items_end().text_right())
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(hero.foreground)
+                                .child(crate::i18n::rtl_paragraph(title, rtl)),
+                        )
+                        .when(!description.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .w_full()
+                                    .text_xs()
+                                    .text_color(hero.muted)
+                                    .child(crate::i18n::rtl_paragraph(description, rtl)),
+                            )
+                        }),
+                ),
+        )
+        .child(h_flex().flex_shrink_0().items_center().child(control))
+        .into_any_element()
+}
+
+fn render_menu_tools_page(
+    app: &LynxMenuApp,
+    window: &mut Window,
+    cx: &mut Context<LynxMenuApp>,
+) -> AnyElement {
+    match app.menu_tools_subpage {
+        None => render_menu_tools_root(app, window, cx),
+        Some(MenuToolsSubPage::Clipboard) => render_menu_tools_clipboard_subpage(app, window, cx),
+        Some(MenuToolsSubPage::ViewMenu) => render_menu_tools_view_subpage(app, cx),
+        Some(MenuToolsSubPage::Selection) => render_menu_tools_selection_subpage(app, cx),
+        Some(MenuToolsSubPage::Attributes) => render_menu_tools_attributes_subpage(app, cx),
+        Some(MenuToolsSubPage::FolderSize) => render_menu_tools_folder_size_subpage(app, cx),
+        Some(MenuToolsSubPage::QuickUtilities) => render_menu_tools_utilities_subpage(app, cx),
+        Some(MenuToolsSubPage::TaskbarPower) => render_menu_tools_taskbar_subpage(app, window, cx),
+    }
+}
+
+fn render_menu_tools_root(
+    app: &LynxMenuApp,
+    window: &mut Window,
+    cx: &mut Context<LynxMenuApp>,
+) -> AnyElement {
     let s = app.language.strings();
     let rtl = app.is_rtl();
+    let (hero, card_alpha) = {
+        let theme = cx.theme();
+        (
+            HeroTokens::for_theme(theme),
+            card_surface_alpha(theme, app.window_opacity),
+        )
+    };
+    let clipboard_count = clipboard_active_count(&app.extra_features);
+    let clipboard_meta = div()
+        .text_xs()
+        .font_medium()
+        .text_color(if clipboard_count > 0 {
+            hero.accent_soft_foreground
+        } else {
+            hero.muted
+        })
+        .whitespace_nowrap()
+        .child(format!("{clipboard_count} / 4"))
+        .into_any_element();
 
-    let mut clipboard_rows = vec![
-        setting_row(
-            s.extra_copy_path_title,
-            s.extra_copy_path_desc,
-            HeroSwitch::new("extra-copy-path-submenu")
-                .checked(app.extra_features.copy_path_submenu)
-                .on_change(cx.listener(|this, next, _, cx| {
-                    this.toggle_extra_copy_path_submenu(*next, cx);
-                })),
-            theme,
-            rtl,
-        )
-        .into_any_element(),
-    ];
-    if app.extra_features.copy_path_submenu {
-        clipboard_rows.push(
-            setting_row(
-                s.extra_copy_path_default_title,
-                s.extra_copy_path_default_desc,
-                HeroTabs::new("extra-copy-path-default")
-                    .compact(true)
-                    .child(
-                        HeroTabItem::new("copy-path-quoted", s.copy_path_quoted).selected(
-                            app.extra_features.copy_path_default
-                                == crate::config::CopyPathFormat::Quoted,
-                        ),
-                    )
-                    .child(
-                        HeroTabItem::new("copy-path-unquoted", s.copy_path_unquoted).selected(
-                            app.extra_features.copy_path_default
-                                == crate::config::CopyPathFormat::Unquoted,
-                        ),
-                    )
-                    .child(
-                        HeroTabItem::new("copy-path-forward", s.copy_path_forward).selected(
-                            app.extra_features.copy_path_default
-                                == crate::config::CopyPathFormat::ForwardSlashes,
-                        ),
-                    )
-                    .on_select(cx.listener(|this, idx, _, cx| {
-                        let fmt = match idx {
-                            0 => crate::config::CopyPathFormat::Quoted,
-                            1 => crate::config::CopyPathFormat::Unquoted,
-                            2 => crate::config::CopyPathFormat::ForwardSlashes,
-                            _ => return,
-                        };
-                        this.set_extra_copy_path_default(fmt, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        clipboard_rows.push(
-            setting_row(
-                s.extra_copy_path_dev_title,
-                s.extra_copy_path_dev_desc,
-                HeroSwitch::new("extra-copy-path-dev")
-                    .checked(app.extra_features.copy_path_dev_formats)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_copy_path_dev_formats(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-    }
-    clipboard_rows.push(
-        setting_row(
-            s.extra_copy_relative_title,
-            s.extra_copy_relative_desc,
-            HeroSwitch::new("extra-copy-relative-path")
-                .checked(app.extra_features.copy_relative_path)
-                .on_change(cx.listener(|this, next, _, cx| {
-                    this.toggle_extra_copy_relative_path(*next, cx);
-                })),
-            theme,
-            rtl,
-        )
-        .into_any_element(),
+    let clipboard_row = nav_setting_row(
+        "nav-tools-clipboard",
+        "clipboard-list",
+        clipboard_count > 0,
+        s.card_extra_clipboard,
+        s.menu_tools_clipboard_summary,
+        Some(clipboard_meta),
+        true,
+        false,
+        cx.listener(|this, _, window, cx| {
+            this.select_menu_tools_subpage(Some(MenuToolsSubPage::Clipboard), window, cx);
+        }),
+        window,
+        cx,
     );
-    clipboard_rows.push(
-        setting_row(
-            s.extra_copy_hash_title,
-            s.extra_copy_hash_desc,
-            HeroSwitch::new("extra-copy-file-hash")
-                .checked(app.extra_features.copy_file_hash)
-                .on_change(cx.listener(|this, next, _, cx| {
-                    this.toggle_extra_copy_file_hash(*next, cx);
-                })),
-            theme,
-            rtl,
-        )
-        .into_any_element(),
+    let view_row = tool_switch_nav_row(
+        "nav-tools-view",
+        "extra-view-toggles",
+        "eye",
+        s.card_extra_view_menu,
+        s.menu_tools_view_summary,
+        app.extra_features.view_toggles,
+        false,
+        false,
+        cx.listener(|this, next, _, cx| {
+            this.toggle_extra_view_toggles(*next, cx);
+        }),
+        cx.listener(|this, _, window, cx| {
+            this.select_menu_tools_subpage(Some(MenuToolsSubPage::ViewMenu), window, cx);
+        }),
+        window,
+        cx,
     );
-    clipboard_rows.push(
-        setting_row(
-            s.extra_copy_contents_title,
-            s.extra_copy_contents_desc,
-            HeroSwitch::new("extra-copy-file-contents")
-                .checked(app.extra_features.copy_file_contents)
-                .on_change(cx.listener(|this, next, _, cx| {
-                    this.toggle_extra_copy_file_contents(*next, cx);
-                })),
-            theme,
-            rtl,
-        )
-        .into_any_element(),
+    let select_row = tool_switch_nav_row(
+        "nav-tools-selection",
+        "extra-quick-select",
+        "checklist-minimalistic",
+        s.card_extra_select,
+        s.menu_tools_select_summary,
+        app.extra_features.quick_select,
+        false,
+        false,
+        cx.listener(|this, next, _, cx| {
+            this.toggle_extra_quick_select(*next, cx);
+        }),
+        cx.listener(|this, _, window, cx| {
+            this.select_menu_tools_subpage(Some(MenuToolsSubPage::Selection), window, cx);
+        }),
+        window,
+        cx,
+    );
+    let attr_row = tool_switch_nav_row(
+        "nav-tools-attributes",
+        "extra-file-attributes",
+        "tag-horizontal",
+        s.card_extra_attr,
+        s.menu_tools_attr_summary,
+        app.extra_features.file_attributes,
+        false,
+        false,
+        cx.listener(|this, next, _, cx| {
+            this.toggle_extra_file_attributes(*next, cx);
+        }),
+        cx.listener(|this, _, window, cx| {
+            this.select_menu_tools_subpage(Some(MenuToolsSubPage::Attributes), window, cx);
+        }),
+        window,
+        cx,
+    );
+    let folder_size_row = tool_switch_nav_row(
+        "nav-tools-folder-size",
+        "extra-folder-size",
+        "pie-chart-2",
+        s.card_extra_folder_size,
+        s.menu_tools_folder_size_summary,
+        app.extra_features.folder_size,
+        false,
+        false,
+        cx.listener(|this, next, _, cx| {
+            this.toggle_extra_folder_size(*next, cx);
+        }),
+        cx.listener(|this, _, window, cx| {
+            this.select_menu_tools_subpage(Some(MenuToolsSubPage::FolderSize), window, cx);
+        }),
+        window,
+        cx,
+    );
+    let utils_row = tool_switch_nav_row(
+        "nav-tools-utilities",
+        "extra-quick-utilities",
+        "wrench",
+        s.card_extra_utils,
+        s.menu_tools_utils_summary,
+        app.extra_features.quick_utilities,
+        false,
+        true,
+        cx.listener(|this, next, _, cx| {
+            this.toggle_extra_quick_utilities(*next, cx);
+        }),
+        cx.listener(|this, _, window, cx| {
+            this.select_menu_tools_subpage(Some(MenuToolsSubPage::QuickUtilities), window, cx);
+        }),
+        window,
+        cx,
+    );
+    let taskbar_row = tool_switch_nav_row(
+        "nav-tools-taskbar",
+        "extra-taskbar-power-actions",
+        "bolt",
+        s.card_extra_taskbar_power,
+        s.menu_tools_taskbar_summary,
+        app.extra_features.taskbar_power_actions,
+        true,
+        app.taskbar_menus,
+        cx.listener(|this, next, _, cx| {
+            this.toggle_extra_taskbar_power_actions(*next, cx);
+        }),
+        cx.listener(|this, _, window, cx| {
+            this.select_menu_tools_subpage(Some(MenuToolsSubPage::TaskbarPower), window, cx);
+        }),
+        window,
+        cx,
     );
 
-    let mut view_menu_rows = vec![
-        setting_row(
-            s.extra_view_toggles_title,
-            s.extra_view_toggles_desc,
-            HeroSwitch::new("extra-view-toggles")
-                .checked(app.extra_features.view_toggles)
-                .on_change(cx.listener(|this, next, _, cx| {
-                    this.toggle_extra_view_toggles(*next, cx);
-                })),
-            theme,
-            rtl,
-        )
-        .into_any_element(),
-    ];
-    if app.extra_features.view_toggles {
-        view_menu_rows.push(
-            setting_row(
-                s.extra_view_system_files_title,
-                s.extra_view_system_files_desc,
-                HeroSwitch::new("extra-view-system-files")
-                    .checked(app.extra_features.view_toggles_system_files)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_view_system_files(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        view_menu_rows.push(
-            setting_row(
-                s.extra_view_desktop_title,
-                s.extra_view_desktop_desc,
-                HeroSwitch::new("extra-view-desktop")
-                    .checked(app.extra_features.view_toggles_desktop)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_view_desktop(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        view_menu_rows.push(
-            setting_row(
-                s.extra_view_checkboxes_title,
-                s.extra_view_checkboxes_desc,
-                HeroSwitch::new("extra-view-checkboxes")
-                    .checked(app.extra_features.view_toggles_checkboxes)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_view_checkboxes(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-    }
-
-    let mut select_rows = vec![
-        setting_row(
-            s.extra_select_title,
-            s.extra_select_desc,
-            HeroSwitch::new("extra-quick-select")
-                .checked(app.extra_features.quick_select)
-                .on_change(cx.listener(|this, next, _, cx| {
-                    this.toggle_extra_quick_select(*next, cx);
-                })),
-            theme,
-            rtl,
-        )
-        .into_any_element(),
-    ];
-    if app.extra_features.quick_select {
-        select_rows.push(
-            setting_row(
-                s.extra_select_style_title,
-                s.extra_select_style_desc,
-                HeroTabs::new("extra-quick-select-style")
-                    .compact(true)
-                    .child(
-                        HeroTabItem::new("select-style-submenu", s.select_style_submenu).selected(
-                            app.extra_features.quick_select_style
-                                == crate::config::SelectMenuStyle::Submenu,
-                        ),
-                    )
-                    .child(
-                        HeroTabItem::new("select-style-inline", s.select_style_inline).selected(
-                            app.extra_features.quick_select_style
-                                == crate::config::SelectMenuStyle::Inline,
-                        ),
-                    )
-                    .on_select(cx.listener(|this, idx, _, cx| {
-                        let style = match idx {
-                            0 => crate::config::SelectMenuStyle::Submenu,
-                            1 => crate::config::SelectMenuStyle::Inline,
-                            _ => return,
-                        };
-                        this.set_extra_quick_select_style(style, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        select_rows.push(
-            setting_row(
-                s.extra_select_same_type_title,
-                s.extra_select_same_type_desc,
-                HeroSwitch::new("extra-quick-select-same-type")
-                    .checked(app.extra_features.quick_select_same_type)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_quick_select_same_type(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        select_rows.push(
-            setting_row(
-                s.extra_select_desktop_title,
-                s.extra_select_desktop_desc,
-                HeroSwitch::new("extra-quick-select-desktop")
-                    .checked(app.extra_features.quick_select_desktop)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_quick_select_desktop(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-    }
-
-    let mut attr_rows = vec![
-        setting_row(
-            s.extra_attr_title,
-            s.extra_attr_desc,
-            HeroSwitch::new("extra-file-attributes")
-                .checked(app.extra_features.file_attributes)
-                .on_change(cx.listener(|this, next, _, cx| {
-                    this.toggle_extra_file_attributes(*next, cx);
-                })),
-            theme,
-            rtl,
-        )
-        .into_any_element(),
-    ];
-    if app.extra_features.file_attributes {
-        attr_rows.push(
-            setting_row(
-                s.extra_attr_dates_title,
-                s.extra_attr_dates_desc,
-                HeroSwitch::new("extra-file-attributes-dates")
-                    .checked(app.extra_features.file_attributes_dates)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_file_attributes_dates(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        attr_rows.push(
-            setting_row(
-                s.extra_attr_touch_title,
-                s.extra_attr_touch_desc,
-                HeroSwitch::new("extra-file-attributes-touch")
-                    .checked(app.extra_features.file_attributes_touch)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_file_attributes_touch(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        attr_rows.push(
-            setting_row(
-                s.extra_attr_size_title,
-                s.extra_attr_size_desc,
-                HeroSwitch::new("extra-file-attributes-size")
-                    .checked(app.extra_features.file_attributes_size)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_file_attributes_size(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-    }
-
-    let mut folder_size_rows = vec![
-        setting_row(
-            s.extra_folder_size_title,
-            s.extra_folder_size_desc,
-            HeroSwitch::new("extra-folder-size")
-                .checked(app.extra_features.folder_size)
-                .on_change(cx.listener(|this, next, _, cx| {
-                    this.toggle_extra_folder_size(*next, cx);
-                })),
-            theme,
-            rtl,
-        )
-        .into_any_element(),
-    ];
-    if app.extra_features.folder_size {
-        folder_size_rows.push(
-            setting_row(
-                s.extra_select_style_title,
-                s.extra_folder_size_style_desc,
-                HeroTabs::new("extra-folder-size-style")
-                    .compact(true)
-                    .child(
-                        HeroTabItem::new("folder-size-style-submenu", s.select_style_submenu)
-                            .selected(
-                                app.extra_features.folder_size_style
-                                    == crate::config::SelectMenuStyle::Submenu,
-                            ),
-                    )
-                    .child(
-                        HeroTabItem::new("folder-size-style-inline", s.select_style_inline)
-                            .selected(
-                                app.extra_features.folder_size_style
-                                    == crate::config::SelectMenuStyle::Inline,
-                            ),
-                    )
-                    .on_select(cx.listener(|this, idx, _, cx| {
-                        let style = match idx {
-                            0 => crate::config::SelectMenuStyle::Submenu,
-                            1 => crate::config::SelectMenuStyle::Inline,
-                            _ => return,
-                        };
-                        this.set_extra_folder_size_style(style, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        folder_size_rows.push(
-            setting_row(
-                s.extra_folder_size_show_size_title,
-                "",
-                HeroSwitch::new("extra-folder-size-show-size")
-                    .checked(app.extra_features.folder_size_show_size)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_folder_size_show_size(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        folder_size_rows.push(
-            setting_row(
-                s.extra_folder_size_show_files_title,
-                "",
-                HeroSwitch::new("extra-folder-size-show-files")
-                    .checked(app.extra_features.folder_size_show_files)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_folder_size_show_files(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        folder_size_rows.push(
-            setting_row(
-                s.extra_folder_size_show_folders_title,
-                "",
-                HeroSwitch::new("extra-folder-size-show-folders")
-                    .checked(app.extra_features.folder_size_show_folders)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_folder_size_show_folders(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        folder_size_rows.push(
-            setting_row(
-                s.extra_folder_size_show_items_title,
-                "",
-                HeroSwitch::new("extra-folder-size-show-items")
-                    .checked(app.extra_features.folder_size_show_items)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_folder_size_show_items(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-    }
-
-    let mut util_rows = vec![
-        setting_row(
-            s.extra_utils_title,
-            s.extra_utils_desc,
-            HeroSwitch::new("extra-quick-utilities")
-                .checked(app.extra_features.quick_utilities)
-                .on_change(cx.listener(|this, next, _, cx| {
-                    this.toggle_extra_quick_utilities(*next, cx);
-                })),
-            theme,
-            rtl,
-        )
-        .into_any_element(),
-    ];
-    if app.extra_features.quick_utilities {
-        util_rows.push(
-            setting_row(
-                s.extra_util_change_ext_title,
-                s.extra_util_change_ext_desc,
-                HeroSwitch::new("extra-util-change-ext")
-                    .checked(app.extra_features.util_change_ext)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_util_change_ext(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        util_rows.push(
-            setting_row(
-                s.extra_util_new_templates_title,
-                s.extra_util_new_templates_desc,
-                HeroSwitch::new("extra-util-new-templates")
-                    .checked(app.extra_features.util_new_templates)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_util_new_templates(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        util_rows.push(
-            setting_row(
-                s.extra_util_folder_options_title,
-                s.extra_util_folder_options_desc,
-                HeroSwitch::new("extra-util-folder-options")
-                    .checked(app.extra_features.util_folder_options)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_util_folder_options(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        util_rows.push(
-            setting_row(
-                s.extra_util_take_ownership_title,
-                s.extra_util_take_ownership_desc,
-                HeroSwitch::new("extra-util-take-ownership")
-                    .checked(app.extra_features.util_take_ownership)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_util_take_ownership(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        util_rows.push(
-            setting_row(
-                s.extra_util_reg_dll_title,
-                s.extra_util_reg_dll_desc,
-                HeroSwitch::new("extra-util-reg-dll")
-                    .checked(app.extra_features.util_reg_dll)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_util_reg_dll(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        util_rows.push(
-            setting_row(
-                s.extra_util_unblock_file_title,
-                s.extra_util_unblock_file_desc,
-                HeroSwitch::new("extra-util-unblock-file")
-                    .checked(app.extra_features.util_unblock_file)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_util_unblock_file(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-    }
-
-    let mut tb_power_rows = vec![
-        setting_row(
-            s.extra_tb_power_title,
-            s.extra_tb_power_desc,
-            HeroSwitch::new("extra-taskbar-power-actions")
-                .checked(app.extra_features.taskbar_power_actions)
-                .on_change(cx.listener(|this, next, _, cx| {
-                    this.toggle_extra_taskbar_power_actions(*next, cx);
-                })),
-            theme,
-            rtl,
-        )
-        .into_any_element(),
-    ];
+    let mut taskbar_card = HeroCard::new()
+        .surface_opacity(card_alpha)
+        .flush_row(taskbar_row);
     if !app.taskbar_menus {
-        let hero = HeroTokens::for_theme(theme);
-        tb_power_rows.push(
+        taskbar_card = taskbar_card.row(
             h_flex()
                 .flex_row_dir(cx)
                 .w_full()
@@ -4825,149 +4929,984 @@ fn render_menu_tools_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl 
                         .text_xs()
                         .text_color(hero.muted)
                         .text_start(cx)
-                        .child(s.extra_tb_requires_taskbar_note),
+                        .child(crate::i18n::rtl_paragraph(s.extra_tb_requires_taskbar_note, rtl)),
                 )
                 .child(
                     HeroButton::new("taskbar-power-open-general")
-                        .ghost()
+                        .outline()
                         .sm()
                         .label(s.extra_tb_open_general)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.open_general_surfaces(cx);
                         })),
-                )
-                .into_any_element(),
-        );
-    }
-    if app.extra_features.taskbar_power_actions {
-        tb_power_rows.push(
-            setting_row(
-                s.extra_tb_window_actions_title,
-                s.extra_tb_window_actions_desc,
-                HeroSwitch::new("extra-taskbar-window-actions")
-                    .checked(app.extra_features.taskbar_window_actions)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_taskbar_window_actions(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        if app.extra_features.taskbar_window_actions {
-            tb_power_rows.push(
-                setting_row(
-                    s.extra_tb_window_submenu_title,
-                    s.extra_tb_window_submenu_desc,
-                    HeroSwitch::new("extra-taskbar-window-submenu")
-                        .checked(app.extra_features.taskbar_window_submenu)
-                        .on_change(cx.listener(|this, next, _, cx| {
-                            this.toggle_extra_taskbar_window_submenu(*next, cx);
-                        })),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
-            );
-        }
-        tb_power_rows.push(
-            setting_row(
-                s.extra_tb_restart_explorer_title,
-                s.extra_tb_restart_explorer_desc,
-                HeroSwitch::new("extra-taskbar-restart-explorer")
-                    .checked(app.extra_features.taskbar_restart_explorer)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_taskbar_restart_explorer(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
-        );
-        if app.extra_features.taskbar_restart_explorer {
-            tb_power_rows.push(
-                setting_row(
-                    s.extra_tb_restart_always_title,
-                    s.extra_tb_restart_always_desc,
-                    HeroSwitch::new("extra-taskbar-restart-explorer-always")
-                        .checked(app.extra_features.taskbar_restart_explorer_always)
-                        .on_change(cx.listener(|this, next, _, cx| {
-                            this.toggle_extra_taskbar_restart_explorer_always(*next, cx);
-                        })),
-                    theme,
-                    rtl,
-                )
-                .into_any_element(),
-            );
-        }
-        tb_power_rows.push(
-            setting_row(
-                s.extra_tb_power_group_title,
-                s.extra_tb_power_group_desc,
-                HeroSwitch::new("extra-taskbar-power-group")
-                    .checked(app.extra_features.taskbar_power_group)
-                    .on_change(cx.listener(|this, next, _, cx| {
-                        this.toggle_extra_taskbar_power_group(*next, cx);
-                    })),
-                theme,
-                rtl,
-            )
-            .into_any_element(),
+                ),
         );
     }
 
+    let theme = cx.theme();
     v_flex()
         .w_full()
-        .gap_6()
-        .child(settings_card(
-            s.card_extra_clipboard,
-            clipboard_rows,
+        .gap_5()
+        .child(section_block(
+            s.menu_tools_group_files,
+            HeroCard::new()
+                .surface_opacity(card_alpha)
+                .flush_row(clipboard_row)
+                .flush_row(view_row)
+                .flush_row(select_row)
+                .flush_row(attr_row)
+                .flush_row(folder_size_row)
+                .flush_row(utils_row),
             theme,
             rtl,
-            app.window_opacity,
         ))
-        .child(settings_card(
-            s.card_extra_view_menu,
-            view_menu_rows,
+        .child(section_block(
+            s.menu_tools_group_taskbar,
+            taskbar_card,
             theme,
             rtl,
-            app.window_opacity,
         ))
-        .child(settings_card(
-            s.card_extra_select,
-            select_rows,
+        .into_any_element()
+}
+
+fn render_menu_tools_clipboard_subpage(
+    app: &LynxMenuApp,
+    window: &mut Window,
+    cx: &mut Context<LynxMenuApp>,
+) -> AnyElement {
+    let s = app.language.strings();
+    let rtl = app.is_rtl();
+    let copy_path_on = app.extra_features.copy_path_submenu;
+    let copy_path_reveal_t = transition(
+        "menu-tools-copy-path-reveal",
+        if copy_path_on { 1.0_f32 } else { 0.0_f32 },
+        HeroMotion::fluid(crate::ui_tweaks::DISCLOSURE_ANIM_MS),
+        window,
+        cx,
+    );
+
+    let theme = cx.theme();
+    let hero = HeroTokens::for_theme(theme);
+    let card_alpha = card_surface_alpha(theme, app.window_opacity);
+    let mono_font = theme.mono_font_family.clone();
+    let fmt = app.extra_features.copy_path_default;
+
+    let copy_path_options = v_flex()
+        .w_full()
+        .pt_3()
+        .when(!rtl, |d| d.pl(px(46.)))
+        .when(rtl, |d| d.pr(px(46.)))
+        .gap_3p5()
+        .child(HeroSeparator::horizontal().opacity(0.6))
+        .child(
+            v_flex()
+                .w_full()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_3()
+                        .when(rtl, |this| this.flex_row_reverse())
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w(rems(10.))
+                                .gap_0p5()
+                                .when(rtl, |this| this.items_end().text_right())
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .text_color(hero.foreground)
+                                        .child(crate::i18n::rtl_text(
+                                            s.extra_copy_path_default_title,
+                                            rtl,
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .text_xs()
+                                        .text_color(hero.muted)
+                                        .child(crate::i18n::rtl_paragraph(
+                                            s.extra_copy_path_default_desc,
+                                            rtl,
+                                        )),
+                                ),
+                        )
+                        .child(
+                            HeroToggleButtonGroup::new("extra-copy-path-default")
+                                .sm()
+                                .item(
+                                    HeroToggleButton::new("copy-path-quoted", s.copy_path_quoted)
+                                        .selected(fmt == crate::config::CopyPathFormat::Quoted)
+                                        .on_select(cx.listener(|this, _, _, cx| {
+                                            this.set_extra_copy_path_default(
+                                                crate::config::CopyPathFormat::Quoted,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .item(
+                                    HeroToggleButton::new(
+                                        "copy-path-unquoted",
+                                        s.copy_path_unquoted,
+                                    )
+                                    .selected(fmt == crate::config::CopyPathFormat::Unquoted)
+                                    .on_select(cx.listener(|this, _, _, cx| {
+                                        this.set_extra_copy_path_default(
+                                            crate::config::CopyPathFormat::Unquoted,
+                                            cx,
+                                        );
+                                    })),
+                                )
+                                .item(
+                                    HeroToggleButton::new(
+                                        "copy-path-forward",
+                                        s.copy_path_forward,
+                                    )
+                                    .selected(fmt == crate::config::CopyPathFormat::ForwardSlashes)
+                                    .on_select(cx.listener(|this, _, _, cx| {
+                                        this.set_extra_copy_path_default(
+                                            crate::config::CopyPathFormat::ForwardSlashes,
+                                            cx,
+                                        );
+                                    })),
+                                ),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .when(rtl, |this| this.justify_end())
+                        .child(
+                            div()
+                                .px_2p5()
+                                .py_1()
+                                .rounded(hero.radius.md)
+                                .bg(hero.default.opacity(if theme.is_dark() { 0.45 } else { 0.55 }))
+                                .font_family(mono_font)
+                                .text_xs()
+                                .text_color(hero.muted)
+                                .child(copy_path_format_example(fmt)),
+                        ),
+                ),
+        )
+        .child(
+            HeroCheckbox::new("extra-copy-path-dev")
+                .checked(app.extra_features.copy_path_dev_formats)
+                .label(s.extra_copy_path_dev_title)
+                .description(s.extra_copy_path_dev_desc)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_extra_copy_path_dev_formats(*next, cx);
+                })),
+        );
+
+    let copy_path_card = HeroCard::new().surface_opacity(card_alpha).row(
+        Collapsible::new()
+            .open(copy_path_on)
+            .reveal("menu-tools-copy-path", copy_path_reveal_t)
+            .w_full()
+            .child(hero_setting_row(
+                icons::solar_linear_icon("copy"),
+                copy_path_on,
+                s.extra_copy_path_title,
+                s.extra_copy_path_desc,
+                HeroSwitch::new("extra-copy-path-submenu")
+                    .checked(copy_path_on)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_copy_path_submenu(*next, cx);
+                    })),
+                theme,
+                rtl,
+            ))
+            .content(
+                div()
+                    .w_full()
+                    .opacity(copy_path_reveal_t.clamp(0.0, 1.0))
+                    .child(copy_path_options),
+            ),
+    );
+
+    let more_clipboard_card = settings_card(
+        s.menu_tools_more_clipboard,
+        vec![
+            hero_setting_row(
+                icons::solar_linear_icon("folder-open"),
+                app.extra_features.copy_relative_path,
+                s.extra_copy_relative_title,
+                s.extra_copy_relative_desc,
+                HeroSwitch::new("extra-copy-relative-path")
+                    .checked(app.extra_features.copy_relative_path)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_copy_relative_path(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+            hero_setting_row(
+                icons::solar_linear_icon("hashtag"),
+                app.extra_features.copy_file_hash,
+                s.extra_copy_hash_title,
+                s.extra_copy_hash_desc,
+                HeroSwitch::new("extra-copy-file-hash")
+                    .checked(app.extra_features.copy_file_hash)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_copy_file_hash(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+            hero_setting_row(
+                icons::solar_linear_icon("document-text"),
+                app.extra_features.copy_file_contents,
+                s.extra_copy_contents_title,
+                s.extra_copy_contents_desc,
+                HeroSwitch::new("extra-copy-file-contents")
+                    .checked(app.extra_features.copy_file_contents)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_copy_file_contents(*next, cx);
+                    })),
+                theme,
+                rtl,
+            )
+            .into_any_element(),
+        ],
+        theme,
+        rtl,
+        app.window_opacity,
+    );
+
+    v_flex()
+        .w_full()
+        .gap_5()
+        .child(copy_path_card)
+        .child(more_clipboard_card)
+        .into_any_element()
+}
+
+fn render_menu_tools_view_subpage(
+    app: &LynxMenuApp,
+    cx: &Context<LynxMenuApp>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let s = app.language.strings();
+    let rtl = app.is_rtl();
+    let card_alpha = card_surface_alpha(theme, app.window_opacity);
+    let enabled = app.extra_features.view_toggles;
+
+    let master_card = HeroCard::new().surface_opacity(card_alpha).row(hero_setting_row(
+        icons::solar_linear_icon("eye"),
+        enabled,
+        s.extra_view_toggles_title,
+        s.extra_view_toggles_desc,
+        HeroSwitch::new("extra-view-toggles-sub")
+            .checked(enabled)
+            .on_change(cx.listener(|this, next, _, cx| {
+                this.toggle_extra_view_toggles(*next, cx);
+            })),
+        theme,
+        rtl,
+    ));
+
+    let options_card = settings_card(
+        s.menu_tools_options,
+        vec![
+            optional_icon_setting_row(
+                "shield",
+                s.extra_view_system_files_title,
+                s.extra_view_system_files_desc,
+                enabled,
+                HeroSwitch::new("extra-view-system-files")
+                    .checked(app.extra_features.view_toggles_system_files)
+                    .disabled(!enabled)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_view_system_files(*next, cx);
+                    })),
+                theme,
+                rtl,
+            ),
+            optional_icon_setting_row(
+                "monitor",
+                s.extra_view_desktop_title,
+                s.extra_view_desktop_desc,
+                enabled,
+                HeroSwitch::new("extra-view-desktop")
+                    .checked(app.extra_features.view_toggles_desktop)
+                    .disabled(!enabled)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_view_desktop(*next, cx);
+                    })),
+                theme,
+                rtl,
+            ),
+            optional_icon_setting_row(
+                "checklist-minimalistic",
+                s.extra_view_checkboxes_title,
+                s.extra_view_checkboxes_desc,
+                enabled,
+                HeroSwitch::new("extra-view-checkboxes")
+                    .checked(app.extra_features.view_toggles_checkboxes)
+                    .disabled(!enabled)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_view_checkboxes(*next, cx);
+                    })),
+                theme,
+                rtl,
+            ),
+        ],
+        theme,
+        rtl,
+        app.window_opacity,
+    );
+
+    v_flex()
+        .w_full()
+        .gap_5()
+        .child(master_card)
+        .child(options_card)
+        .into_any_element()
+}
+
+fn render_menu_tools_selection_subpage(
+    app: &LynxMenuApp,
+    cx: &Context<LynxMenuApp>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let s = app.language.strings();
+    let rtl = app.is_rtl();
+    let card_alpha = card_surface_alpha(theme, app.window_opacity);
+    let enabled = app.extra_features.quick_select;
+    let style = app.extra_features.quick_select_style;
+
+    let master_card = HeroCard::new().surface_opacity(card_alpha).row(hero_setting_row(
+        icons::solar_linear_icon("checklist-minimalistic"),
+        enabled,
+        s.extra_select_title,
+        s.extra_select_desc,
+        HeroSwitch::new("extra-quick-select-sub")
+            .checked(enabled)
+            .on_change(cx.listener(|this, next, _, cx| {
+                this.toggle_extra_quick_select(*next, cx);
+            })),
+        theme,
+        rtl,
+    ));
+
+    let layout_section = section_block(
+        s.extra_select_style_title,
+        HeroRadioGroup::new("extra-quick-select-style")
+            .columns(2)
+            .child(
+                HeroRadioCard::new("select-style-submenu", s.select_style_submenu)
+                    .description(s.select_style_submenu_desc)
+                    .preview(menu_layout_style_preview(
+                        crate::config::SelectMenuStyle::Submenu,
+                        theme,
+                        rtl,
+                    ))
+                    .selected(style == crate::config::SelectMenuStyle::Submenu)
+                    .disabled(!enabled)
+                    .surface_opacity(card_alpha)
+                    .on_select(cx.listener(|this, _, _, cx| {
+                        this.set_extra_quick_select_style(
+                            crate::config::SelectMenuStyle::Submenu,
+                            cx,
+                        );
+                    })),
+            )
+            .child(
+                HeroRadioCard::new("select-style-inline", s.select_style_inline)
+                    .description(s.select_style_inline_desc)
+                    .preview(menu_layout_style_preview(
+                        crate::config::SelectMenuStyle::Inline,
+                        theme,
+                        rtl,
+                    ))
+                    .selected(style == crate::config::SelectMenuStyle::Inline)
+                    .disabled(!enabled)
+                    .surface_opacity(card_alpha)
+                    .on_select(cx.listener(|this, _, _, cx| {
+                        this.set_extra_quick_select_style(
+                            crate::config::SelectMenuStyle::Inline,
+                            cx,
+                        );
+                    })),
+            ),
+        theme,
+        rtl,
+    );
+
+    let options_card = settings_card(
+        s.menu_tools_options,
+        vec![
+            optional_icon_setting_row(
+                "document-text",
+                s.extra_select_same_type_title,
+                s.extra_select_same_type_desc,
+                enabled,
+                HeroSwitch::new("extra-quick-select-same-type")
+                    .checked(app.extra_features.quick_select_same_type)
+                    .disabled(!enabled)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_quick_select_same_type(*next, cx);
+                    })),
+                theme,
+                rtl,
+            ),
+            optional_icon_setting_row(
+                "monitor",
+                s.extra_select_desktop_title,
+                s.extra_select_desktop_desc,
+                enabled,
+                HeroSwitch::new("extra-quick-select-desktop")
+                    .checked(app.extra_features.quick_select_desktop)
+                    .disabled(!enabled)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_quick_select_desktop(*next, cx);
+                    })),
+                theme,
+                rtl,
+            ),
+        ],
+        theme,
+        rtl,
+        app.window_opacity,
+    );
+
+    v_flex()
+        .w_full()
+        .gap_5()
+        .child(master_card)
+        .child(layout_section)
+        .child(options_card)
+        .into_any_element()
+}
+
+fn render_menu_tools_attributes_subpage(
+    app: &LynxMenuApp,
+    cx: &Context<LynxMenuApp>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let s = app.language.strings();
+    let rtl = app.is_rtl();
+    let card_alpha = card_surface_alpha(theme, app.window_opacity);
+    let enabled = app.extra_features.file_attributes;
+
+    let master_card = HeroCard::new().surface_opacity(card_alpha).row(hero_setting_row(
+        icons::solar_linear_icon("tag-horizontal"),
+        enabled,
+        s.extra_attr_title,
+        s.extra_attr_desc,
+        HeroSwitch::new("extra-file-attributes-sub")
+            .checked(enabled)
+            .on_change(cx.listener(|this, next, _, cx| {
+                this.toggle_extra_file_attributes(*next, cx);
+            })),
+        theme,
+        rtl,
+    ));
+
+    let options_card = settings_card(
+        s.menu_tools_options,
+        vec![
+            optional_icon_setting_row(
+                "clock-circle",
+                s.extra_attr_dates_title,
+                s.extra_attr_dates_desc,
+                enabled,
+                HeroSwitch::new("extra-file-attributes-dates")
+                    .checked(app.extra_features.file_attributes_dates)
+                    .disabled(!enabled)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_file_attributes_dates(*next, cx);
+                    })),
+                theme,
+                rtl,
+            ),
+            optional_icon_setting_row(
+                "refresh",
+                s.extra_attr_touch_title,
+                s.extra_attr_touch_desc,
+                enabled,
+                HeroSwitch::new("extra-file-attributes-touch")
+                    .checked(app.extra_features.file_attributes_touch)
+                    .disabled(!enabled)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_file_attributes_touch(*next, cx);
+                    })),
+                theme,
+                rtl,
+            ),
+            optional_icon_setting_row(
+                "file",
+                s.extra_attr_size_title,
+                s.extra_attr_size_desc,
+                enabled,
+                HeroSwitch::new("extra-file-attributes-size")
+                    .checked(app.extra_features.file_attributes_size)
+                    .disabled(!enabled)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_file_attributes_size(*next, cx);
+                    })),
+                theme,
+                rtl,
+            ),
+        ],
+        theme,
+        rtl,
+        app.window_opacity,
+    );
+
+    v_flex()
+        .w_full()
+        .gap_5()
+        .child(master_card)
+        .child(options_card)
+        .into_any_element()
+}
+
+fn render_menu_tools_folder_size_subpage(
+    app: &LynxMenuApp,
+    cx: &Context<LynxMenuApp>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let s = app.language.strings();
+    let rtl = app.is_rtl();
+    let card_alpha = card_surface_alpha(theme, app.window_opacity);
+    let enabled = app.extra_features.folder_size;
+    let style = app.extra_features.folder_size_style;
+
+    let master_card = HeroCard::new().surface_opacity(card_alpha).row(hero_setting_row(
+        icons::solar_linear_icon("pie-chart-2"),
+        enabled,
+        s.extra_folder_size_title,
+        s.extra_folder_size_desc,
+        HeroSwitch::new("extra-folder-size-sub")
+            .checked(enabled)
+            .on_change(cx.listener(|this, next, _, cx| {
+                this.toggle_extra_folder_size(*next, cx);
+            })),
+        theme,
+        rtl,
+    ));
+
+    let layout_section = section_block(
+        s.extra_select_style_title,
+        HeroRadioGroup::new("extra-folder-size-style")
+            .columns(2)
+            .child(
+                HeroRadioCard::new("folder-size-style-submenu", s.select_style_submenu)
+                    .description(s.folder_size_submenu_desc)
+                    .preview(menu_layout_style_preview(
+                        crate::config::SelectMenuStyle::Submenu,
+                        theme,
+                        rtl,
+                    ))
+                    .selected(style == crate::config::SelectMenuStyle::Submenu)
+                    .disabled(!enabled)
+                    .surface_opacity(card_alpha)
+                    .on_select(cx.listener(|this, _, _, cx| {
+                        this.set_extra_folder_size_style(
+                            crate::config::SelectMenuStyle::Submenu,
+                            cx,
+                        );
+                    })),
+            )
+            .child(
+                HeroRadioCard::new("folder-size-style-inline", s.select_style_inline)
+                    .description(s.folder_size_inline_desc)
+                    .preview(menu_layout_style_preview(
+                        crate::config::SelectMenuStyle::Inline,
+                        theme,
+                        rtl,
+                    ))
+                    .selected(style == crate::config::SelectMenuStyle::Inline)
+                    .disabled(!enabled)
+                    .surface_opacity(card_alpha)
+                    .on_select(cx.listener(|this, _, _, cx| {
+                        this.set_extra_folder_size_style(
+                            crate::config::SelectMenuStyle::Inline,
+                            cx,
+                        );
+                    })),
+            ),
+        theme,
+        rtl,
+    );
+
+    let details_section = section_block(
+        s.folder_size_details_title,
+        HeroCheckboxGroup::new("extra-folder-size-details")
+            .columns(2)
+            .child(
+                HeroCheckboxCard::new(
+                    "extra-folder-size-show-size",
+                    s.extra_folder_size_show_size_title,
+                )
+                .icon(icons::solar_linear_icon("pie-chart-2"))
+                .checked(app.extra_features.folder_size_show_size)
+                .disabled(!enabled)
+                .surface_opacity(card_alpha)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_extra_folder_size_show_size(*next, cx);
+                })),
+            )
+            .child(
+                HeroCheckboxCard::new(
+                    "extra-folder-size-show-files",
+                    s.extra_folder_size_show_files_title,
+                )
+                .icon(icons::solar_linear_icon("document-text"))
+                .checked(app.extra_features.folder_size_show_files)
+                .disabled(!enabled)
+                .surface_opacity(card_alpha)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_extra_folder_size_show_files(*next, cx);
+                })),
+            )
+            .child(
+                HeroCheckboxCard::new(
+                    "extra-folder-size-show-folders",
+                    s.extra_folder_size_show_folders_title,
+                )
+                .icon(icons::solar_linear_icon("folder-open"))
+                .checked(app.extra_features.folder_size_show_folders)
+                .disabled(!enabled)
+                .surface_opacity(card_alpha)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_extra_folder_size_show_folders(*next, cx);
+                })),
+            )
+            .child(
+                HeroCheckboxCard::new(
+                    "extra-folder-size-show-items",
+                    s.extra_folder_size_show_items_title,
+                )
+                .icon(icons::solar_linear_icon("list"))
+                .checked(app.extra_features.folder_size_show_items)
+                .disabled(!enabled)
+                .surface_opacity(card_alpha)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_extra_folder_size_show_items(*next, cx);
+                })),
+            ),
+        theme,
+        rtl,
+    );
+
+    v_flex()
+        .w_full()
+        .gap_5()
+        .child(master_card)
+        .child(layout_section)
+        .child(details_section)
+        .into_any_element()
+}
+
+fn render_menu_tools_utilities_subpage(
+    app: &LynxMenuApp,
+    cx: &Context<LynxMenuApp>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let s = app.language.strings();
+    let rtl = app.is_rtl();
+    let card_alpha = card_surface_alpha(theme, app.window_opacity);
+    let enabled = app.extra_features.quick_utilities;
+
+    let master_card = HeroCard::new().surface_opacity(card_alpha).row(hero_setting_row(
+        icons::solar_linear_icon("wrench"),
+        enabled,
+        s.extra_utils_title,
+        s.extra_utils_desc,
+        HeroSwitch::new("extra-quick-utilities-sub")
+            .checked(enabled)
+            .on_change(cx.listener(|this, next, _, cx| {
+                this.toggle_extra_quick_utilities(*next, cx);
+            })),
+        theme,
+        rtl,
+    ));
+
+    let file_tools_card = settings_card(
+        s.menu_tools_file_utilities,
+        vec![
+            optional_icon_setting_row(
+                "pen",
+                s.extra_util_change_ext_title,
+                s.extra_util_change_ext_desc,
+                enabled,
+                HeroSwitch::new("extra-util-change-ext")
+                    .checked(app.extra_features.util_change_ext)
+                    .disabled(!enabled)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_util_change_ext(*next, cx);
+                    })),
+                theme,
+                rtl,
+            ),
+            optional_icon_setting_row(
+                "add-folder",
+                s.extra_util_new_templates_title,
+                s.extra_util_new_templates_desc,
+                enabled,
+                HeroSwitch::new("extra-util-new-templates")
+                    .checked(app.extra_features.util_new_templates)
+                    .disabled(!enabled)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_util_new_templates(*next, cx);
+                    })),
+                theme,
+                rtl,
+            ),
+            optional_icon_setting_row(
+                "settings",
+                s.extra_util_folder_options_title,
+                s.extra_util_folder_options_desc,
+                enabled,
+                HeroSwitch::new("extra-util-folder-options")
+                    .checked(app.extra_features.util_folder_options)
+                    .disabled(!enabled)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_util_folder_options(*next, cx);
+                    })),
+                theme,
+                rtl,
+            ),
+            optional_icon_setting_row(
+                "lock-keyhole-unlocked",
+                s.extra_util_unblock_file_title,
+                s.extra_util_unblock_file_desc,
+                enabled,
+                HeroSwitch::new("extra-util-unblock-file")
+                    .checked(app.extra_features.util_unblock_file)
+                    .disabled(!enabled)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_util_unblock_file(*next, cx);
+                    })),
+                theme,
+                rtl,
+            ),
+        ],
+        theme,
+        rtl,
+        app.window_opacity,
+    );
+
+    let admin_tools_card = settings_card(
+        s.menu_tools_admin_utilities,
+        vec![
+            optional_icon_setting_row(
+                "shield",
+                s.extra_util_take_ownership_title,
+                s.extra_util_take_ownership_desc,
+                enabled,
+                HeroSwitch::new("extra-util-take-ownership")
+                    .checked(app.extra_features.util_take_ownership)
+                    .disabled(!enabled)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_util_take_ownership(*next, cx);
+                    })),
+                theme,
+                rtl,
+            ),
+            optional_icon_setting_row(
+                "programming",
+                s.extra_util_reg_dll_title,
+                s.extra_util_reg_dll_desc,
+                enabled,
+                HeroSwitch::new("extra-util-reg-dll")
+                    .checked(app.extra_features.util_reg_dll)
+                    .disabled(!enabled)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_extra_util_reg_dll(*next, cx);
+                    })),
+                theme,
+                rtl,
+            ),
+        ],
+        theme,
+        rtl,
+        app.window_opacity,
+    );
+
+    v_flex()
+        .w_full()
+        .gap_5()
+        .child(master_card)
+        .child(file_tools_card)
+        .child(admin_tools_card)
+        .into_any_element()
+}
+
+fn render_menu_tools_taskbar_subpage(
+    app: &LynxMenuApp,
+    window: &mut Window,
+    cx: &mut Context<LynxMenuApp>,
+) -> AnyElement {
+    let s = app.language.strings();
+    let rtl = app.is_rtl();
+    let enabled = app.extra_features.taskbar_power_actions;
+    let win_actions_open = enabled && app.extra_features.taskbar_window_actions;
+    let restart_open = enabled && app.extra_features.taskbar_restart_explorer;
+
+    let win_reveal_t = transition(
+        "menu-tools-tb-window-reveal",
+        if win_actions_open { 1.0_f32 } else { 0.0_f32 },
+        HeroMotion::fluid(crate::ui_tweaks::DISCLOSURE_ANIM_MS),
+        window,
+        cx,
+    );
+    let restart_reveal_t = transition(
+        "menu-tools-tb-restart-reveal",
+        if restart_open { 1.0_f32 } else { 0.0_f32 },
+        HeroMotion::fluid(crate::ui_tweaks::DISCLOSURE_ANIM_MS),
+        window,
+        cx,
+    );
+
+    let theme = cx.theme();
+    let card_alpha = card_surface_alpha(theme, app.window_opacity);
+
+    let master_card = HeroCard::new().surface_opacity(card_alpha).row(hero_setting_row(
+        icons::solar_linear_icon("bolt"),
+        enabled,
+        s.extra_tb_power_title,
+        s.extra_tb_power_desc,
+        HeroSwitch::new("extra-taskbar-power-actions-sub")
+            .checked(enabled)
+            .on_change(cx.listener(|this, next, _, cx| {
+                this.toggle_extra_taskbar_power_actions(*next, cx);
+            })),
+        theme,
+        rtl,
+    ));
+
+    let window_actions_row = Collapsible::new()
+        .open(win_actions_open)
+        .reveal("menu-tools-tb-window", win_reveal_t)
+        .w_full()
+        .child(optional_icon_setting_row(
+            "window-frame",
+            s.extra_tb_window_actions_title,
+            s.extra_tb_window_actions_desc,
+            enabled,
+            HeroSwitch::new("extra-taskbar-window-actions")
+                .checked(app.extra_features.taskbar_window_actions)
+                .disabled(!enabled)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_extra_taskbar_window_actions(*next, cx);
+                })),
             theme,
             rtl,
-            app.window_opacity,
         ))
-        .child(settings_card(
-            s.card_extra_attr,
-            attr_rows,
+        .content(
+            div()
+                .w_full()
+                .opacity(win_reveal_t.clamp(0.0, 1.0))
+                .pt_3()
+                .when(!rtl, |d| d.pl(px(46.)))
+                .when(rtl, |d| d.pr(px(46.)))
+                .child(
+                    HeroCheckbox::new("extra-taskbar-window-submenu")
+                        .checked(app.extra_features.taskbar_window_submenu)
+                        .disabled(!enabled)
+                        .label(s.extra_tb_window_submenu_title)
+                        .description(s.extra_tb_window_submenu_desc)
+                        .on_change(cx.listener(|this, next, _, cx| {
+                            this.toggle_extra_taskbar_window_submenu(*next, cx);
+                        })),
+                ),
+        )
+        .into_any_element();
+
+    let restart_explorer_row = Collapsible::new()
+        .open(restart_open)
+        .reveal("menu-tools-tb-restart", restart_reveal_t)
+        .w_full()
+        .child(optional_icon_setting_row(
+            "refresh",
+            s.extra_tb_restart_explorer_title,
+            s.extra_tb_restart_explorer_desc,
+            enabled,
+            HeroSwitch::new("extra-taskbar-restart-explorer")
+                .checked(app.extra_features.taskbar_restart_explorer)
+                .disabled(!enabled)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_extra_taskbar_restart_explorer(*next, cx);
+                })),
             theme,
             rtl,
-            app.window_opacity,
         ))
-        .child(settings_card(
-            s.card_extra_folder_size,
-            folder_size_rows,
-            theme,
-            rtl,
-            app.window_opacity,
-        ))
-        .child(settings_card(
-            s.card_extra_utils,
-            util_rows,
-            theme,
-            rtl,
-            app.window_opacity,
-        ))
-        .child(settings_card(
-            s.card_extra_taskbar_power,
-            tb_power_rows,
-            theme,
-            rtl,
-            app.window_opacity,
-        ))
+        .content(
+            div()
+                .w_full()
+                .opacity(restart_reveal_t.clamp(0.0, 1.0))
+                .pt_3()
+                .when(!rtl, |d| d.pl(px(46.)))
+                .when(rtl, |d| d.pr(px(46.)))
+                .child(
+                    HeroCheckbox::new("extra-taskbar-restart-explorer-always")
+                        .checked(app.extra_features.taskbar_restart_explorer_always)
+                        .disabled(!enabled)
+                        .label(s.extra_tb_restart_always_title)
+                        .description(s.extra_tb_restart_always_desc)
+                        .on_change(cx.listener(|this, next, _, cx| {
+                            this.toggle_extra_taskbar_restart_explorer_always(*next, cx);
+                        })),
+                ),
+        )
+        .into_any_element();
+
+    let power_group_row = optional_icon_setting_row(
+        "power",
+        s.extra_tb_power_group_title,
+        s.extra_tb_power_group_desc,
+        enabled,
+        HeroSwitch::new("extra-taskbar-power-group")
+            .checked(app.extra_features.taskbar_power_group)
+            .disabled(!enabled)
+            .on_change(cx.listener(|this, next, _, cx| {
+                this.toggle_extra_taskbar_power_group(*next, cx);
+            })),
+        theme,
+        rtl,
+    );
+
+    let options_card = settings_card(
+        s.menu_tools_options,
+        vec![window_actions_row, restart_explorer_row, power_group_row],
+        theme,
+        rtl,
+        app.window_opacity,
+    );
+
+    v_flex()
+        .w_full()
+        .gap_5()
+        .when(!app.taskbar_menus, |this| {
+            this.child(
+                HeroAlert::warning("taskbar-power-requires-alert", s.extra_tb_requires_taskbar_note)
+                    .surface_opacity(card_alpha)
+                    .action(
+                        HeroButton::new("taskbar-power-sub-open-general")
+                            .outline()
+                            .sm()
+                            .label(s.extra_tb_open_general)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_general_surfaces(cx);
+                            })),
+                    ),
+            )
+        })
+        .child(master_card)
+        .child(options_card)
+        .into_any_element()
 }
 
 fn render_go_to_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) -> impl IntoElement {
@@ -6855,14 +7794,15 @@ fn hero_setting_row_owned(
                                 .text_sm()
                                 .font_medium()
                                 .text_color(hero.foreground)
-                                .child(crate::i18n::rtl_text(title, rtl)),
+                                .child(crate::i18n::rtl_paragraph(title, rtl)),
                         )
                         .when(!description.is_empty(), |this| {
                             this.child(
                                 div()
+                                    .w_full()
                                     .text_xs()
                                     .text_color(hero.muted)
-                                    .child(crate::i18n::rtl_text(description, rtl)),
+                                    .child(crate::i18n::rtl_paragraph(description, rtl)),
                             )
                         }),
                 ),
@@ -7606,8 +8546,23 @@ mod tests {
         );
 
         let hash_hits = super::search_settings_entries("sha256", Language::Persian);
+        assert!(hash_hits.iter().any(|h| {
+            h.target == SearchTarget::MenuToolsSub(super::MenuToolsSubPage::Clipboard)
+        }));
+
+        let folder_size_hits = super::search_settings_entries("folder size", Language::English);
+        assert!(folder_size_hits.iter().any(|h| {
+            h.target == SearchTarget::MenuToolsSub(super::MenuToolsSubPage::FolderSize)
+        }));
+
+        let ownership_hits = super::search_settings_entries("ownership", Language::English);
+        assert!(ownership_hits.iter().any(|h| {
+            h.target == SearchTarget::MenuToolsSub(super::MenuToolsSubPage::QuickUtilities)
+        }));
+
+        let menu_tools_hits = super::search_settings_entries("menu tools", Language::English);
         assert!(
-            hash_hits
+            menu_tools_hits
                 .iter()
                 .any(|h| h.target == SearchTarget::Page(AppPage::MenuTools))
         );
@@ -7735,6 +8690,22 @@ mod tests {
             ),
             "Compact · Windows · Smooth"
         );
+    }
+
+    #[test]
+    fn menu_tools_helpers_count_clipboard_and_format_examples() {
+        let mut extra = crate::config::ExtraFeatures::default();
+        assert_eq!(super::clipboard_active_count(&extra), 0);
+        extra.copy_path_submenu = true;
+        extra.copy_file_hash = true;
+        assert_eq!(super::clipboard_active_count(&extra), 2);
+        extra.copy_relative_path = true;
+        extra.copy_file_contents = true;
+        assert_eq!(super::clipboard_active_count(&extra), 4);
+
+        assert!(super::copy_path_format_example(crate::config::CopyPathFormat::Quoted).starts_with('"'));
+        assert!(!super::copy_path_format_example(crate::config::CopyPathFormat::Unquoted).contains('"'));
+        assert!(super::copy_path_format_example(crate::config::CopyPathFormat::ForwardSlashes).contains('/'));
     }
 
     #[test]

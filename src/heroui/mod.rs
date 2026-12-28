@@ -8,6 +8,7 @@ pub mod breadcrumbs;
 pub mod button;
 pub mod card;
 pub mod checkbox;
+pub mod checkbox_group;
 pub mod chip;
 pub mod close_button;
 pub mod color_picker;
@@ -38,6 +39,8 @@ pub use button::{HeroButton, HeroButtonGroup, HeroSize};
 pub use card::{HeroCard, HeroDescriptionList, HeroSeparator};
 #[allow(unused_imports)]
 pub use checkbox::HeroCheckbox;
+#[allow(unused_imports)]
+pub use checkbox_group::{HeroCheckboxCard, HeroCheckboxGroup};
 pub use chip::{HeroChip, HeroChipColor, HeroChipVariant};
 #[allow(unused_imports)]
 pub use close_button::{HeroCloseButton, HeroCloseButtonVariant};

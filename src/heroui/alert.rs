@@ -148,13 +148,18 @@ impl gpui_kit::RenderOnce for HeroAlert {
 
         let reduce_motion = cx.reduce_motion();
         let enter_id = (self.id.clone(), "hero-alert-enter");
+        let rtl = gpui_kit::base::LayoutDirection::global(cx).is_rtl();
+        let has_title = self.title.is_some();
+        let raw_title = self.title;
+        let raw_desc = self.description;
 
         let alert = h_flex()
             .id(self.id)
             .role(Role::Alert)
             .flex_row_dir(cx)
             .w_full()
-            .items_start()
+            .when(has_title, |d| d.items_start())
+            .when(!has_title, |d| d.items_center())
             .justify_between()
             .gap_4()
             .rounded(tokens.radius.xxxl) // rounded-3xl (24px)
@@ -169,7 +174,8 @@ impl gpui_kit::RenderOnce for HeroAlert {
                     .flex_row_dir(cx)
                     .flex_1()
                     .min_w_0()
-                    .items_start()
+                    .when(has_title, |d| d.items_start())
+                    .when(!has_title, |d| d.items_center())
                     .gap_3()
                     .child(
                         div()
@@ -185,7 +191,7 @@ impl gpui_kit::RenderOnce for HeroAlert {
                             .flex_1()
                             .min_w_0()
                             .gap_0p5()
-                            .when_some(self.title, |this, title| {
+                            .when_some(raw_title, |this, title| {
                                 this.child(
                                     div()
                                         .w_full()
@@ -194,7 +200,7 @@ impl gpui_kit::RenderOnce for HeroAlert {
                                         .line_height(relative(1.4))
                                         .text_color(indicator_fg)
                                         .text_start(cx)
-                                        .child(title),
+                                        .child(crate::i18n::rtl_paragraph(title, rtl)),
                                 )
                             })
                             .child(
@@ -204,7 +210,7 @@ impl gpui_kit::RenderOnce for HeroAlert {
                                     .line_height(relative(1.4))
                                     .text_color(tokens.muted)
                                     .text_start(cx)
-                                    .child(self.description),
+                                    .child(crate::i18n::rtl_paragraph(raw_desc, rtl)),
                             ),
                     ),
             )

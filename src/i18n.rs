@@ -446,6 +446,188 @@ pub fn rtl_text(text: impl Into<gpui_kit::SharedString>, rtl: bool) -> gpui_kit:
     gpui_kit::SharedString::from(format!("\u{202B}{s}\u{202C}"))
 }
 
+/// Breaks a logical paragraph into reading-order lines using a caller-provided width measurer,
+/// ensuring wrapped RTL paragraphs flow top-to-bottom in logical order instead of GPUI 0.3's
+/// visual left-to-right run splitting (which puts the end of an RTL sentence on line 1).
+fn split_logical_lines_with<T>(
+    paragraph: &str,
+    max_width: f32,
+    mut shape_and_measure: impl FnMut(&str) -> (T, f32),
+) -> Vec<T> {
+    let trimmed = paragraph.trim();
+    if trimmed.is_empty() {
+        let (empty, _) = shape_and_measure("");
+        return vec![empty];
+    }
+    let (full, full_w) = shape_and_measure(trimmed);
+    if full_w <= max_width + 0.5 {
+        return vec![full];
+    }
+
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.len() <= 1 {
+        return vec![full];
+    }
+
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut current_shaped: Option<T> = None;
+
+    for word in words {
+        if current.is_empty() {
+            current.push_str(word);
+            let (shaped, _) = shape_and_measure(&current);
+            current_shaped = Some(shaped);
+            continue;
+        }
+        let prev_len = current.len();
+        current.push(' ');
+        current.push_str(word);
+        let (candidate_shaped, candidate_w) = shape_and_measure(&current);
+        if candidate_w <= max_width + 0.5 {
+            current_shaped = Some(candidate_shaped);
+        } else {
+            if let Some(prev) = current_shaped.take() {
+                out.push(prev);
+            }
+            current.truncate(prev_len);
+            current.clear();
+            current.push_str(word);
+            let (single_shaped, _) = shape_and_measure(&current);
+            current_shaped = Some(single_shaped);
+        }
+    }
+    if let Some(last) = current_shaped {
+        out.push(last);
+    }
+    out
+}
+
+struct RtlParagraph {
+    text: gpui_kit::SharedString,
+}
+
+impl gpui_kit::Element for RtlParagraph {
+    type RequestLayoutState = (
+        gpui_kit::Pixels,
+        std::rc::Rc<std::cell::RefCell<Vec<gpui_kit::ShapedLine>>>,
+    );
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui_kit::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&gpui_kit::GlobalElementId>,
+        _inspector_id: Option<&gpui_kit::InspectorElementId>,
+        window: &mut gpui_kit::Window,
+        _cx: &mut gpui_kit::App,
+    ) -> (gpui_kit::LayoutId, Self::RequestLayoutState) {
+        let text_style = window.text_style();
+        let font_size = text_style.font_size.to_pixels(window.rem_size());
+        let line_height = window.pixel_snap(
+            text_style
+                .line_height
+                .to_pixels(font_size.into(), window.rem_size()),
+        );
+        let text = self.text.clone();
+        let lines_slot = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let lines_for_measure = std::rc::Rc::clone(&lines_slot);
+
+        let layout_id = window.request_measured_layout(
+            gpui_kit::Style::default(),
+            move |known_dimensions, available_space, window, _cx| {
+                let max_width = known_dimensions.width.or_else(|| match available_space.width {
+                    gpui_kit::AvailableSpace::Definite(w) => Some(w),
+                    gpui_kit::AvailableSpace::MinContent => Some(gpui_kit::px(1.)),
+                    gpui_kit::AvailableSpace::MaxContent => None,
+                });
+                let ts = window.text_system();
+                let mut shaped_lines = Vec::new();
+                for para in text.split('\n') {
+                    let shape_one = |chunk: &str| {
+                        let wrapped = rtl_text(chunk.to_string(), true);
+                        let run = text_style.to_run(wrapped.len());
+                        let line = ts.shape_line(wrapped, font_size, &[run], None);
+                        let w = f32::from(line.width);
+                        (line, w)
+                    };
+                    if let Some(mw) = max_width {
+                        let mut lines =
+                            split_logical_lines_with(para, f32::from(mw).max(1.0), shape_one);
+                        shaped_lines.append(&mut lines);
+                    } else {
+                        let (line, _) = shape_one(para);
+                        shaped_lines.push(line);
+                    }
+                }
+                let mut total = gpui_kit::Size::<gpui_kit::Pixels>::default();
+                for line in &shaped_lines {
+                    total.width = total.width.max(line.width).ceil();
+                    total.height += line_height;
+                }
+                *lines_for_measure.borrow_mut() = shaped_lines;
+                total
+            },
+        );
+        (layout_id, (line_height, lines_slot))
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&gpui_kit::GlobalElementId>,
+        _inspector_id: Option<&gpui_kit::InspectorElementId>,
+        _bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _window: &mut gpui_kit::Window,
+        _cx: &mut gpui_kit::App,
+    ) -> Self::PrepaintState {
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&gpui_kit::GlobalElementId>,
+        _inspector_id: Option<&gpui_kit::InspectorElementId>,
+        bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+        (line_height, lines_slot): &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::App,
+    ) {
+        let lines = lines_slot.borrow();
+        let line_h = *line_height;
+        for (ix, line) in lines.iter().enumerate() {
+            let origin = gpui_kit::point(bounds.origin.x, bounds.origin.y + line_h * (ix as f32));
+            let _ = line.paint(
+                origin,
+                line_h,
+                gpui_kit::TextAlign::Right,
+                Some(bounds.size.width),
+                window,
+                cx,
+            );
+        }
+    }
+}
+
+/// Renders wrapping text cleanly in both LTR and RTL. In RTL mode, breaks logical words into
+/// top-to-bottom reading-order lines so multi-line Persian/Arabic paragraphs never invert lines.
+pub fn rtl_paragraph(text: impl Into<gpui_kit::SharedString>, rtl: bool) -> gpui_kit::AnyElement {
+    use gpui_kit::IntoElement as _;
+    let text = text.into();
+    if !rtl || text.is_empty() {
+        text.into_any_element()
+    } else {
+        RtlParagraph { text }.into_any_element()
+    }
+}
+
 /// Complete set of localized UI strings.
 /// Every field is required across all supported languages at compile time.
 #[allow(dead_code)]
@@ -666,6 +848,24 @@ pub struct Strings {
     pub shortcut_system_desc: &'static str,
     pub shortcut_updates_desc: &'static str,
     pub card_extra_view_menu: &'static str,
+    pub menu_tools_group_files: &'static str,
+    pub menu_tools_group_taskbar: &'static str,
+    pub menu_tools_clipboard_summary: &'static str,
+    pub menu_tools_view_summary: &'static str,
+    pub menu_tools_select_summary: &'static str,
+    pub menu_tools_attr_summary: &'static str,
+    pub menu_tools_folder_size_summary: &'static str,
+    pub menu_tools_utils_summary: &'static str,
+    pub menu_tools_taskbar_summary: &'static str,
+    pub menu_tools_options: &'static str,
+    pub menu_tools_more_clipboard: &'static str,
+    pub menu_tools_file_utilities: &'static str,
+    pub menu_tools_admin_utilities: &'static str,
+    pub select_style_submenu_desc: &'static str,
+    pub select_style_inline_desc: &'static str,
+    pub folder_size_submenu_desc: &'static str,
+    pub folder_size_inline_desc: &'static str,
+    pub folder_size_details_title: &'static str,
     pub extra_view_toggles_title: &'static str,
     pub extra_view_toggles_desc: &'static str,
     pub extra_view_system_files_title: &'static str,
@@ -1454,6 +1654,24 @@ const EN: Strings = Strings {
     shortcut_system_desc: "Switch to shell hook, diagnostics, cache, and logs",
     shortcut_updates_desc: "Switch to app updates and release notes",
     card_extra_view_menu: "View menu",
+    menu_tools_group_files: "Files & folders",
+    menu_tools_group_taskbar: "Taskbar",
+    menu_tools_clipboard_summary: "Copy path formats, relative paths, file hashes, and file contents",
+    menu_tools_view_summary: "Hidden items, file extensions, system files, and item check boxes",
+    menu_tools_select_summary: "Select all, invert selection, select none, and select same type",
+    menu_tools_attr_summary: "Hidden, system, read-only, dates, and selected file size",
+    menu_tools_folder_size_summary: "Hover-scanned folder size and file, folder, and item counts",
+    menu_tools_utils_summary: "Change extension, quick templates, ownership, DLLs, and unblock",
+    menu_tools_taskbar_summary: "Window layouts, Restart Explorer, and power shortcuts",
+    menu_tools_options: "Options",
+    menu_tools_more_clipboard: "More copy tools",
+    menu_tools_file_utilities: "File & folder tools",
+    menu_tools_admin_utilities: "Administrator tools",
+    select_style_submenu_desc: "Group actions inside a compact Select submenu",
+    select_style_inline_desc: "Show selection actions directly in the menu",
+    folder_size_submenu_desc: "Scans only when hovered, keeping right-clicks instant",
+    folder_size_inline_desc: "Shows rows directly and scans in the background",
+    folder_size_details_title: "Displayed details",
     extra_view_toggles_title: "Show Hidden items & File extensions toggles",
     extra_view_toggles_desc: "Add quick checkboxes for hidden files and file name extensions inside a folder's View submenu",
     extra_view_system_files_title: "Protected system files",
@@ -2232,6 +2450,24 @@ const FA: Strings = Strings {
     shortcut_system_desc: "رفتن به کنترل هوک، عیب‌یابی، کش و گزارش‌ها",
     shortcut_updates_desc: "رفتن به به‌روزرسانی‌ها و یادداشت‌های انتشار",
     card_extra_view_menu: "منوی نمایش",
+    menu_tools_group_files: "فایل‌ها و پوشه‌ها",
+    menu_tools_group_taskbar: "نوار وظیفه",
+    menu_tools_clipboard_summary: "فرمت‌های کپی مسیر، مسیر نسبی، هش فایل و محتوای فایل",
+    menu_tools_view_summary: "موارد مخفی، پسوند فایل‌ها، فایل‌های سیستمی و چک‌باکس انتخاب",
+    menu_tools_select_summary: "انتخاب همه، معکوس کردن انتخاب، لغو انتخاب و انتخاب هم‌نوع",
+    menu_tools_attr_summary: "مخفی، سیستمی، فقط‌خواندنی، تاریخ‌ها و حجم فایل انتخاب‌شده",
+    menu_tools_folder_size_summary: "حجم پوشه با نگه‌داشتن نشانگر و شمارش فایل‌ها و پوشه‌ها",
+    menu_tools_utils_summary: "تغییر پسوند، الگوهای سریع، مالکیت، ثبت DLL و رفع مسدودیت",
+    menu_tools_taskbar_summary: "چیدمان پنجره‌ها، راه‌اندازی مجدد اکسپلورر و میانبرهای نیرو",
+    menu_tools_options: "گزینه‌ها",
+    menu_tools_more_clipboard: "ابزارهای بیشتر کپی",
+    menu_tools_file_utilities: "ابزارهای فایل و پوشه",
+    menu_tools_admin_utilities: "ابزارهای مدیر سیستم",
+    select_style_submenu_desc: "قرار دادن گزینه‌ها داخل یک زیرمنوی فشرده انتخاب",
+    select_style_inline_desc: "نمایش مستقیم گزینه‌های انتخاب در منو",
+    folder_size_submenu_desc: "فقط هنگام نگه‌داشتن نشانگر اسکن می‌کند تا کلیک راست فوری بماند",
+    folder_size_inline_desc: "موارد را مستقیم نشان می‌دهد و در پس‌زمینه اسکن می‌کند",
+    folder_size_details_title: "اطلاعات نمایش‌داده‌شده",
     extra_view_toggles_title: "نمایش گزینه‌های موارد پنهان و پسوند فایل‌ها",
     extra_view_toggles_desc: "افزودن تیک‌های سریع برای فایل‌های پنهان و پسوند نام فایل‌ها در زیرمنوی نمایش پوشه",
     extra_view_system_files_title: "فایل‌های سیستمی محافظت‌شده",
@@ -3010,6 +3246,24 @@ const AR: Strings = Strings {
     shortcut_system_desc: "التبديل إلى خطاف الغلاف والتشخيص والذاكرة المؤقتة والسجلات",
     shortcut_updates_desc: "التبديل إلى التحديثات وملاحظات الإصدار",
     card_extra_view_menu: "قائمة العرض",
+    menu_tools_group_files: "الملفات والمجلدات",
+    menu_tools_group_taskbar: "شريط المهام",
+    menu_tools_clipboard_summary: "تنسيقات نسخ المسار والمسار النسبي وتجزئة الملفات ومحتواها",
+    menu_tools_view_summary: "العناصر المخفية وامتدادات الملفات وملفات النظام وخانات التحديد",
+    menu_tools_select_summary: "تحديد الكل وعكس التحديد وإلغاء التحديد وتحديد نفس النوع",
+    menu_tools_attr_summary: "مخفي ونظام وللقراءة فقط والتواريخ وحجم الملفات المحددة",
+    menu_tools_folder_size_summary: "حجم المجلد عند التمرير وعدد الملفات والمجلدات والعناصر",
+    menu_tools_utils_summary: "تغيير الامتداد والقوالب السريعة والملكية وملفات DLL وإلغاء الحظر",
+    menu_tools_taskbar_summary: "ترتيب النوافذ وإعادة تشغيل المستكشف واختصارات الطاقة",
+    menu_tools_options: "خيارات",
+    menu_tools_more_clipboard: "المزيد من أدوات النسخ",
+    menu_tools_file_utilities: "أدوات الملفات والمجلدات",
+    menu_tools_admin_utilities: "أدوات المسؤول",
+    select_style_submenu_desc: "تجميع الإجراءات داخل قائمة تحديد فرعية مدمجة",
+    select_style_inline_desc: "عرض إجراءات التحديد مباشرة في القائمة",
+    folder_size_submenu_desc: "يفحص عند التمرير فقط لتبقى النقرة اليمنى فورية",
+    folder_size_inline_desc: "يعرض الصفوف مباشرة ويفحص في الخلفية",
+    folder_size_details_title: "التفاصيل المعروضة",
     extra_view_toggles_title: "إظهار خياري العناصر المخفية وملحقات الملفات",
     extra_view_toggles_desc: "إضافة مربعات اختيار سريعة للملفات المخفية وملحقات أسماء الملفات داخل قائمة العرض في المجلد",
     extra_view_system_files_title: "ملفات النظام المحمية",
@@ -3788,6 +4042,24 @@ const ZH_CN: Strings = Strings {
     shortcut_system_desc: "切换到 Shell 钩子、诊断、缓存与日志",
     shortcut_updates_desc: "切换到应用更新与发布说明",
     card_extra_view_menu: "“查看”菜单",
+    menu_tools_group_files: "文件与文件夹",
+    menu_tools_group_taskbar: "任务栏",
+    menu_tools_clipboard_summary: "路径格式、相对路径、文件哈希值与文件内容复制",
+    menu_tools_view_summary: "隐藏项目、文件扩展名、受保护系统文件与项目复选框",
+    menu_tools_select_summary: "全选、反向选择、取消选择以及选择同类项目",
+    menu_tools_attr_summary: "隐藏、系统、只读属性、日期信息与已选文件大小",
+    menu_tools_folder_size_summary: "悬停扫描文件夹大小以及文件、文件夹和项目数量",
+    menu_tools_utils_summary: "更改扩展名、快速新建模板、获取所有权、DLL 注册与解除锁定",
+    menu_tools_taskbar_summary: "窗口排列、重启资源管理器与电源快捷操作",
+    menu_tools_options: "选项",
+    menu_tools_more_clipboard: "更多复制工具",
+    menu_tools_file_utilities: "文件与文件夹工具",
+    menu_tools_admin_utilities: "管理员工具",
+    select_style_submenu_desc: "将选择操作收纳到紧凑的“选择”子菜单中",
+    select_style_inline_desc: "直接将选择操作显示在主菜单中",
+    folder_size_submenu_desc: "仅在悬停时扫描，保持右键菜单瞬时打开",
+    folder_size_inline_desc: "直接在菜单中显示各行并在后台扫描",
+    folder_size_details_title: "显示内容",
     extra_view_toggles_title: "显示隐藏项目与文件扩展名开关",
     extra_view_toggles_desc: "在文件夹的“查看”子菜单中添加隐藏文件和文件扩展名的快速复选框",
     extra_view_system_files_title: "受保护的系统文件",
@@ -4566,6 +4838,24 @@ const ZH_TW: Strings = Strings {
     shortcut_system_desc: "切換到 Shell 掛鉤、診斷、快取與記錄",
     shortcut_updates_desc: "切換到應用程式更新與發行說明",
     card_extra_view_menu: "「檢視」選單",
+    menu_tools_group_files: "檔案與資料夾",
+    menu_tools_group_taskbar: "工作列",
+    menu_tools_clipboard_summary: "路徑格式、相對路徑、檔案雜湊值與檔案內容複製",
+    menu_tools_view_summary: "隱藏項目、副檔名、受保護的系統檔案與項目核取方塊",
+    menu_tools_select_summary: "全選、反向選取、取消選取以及選取相同類型",
+    menu_tools_attr_summary: "隱藏、系統、唯讀屬性、日期與已選檔案大小",
+    menu_tools_folder_size_summary: "懸停掃描資料夾大小以及檔案、資料夾與項目數量",
+    menu_tools_utils_summary: "變更副檔名、快速新增範本、取得擁有權、DLL 註冊與解除封鎖",
+    menu_tools_taskbar_summary: "視窗排列、重新啟動檔案總管與電源捷徑",
+    menu_tools_options: "選項",
+    menu_tools_more_clipboard: "更多複製工具",
+    menu_tools_file_utilities: "檔案與資料夾工具",
+    menu_tools_admin_utilities: "系統管理員工具",
+    select_style_submenu_desc: "將選取動作集中於精簡的「選取」子選單中",
+    select_style_inline_desc: "直接將選取動作顯示於主選單中",
+    folder_size_submenu_desc: "僅在懸停時掃描，維持右鍵選單瞬間開啟",
+    folder_size_inline_desc: "直接顯示各列並於背景執行掃描",
+    folder_size_details_title: "顯示項目",
     extra_view_toggles_title: "顯示隱藏項目與副檔名開關",
     extra_view_toggles_desc: "在資料夾的「檢視」子選單中加入隱藏檔案與副檔名的快速核取方塊",
     extra_view_system_files_title: "受保護的系統檔案",
@@ -5344,6 +5634,24 @@ const ES: Strings = Strings {
     shortcut_system_desc: "Cambiar al hook, diagnóstico, caché y registros",
     shortcut_updates_desc: "Cambiar a actualizaciones y notas de la versión",
     card_extra_view_menu: "Menú Ver",
+    menu_tools_group_files: "Archivos y carpetas",
+    menu_tools_group_taskbar: "Barra de tareas",
+    menu_tools_clipboard_summary: "Formatos de ruta, rutas relativas, hashes y contenido de archivos",
+    menu_tools_view_summary: "Elementos ocultos, extensiones, archivos del sistema y casillas",
+    menu_tools_select_summary: "Seleccionar todo, invertir, anular selección y mismo tipo",
+    menu_tools_attr_summary: "Oculto, sistema, solo lectura, fechas y tamaño de archivos",
+    menu_tools_folder_size_summary: "Tamaño de carpeta al pasar el cursor y recuento de elementos",
+    menu_tools_utils_summary: "Cambiar extensión, plantillas rápidas, propiedad, DLL y desbloquear",
+    menu_tools_taskbar_summary: "Disposición de ventanas, reiniciar Explorador y energía",
+    menu_tools_options: "Opciones",
+    menu_tools_more_clipboard: "Más herramientas de copia",
+    menu_tools_file_utilities: "Herramientas de archivos y carpetas",
+    menu_tools_admin_utilities: "Herramientas de administrador",
+    select_style_submenu_desc: "Agrupa las acciones en un submenú Seleccionar compacto",
+    select_style_inline_desc: "Muestra las acciones de selección directamente en el menú",
+    folder_size_submenu_desc: "Escanea solo al pasar el cursor para abrir al instante",
+    folder_size_inline_desc: "Muestra las filas directamente y escanea en segundo plano",
+    folder_size_details_title: "Detalles mostrados",
     extra_view_toggles_title: "Mostrar opciones de Elementos ocultos y Extensiones",
     extra_view_toggles_desc: "Agregar casillas rápidas para archivos ocultos y extensiones dentro del submenú Ver de una carpeta",
     extra_view_system_files_title: "Archivos protegidos del sistema",
@@ -6122,6 +6430,24 @@ const FR: Strings = Strings {
     shortcut_system_desc: "Afficher le hook shell, les diagnostics, le cache et les journaux",
     shortcut_updates_desc: "Afficher les mises à jour et les notes de version",
     card_extra_view_menu: "Menu Affichage",
+    menu_tools_group_files: "Fichiers et dossiers",
+    menu_tools_group_taskbar: "Barre des tâches",
+    menu_tools_clipboard_summary: "Formats de chemin, chemins relatifs, hachages et contenu",
+    menu_tools_view_summary: "Éléments masqués, extensions, fichiers système et cases à cocher",
+    menu_tools_select_summary: "Tout sélectionner, inverser, désélectionner et même type",
+    menu_tools_attr_summary: "Masqué, système, lecture seule, dates et taille des fichiers",
+    menu_tools_folder_size_summary: "Taille du dossier au survol et nombre d'éléments",
+    menu_tools_utils_summary: "Changer d'extension, modèles rapides, propriété, DLL et débloquer",
+    menu_tools_taskbar_summary: "Disposition des fenêtres, redémarrer l'Explorateur et alimentation",
+    menu_tools_options: "Options",
+    menu_tools_more_clipboard: "Autres outils de copie",
+    menu_tools_file_utilities: "Outils de fichiers et dossiers",
+    menu_tools_admin_utilities: "Outils d'administrateur",
+    select_style_submenu_desc: "Regroupe les actions dans un sous-menu Sélectionner compact",
+    select_style_inline_desc: "Affiche les actions de sélection directement dans le menu",
+    folder_size_submenu_desc: "Analyse uniquement au survol pour garder le clic droit instantané",
+    folder_size_inline_desc: "Affiche les lignes directement et analyse en arrière-plan",
+    folder_size_details_title: "Détails affichés",
     extra_view_toggles_title: "Afficher Éléments masqués et Extensions",
     extra_view_toggles_desc: "Ajouter des cases rapides pour les fichiers masqués et les extensions dans le sous-menu Affichage",
     extra_view_system_files_title: "Fichiers système protégés",
@@ -6900,6 +7226,24 @@ const DE: Strings = Strings {
     shortcut_system_desc: "Zu Shell-Hook, Diagnose, Cache und Protokollen wechseln",
     shortcut_updates_desc: "Zu Updates und Versionshinweisen wechseln",
     card_extra_view_menu: "Ansichtsmenü",
+    menu_tools_group_files: "Dateien & Ordner",
+    menu_tools_group_taskbar: "Taskleiste",
+    menu_tools_clipboard_summary: "Pfadformate, relative Pfade, Datei-Hashes und Dateiinhalte",
+    menu_tools_view_summary: "Ausgeblendete Elemente, Erweiterungen, Systemdateien und Kontrollkästchen",
+    menu_tools_select_summary: "Alles auswählen, Auswahl umkehren, aufheben und gleicher Typ",
+    menu_tools_attr_summary: "Versteckt, System, schreibgeschützt, Daten und Dateigröße",
+    menu_tools_folder_size_summary: "Ordnergröße beim Darüberfahren sowie Datei- und Elementzahlen",
+    menu_tools_utils_summary: "Erweiterung ändern, Vorlagen, Besitz übernehmen, DLLs und Zulassen",
+    menu_tools_taskbar_summary: "Fensteranordnung, Explorer neu starten und Energiebefehle",
+    menu_tools_options: "Optionen",
+    menu_tools_more_clipboard: "Weitere Kopierwerkzeuge",
+    menu_tools_file_utilities: "Datei- & Ordnerwerkzeuge",
+    menu_tools_admin_utilities: "Administratorwerkzeuge",
+    select_style_submenu_desc: "Bündelt Auswahlbefehle in einem kompakten Untermenü",
+    select_style_inline_desc: "Zeigt Auswahlbefehle direkt im Hauptmenü an",
+    folder_size_submenu_desc: "Scannt erst beim Darüberfahren, damit Rechtsklicks sofort öffnen",
+    folder_size_inline_desc: "Zeigt Zeilen direkt an und scannt im Hintergrund",
+    folder_size_details_title: "Angezeigte Details",
     extra_view_toggles_title: "Ausgeblendete Elemente & Erweiterungen anzeigen",
     extra_view_toggles_desc: "Schnell-Häkchen für ausgeblendete Dateien und Dateierweiterungen im Ansichtsmenü eines Ordners hinzufügen",
     extra_view_system_files_title: "Geschützte Systemdateien",
@@ -7678,6 +8022,24 @@ const JA: Strings = Strings {
     shortcut_system_desc: "シェルフック、診断、キャッシュ、ログへ切り替え",
     shortcut_updates_desc: "アップデートとリリースノートへ切り替え",
     card_extra_view_menu: "「表示」メニュー",
+    menu_tools_group_files: "ファイルとフォルダー",
+    menu_tools_group_taskbar: "タスクバー",
+    menu_tools_clipboard_summary: "パス形式、相対パス、ファイルハッシュ、ファイル内容のコピー",
+    menu_tools_view_summary: "隠しファイル、拡張子、保護されたシステムファイル、チェックボックス",
+    menu_tools_select_summary: "すべて選択、選択の切り替え、選択解除、同じ種類を選択",
+    menu_tools_attr_summary: "隠し、システム、読み取り専用、日時、選択ファイルサイズ",
+    menu_tools_folder_size_summary: "ホバー計測のフォルダーサイズとファイル・項目数",
+    menu_tools_utils_summary: "拡張子変更、クイックテンプレート、所有権取得、DLL登録、ブロック解除",
+    menu_tools_taskbar_summary: "ウィンドウ整列、エクスプローラー再起動、電源ショートカット",
+    menu_tools_options: "オプション",
+    menu_tools_more_clipboard: "その他のコピーツール",
+    menu_tools_file_utilities: "ファイルとフォルダーのツール",
+    menu_tools_admin_utilities: "管理者ツール",
+    select_style_submenu_desc: "コンパクトな「選択」サブメニュー内にまとめます",
+    select_style_inline_desc: "選択操作をメニューに直接表示します",
+    folder_size_submenu_desc: "ホバー時のみ計測し、右クリックを即座に開きます",
+    folder_size_inline_desc: "項目を直接表示してバックグラウンドで計測します",
+    folder_size_details_title: "表示する項目",
     extra_view_toggles_title: "隠しファイルと拡張子の切り替えを表示",
     extra_view_toggles_desc: "フォルダーの表示サブメニューに隠しファイルとファイル名拡張子のチェック項目を追加します",
     extra_view_system_files_title: "保護されたシステム ファイル",
@@ -8456,6 +8818,24 @@ const KO: Strings = Strings {
     shortcut_system_desc: "셸 훅, 진단, 캐시 및 로그로 이동",
     shortcut_updates_desc: "업데이트 및 릴리스 노트로 이동",
     card_extra_view_menu: "보기 메뉴",
+    menu_tools_group_files: "파일 및 폴더",
+    menu_tools_group_taskbar: "작업 표시줄",
+    menu_tools_clipboard_summary: "경로 형식, 상대 경로, 파일 해시 및 파일 내용 복사",
+    menu_tools_view_summary: "숨긴 항목, 파일 확장명, 보호된 시스템 파일 및 확인란",
+    menu_tools_select_summary: "모두 선택, 선택 반전, 선택 해제 및 같은 형식 선택",
+    menu_tools_attr_summary: "숨김, 시스템, 읽기 전용, 날짜 및 선택한 파일 크기",
+    menu_tools_folder_size_summary: "마우스를 올릴 때 계산하는 폴더 크기 및 항목 수",
+    menu_tools_utils_summary: "확장명 변경, 빠른 템플릿, 소유권 가져오기, DLL 등록 및 차단 해제",
+    menu_tools_taskbar_summary: "창 정렬, 탐색기 다시 시작 및 전원 바로 가기",
+    menu_tools_options: "옵션",
+    menu_tools_more_clipboard: "추가 복사 도구",
+    menu_tools_file_utilities: "파일 및 폴더 도구",
+    menu_tools_admin_utilities: "관리자 도구",
+    select_style_submenu_desc: "간결한 '선택' 하위 메뉴 안에 동작을 묶습니다",
+    select_style_inline_desc: "선택 동작을 메뉴에 바로 표시합니다",
+    folder_size_submenu_desc: "마우스를 올릴 때만 스캔해 우클릭을 즉시 엽니다",
+    folder_size_inline_desc: "항목을 바로 표시하고 백그라운드에서 스캔합니다",
+    folder_size_details_title: "표시할 세부 정보",
     extra_view_toggles_title: "숨긴 항목 및 파일 확장명 전환 표시",
     extra_view_toggles_desc: "폴더 보기 하위 메뉴에 숨긴 파일 및 파일 확장명 체크 항목을 추가합니다",
     extra_view_system_files_title: "보호된 운영 체제 파일",
@@ -9234,6 +9614,24 @@ const PT: Strings = Strings {
     shortcut_system_desc: "Ir para hook do shell, diagnósticos, cache e registros",
     shortcut_updates_desc: "Ir para atualizações e notas da versão",
     card_extra_view_menu: "Menu Exibir",
+    menu_tools_group_files: "Arquivos e pastas",
+    menu_tools_group_taskbar: "Barra de tarefas",
+    menu_tools_clipboard_summary: "Formatos de caminho, caminhos relativos, hashes e conteúdo",
+    menu_tools_view_summary: "Itens ocultos, extensões, arquivos do sistema e caixas de seleção",
+    menu_tools_select_summary: "Selecionar tudo, inverter, desmarcar e selecionar mesmo tipo",
+    menu_tools_attr_summary: "Oculto, sistema, somente leitura, datas e tamanho de arquivos",
+    menu_tools_folder_size_summary: "Tamanho da pasta ao passar o cursor e contagem de itens",
+    menu_tools_utils_summary: "Alterar extensão, modelos rápidos, propriedade, DLLs e desbloquear",
+    menu_tools_taskbar_summary: "Layout de janelas, reiniciar Explorador e atalhos de energia",
+    menu_tools_options: "Opções",
+    menu_tools_more_clipboard: "Mais ferramentas de cópia",
+    menu_tools_file_utilities: "Ferramentas de arquivos e pastas",
+    menu_tools_admin_utilities: "Ferramentas de administrador",
+    select_style_submenu_desc: "Agrupa as ações em um submenu Selecionar compacto",
+    select_style_inline_desc: "Mostra as ações de seleção diretamente no menu",
+    folder_size_submenu_desc: "Analisa apenas ao passar o cursor para abrir na hora",
+    folder_size_inline_desc: "Mostra as linhas diretamente e analisa em segundo plano",
+    folder_size_details_title: "Detalhes exibidos",
     extra_view_toggles_title: "Mostrar opções de Itens ocultos e Extensões",
     extra_view_toggles_desc: "Adicionar caixas rápidas para arquivos ocultos e extensões no submenu Exibir da pasta",
     extra_view_system_files_title: "Arquivos protegidos do sistema",
@@ -10012,6 +10410,24 @@ const RU: Strings = Strings {
     shortcut_system_desc: "Перейти к хуку, диагностике, кэшу и журналам",
     shortcut_updates_desc: "Перейти к обновлениям и списку изменений",
     card_extra_view_menu: "Меню «Вид»",
+    menu_tools_group_files: "Файлы и папки",
+    menu_tools_group_taskbar: "Панель задач",
+    menu_tools_clipboard_summary: "Форматы пути, относительные пути, хэши и содержимое файлов",
+    menu_tools_view_summary: "Скрытые элементы, расширения, системные файлы и флажки",
+    menu_tools_select_summary: "Выделить всё, инвертировать, снять выделение и того же типа",
+    menu_tools_attr_summary: "Скрытый, системный, только чтение, даты и размер файлов",
+    menu_tools_folder_size_summary: "Размер папки при наведении и количество файлов и папок",
+    menu_tools_utils_summary: "Смена расширения, шаблоны, права доступа, DLL и разблокировка",
+    menu_tools_taskbar_summary: "Расположение окон, перезапуск Проводника и питание",
+    menu_tools_options: "Параметры",
+    menu_tools_more_clipboard: "Другие инструменты копирования",
+    menu_tools_file_utilities: "Инструменты для файлов и папок",
+    menu_tools_admin_utilities: "Инструменты администратора",
+    select_style_submenu_desc: "Собрать команды в компактном подменю «Выделение»",
+    select_style_inline_desc: "Показать команды выделения прямо в основном меню",
+    folder_size_submenu_desc: "Сканирует только при наведении, не замедляя открытие меню",
+    folder_size_inline_desc: "Показывает строки сразу и сканирует в фоновом режиме",
+    folder_size_details_title: "Отображаемые данные",
     extra_view_toggles_title: "Показывать переключатели скрытых файлов и расширений",
     extra_view_toggles_desc: "Добавить быстрые флажки для скрытых элементов и расширений имён файлов в подменю «Вид»",
     extra_view_system_files_title: "Защищённые системные файлы",
@@ -10790,6 +11206,24 @@ const TR: Strings = Strings {
     shortcut_system_desc: "Kabuk kancası, tanılama, önbellek ve günlüklere geç",
     shortcut_updates_desc: "Uygulama güncellemeleri ve sürüm notlarına geç",
     card_extra_view_menu: "Görünüm menüsü",
+    menu_tools_group_files: "Dosyalar ve klasörler",
+    menu_tools_group_taskbar: "Görev çubuğu",
+    menu_tools_clipboard_summary: "Yol biçimleri, göreli yollar, dosya özetleri ve dosya içeriği",
+    menu_tools_view_summary: "Gizli öğeler, dosya uzantıları, sistem dosyaları ve onay kutuları",
+    menu_tools_select_summary: "Tümünü seç, seçimi ters çevir, seçimi kaldır ve aynı türü seç",
+    menu_tools_attr_summary: "Gizli, sistem, salt okunur, tarihler ve seçili dosya boyutu",
+    menu_tools_folder_size_summary: "Üzerine gelince taranan klasör boyutu ve öğe sayıları",
+    menu_tools_utils_summary: "Uzantı değiştir, hızlı şablonlar, sahiplik, DLL ve engeli kaldır",
+    menu_tools_taskbar_summary: "Pencere düzenleri, Gezgini yeniden başlat ve güç kısayolları",
+    menu_tools_options: "Seçenekler",
+    menu_tools_more_clipboard: "Diğer kopyalama araçları",
+    menu_tools_file_utilities: "Dosya ve klasör araçları",
+    menu_tools_admin_utilities: "Yönetici araçları",
+    select_style_submenu_desc: "Seçim eylemlerini kompakt bir Seç alt menüsünde toplar",
+    select_style_inline_desc: "Seçim eylemlerini doğrudan menüde gösterir",
+    folder_size_submenu_desc: "Yalnızca üzerine gelince tarayarak sağ tıkı anında açar",
+    folder_size_inline_desc: "Satırları doğrudan gösterir ve arka planda tarar",
+    folder_size_details_title: "Gösterilen ayrıntılar",
     extra_view_toggles_title: "Gizli öğeler ve Dosya uzantıları anahtarlarını göster",
     extra_view_toggles_desc: "Klasörün Görünüm alt menüsüne gizli dosyalar ve dosya uzantıları için hızlı onay kutuları ekler",
     extra_view_system_files_title: "Korunan sistem dosyaları",
@@ -11509,6 +11943,24 @@ mod tests {
             assert!(!s.menu_folder_items.is_empty());
             assert!(!s.menu_folder_size_partial.is_empty());
             assert!(!s.page_menu_tools_title.is_empty());
+            assert!(!s.menu_tools_group_files.is_empty());
+            assert!(!s.menu_tools_group_taskbar.is_empty());
+            assert!(!s.menu_tools_clipboard_summary.is_empty());
+            assert!(!s.menu_tools_view_summary.is_empty());
+            assert!(!s.menu_tools_select_summary.is_empty());
+            assert!(!s.menu_tools_attr_summary.is_empty());
+            assert!(!s.menu_tools_folder_size_summary.is_empty());
+            assert!(!s.menu_tools_utils_summary.is_empty());
+            assert!(!s.menu_tools_taskbar_summary.is_empty());
+            assert!(!s.menu_tools_options.is_empty());
+            assert!(!s.menu_tools_more_clipboard.is_empty());
+            assert!(!s.menu_tools_file_utilities.is_empty());
+            assert!(!s.menu_tools_admin_utilities.is_empty());
+            assert!(!s.select_style_submenu_desc.is_empty());
+            assert!(!s.select_style_inline_desc.is_empty());
+            assert!(!s.folder_size_submenu_desc.is_empty());
+            assert!(!s.folder_size_inline_desc.is_empty());
+            assert!(!s.folder_size_details_title.is_empty());
             assert!(!s.page_go_to_title.is_empty());
             assert!(!s.page_extensions_title.is_empty());
             assert!(!s.page_system_title.is_empty());
@@ -11550,5 +12002,13 @@ mod tests {
             super::rtl_text("نگه‌داشتن Ctrl", true).as_ref(),
             "\u{202B}نگه‌داشتن Ctrl\u{202C}"
         );
+        let wrapped = super::split_logical_lines_with(
+            "فقط هنگام نگه‌داشتن نشانگر اسکن می‌کند تا کلیک راست فوری بماند",
+            30.0,
+            |chunk| (chunk.to_string(), chunk.chars().count() as f32),
+        );
+        assert!(wrapped.len() >= 2);
+        assert!(wrapped[0].starts_with("فقط هنگام"));
+        assert!(wrapped.last().unwrap().ends_with("بماند"));
     }
 }

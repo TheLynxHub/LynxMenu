@@ -529,6 +529,7 @@ pub(crate) struct LynxMenuApp {
     config: config::Config,
     pub(crate) active_page: ui::AppPage,
     pub(crate) appearance_subpage: Option<ui::AppearanceSubPage>,
+    pub(crate) menu_tools_subpage: Option<ui::MenuToolsSubPage>,
     pub(crate) sidebar_collapsed: bool,
     pub(crate) sidebar_search_input: Entity<InputState>,
     pub(crate) sidebar_search_query: String,
@@ -1191,6 +1192,7 @@ impl LynxMenuApp {
             config,
             active_page,
             appearance_subpage: None,
+            menu_tools_subpage: None,
             sidebar_collapsed: false,
             sidebar_search_input,
             sidebar_search_query: String::new(),
@@ -1332,7 +1334,8 @@ impl LynxMenuApp {
     }
 
     pub(crate) fn select_page(&mut self, page: ui::AppPage, cx: &mut Context<Self>) {
-        let cleared_subpage = self.appearance_subpage.take().is_some();
+        let cleared_subpage =
+            self.appearance_subpage.take().is_some() | self.menu_tools_subpage.take().is_some();
         if self.active_page != page {
             self.active_page = page;
             match page {
@@ -1355,12 +1358,15 @@ impl LynxMenuApp {
     pub(crate) fn select_appearance_subpage(
         &mut self,
         subpage: Option<ui::AppearanceSubPage>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let page_changed = self.active_page != ui::AppPage::Appearance;
         let sub_changed = self.appearance_subpage != subpage;
         self.active_page = ui::AppPage::Appearance;
         self.appearance_subpage = subpage;
+        self.menu_tools_subpage = None;
+        self.focus_handle.focus(window, cx);
         if page_changed {
             self.sync_profiling_state();
         }
@@ -1369,9 +1375,34 @@ impl LynxMenuApp {
         }
     }
 
-    pub(crate) fn navigate_back(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn select_menu_tools_subpage(
+        &mut self,
+        subpage: Option<ui::MenuToolsSubPage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let page_changed = self.active_page != ui::AppPage::MenuTools;
+        let sub_changed = self.menu_tools_subpage != subpage;
+        self.active_page = ui::AppPage::MenuTools;
+        self.menu_tools_subpage = subpage;
+        self.appearance_subpage = None;
+        self.focus_handle.focus(window, cx);
+        if page_changed {
+            self.sync_profiling_state();
+        }
+        if page_changed || sub_changed {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_page == ui::AppPage::Appearance && self.appearance_subpage.is_some() {
             self.appearance_subpage = None;
+            self.focus_handle.focus(window, cx);
+            cx.notify();
+        } else if self.active_page == ui::AppPage::MenuTools && self.menu_tools_subpage.is_some() {
+            self.menu_tools_subpage = None;
+            self.focus_handle.focus(window, cx);
             cx.notify();
         }
     }
@@ -1475,7 +1506,12 @@ impl LynxMenuApp {
         match target {
             ui::SearchTarget::Page(page) => self.select_page(page, cx),
             ui::SearchTarget::GeneralSurfaces => self.open_general_surfaces(cx),
-            ui::SearchTarget::AppearanceSub(sub) => self.select_appearance_subpage(Some(sub), cx),
+            ui::SearchTarget::AppearanceSub(sub) => {
+                self.select_appearance_subpage(Some(sub), window, cx)
+            }
+            ui::SearchTarget::MenuToolsSub(sub) => {
+                self.select_menu_tools_subpage(Some(sub), window, cx)
+            }
             ui::SearchTarget::ShortcutsDialog => self.open_shortcuts_dialog(window, cx),
         }
     }

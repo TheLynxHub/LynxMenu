@@ -223,8 +223,12 @@ impl gpui_kit::RenderOnce for HeroCheckbox {
             _ => IconName::Check.path(),
         };
 
-        let accessibility_label = self.accessibility_label.or_else(|| self.label.clone());
-        let has_label = self.label.is_some();
+        let rtl = gpui_kit::base::LayoutDirection::global(cx).is_rtl();
+        let raw_label = self.label.clone();
+        let raw_desc = self.description.clone();
+
+        let accessibility_label = self.accessibility_label.or(self.label);
+        let has_label = raw_label.is_some();
 
         let control_row = BaseCheckbox::new(self.id.clone())
             .group("hero-checkbox")
@@ -310,7 +314,7 @@ impl gpui_kit::RenderOnce for HeroCheckbox {
                             ),
                     ),
             )
-            .when_some(self.label, |this, label| {
+            .when_some(raw_label, |this, label| {
                 this.child(
                     div()
                         .min_w_0()
@@ -318,16 +322,19 @@ impl gpui_kit::RenderOnce for HeroCheckbox {
                         .font_weight(gpui_kit::FontWeight::MEDIUM)
                         .line_height(relative(1.25))
                         .text_color(tokens.foreground)
-                        .child(label),
+                        .text_start(cx)
+                        .child(crate::i18n::rtl_text(label, rtl)),
                 )
             });
 
         v_flex()
-            .items_start()
+            .w_full()
+            .when(rtl, |this| this.items_end())
+            .when(!rtl, |this| this.items_start())
             .gap_1()
             .refine_style(&self.style)
             .child(control_row)
-            .when_some(self.description, |this, desc| {
+            .when_some(raw_desc, |this, desc| {
                 this.child(
                     div()
                         .w_full()
@@ -335,8 +342,9 @@ impl gpui_kit::RenderOnce for HeroCheckbox {
                         .when(has_label, |this| this.ps(px(28.), cx)) // ps-7
                         .text_xs()
                         .text_color(tokens.muted)
+                        .text_start(cx)
                         .when(self.disabled, |this| this.opacity(tokens.disabled_opacity))
-                        .child(desc),
+                        .child(crate::i18n::rtl_paragraph(desc, rtl)),
                 )
             })
     }

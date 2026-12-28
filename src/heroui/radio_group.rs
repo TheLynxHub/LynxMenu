@@ -384,12 +384,12 @@ impl gpui_kit::RenderOnce for HeroRadioCard {
             });
 
         let rtl = LayoutDirection::global(cx).is_rtl();
-        let display_title = crate::i18n::rtl_text(self.title.clone(), rtl);
-        let display_desc = self
+        let raw_title = self.title.clone();
+        let raw_desc = self
             .description
             .as_ref()
             .filter(|d| !d.is_empty())
-            .map(|d| crate::i18n::rtl_text(d.clone(), rtl));
+            .cloned();
 
         let label_block = h_flex()
             .flex_row_dir(cx)
@@ -418,19 +418,21 @@ impl gpui_kit::RenderOnce for HeroRadioCard {
                     .gap_0p5()
                     .child(
                         div()
+                            .w_full()
                             .text_sm()
                             .font_medium()
                             .text_color(tokens.foreground)
                             .text_start(cx)
-                            .child(display_title),
+                            .child(crate::i18n::rtl_paragraph(raw_title, rtl)),
                     )
-                    .when_some(display_desc, |this, desc| {
+                    .when_some(raw_desc, |this, desc| {
                         this.child(
                             div()
+                                .w_full()
                                 .text_xs()
                                 .text_color(tokens.muted)
                                 .text_start(cx)
-                                .child(desc),
+                                .child(crate::i18n::rtl_paragraph(desc, rtl)),
                         )
                     }),
             );
