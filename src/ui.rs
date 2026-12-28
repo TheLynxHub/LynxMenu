@@ -793,9 +793,10 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
             &[
                 s.trace_logging_title,
                 s.hook_log_file_title,
+                s.settings_backup_title,
                 s.reset_prefs_title,
             ],
-            "troubleshooting debug trace log file open clear reset preferences defaults",
+            "troubleshooting debug trace log file open clear backup export import restore json config reset preferences defaults",
         ),
         (
             "hit-updates",
@@ -8740,6 +8741,40 @@ fn render_system_root(
                                 .disabled(diag.debug_log_bytes.unwrap_or(0) == 0)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.clear_debug_log(window, cx);
+                                })),
+                        ),
+                    theme,
+                    rtl,
+                )),
+            )
+            .flush_row(
+                div().w_full().px_4().py_2().child(icon_setting_row(
+                    "export",
+                    s.settings_backup_title,
+                    s.settings_backup_desc,
+                    h_flex()
+                        .gap_2()
+                        .when(rtl, |this| this.flex_row_reverse())
+                        .child(
+                            HeroButton::new("export-settings")
+                                .outline()
+                                .sm()
+                                .icon(icons::solar_linear_icon("export"))
+                                .label(s.export_ellipsis)
+                                .disabled(app.settings_io_busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.export_settings(window, cx);
+                                })),
+                        )
+                        .child(
+                            HeroButton::new("import-settings")
+                                .outline()
+                                .sm()
+                                .icon(icons::solar_linear_icon("import"))
+                                .label(s.import_ellipsis)
+                                .disabled(app.settings_io_busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.import_settings(window, cx);
                                 })),
                         ),
                     theme,

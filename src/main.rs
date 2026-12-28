@@ -37,7 +37,9 @@ use gpui_kit::component::{
     notification::Notification,
     slider::{SliderEvent, SliderState},
 };
-use heroui::{HeroColorPickerEvent, HeroColorPickerState, HeroSelectEvent, HeroSelectState};
+use heroui::{
+    HeroAlertDialog, HeroColorPickerEvent, HeroColorPickerState, HeroSelectEvent, HeroSelectState,
+};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _,
     Image, ImageFormat, IntoElement, KeyBinding, Render, RenderImage, Subscription, Task,
@@ -564,6 +566,7 @@ pub(crate) struct LynxMenuApp {
     font_select_options: Vec<FontOption>,
     system_fonts: Vec<String>,
     pub(crate) picking_font_file: bool,
+    pub(crate) settings_io_busy: bool,
     pub(crate) theme_pref: registry::ThemePreference,
     pub(crate) menu_theme: config::MenuTheme,
     pub(crate) icon_pack: config::IconPack,
@@ -637,6 +640,7 @@ pub(crate) struct LynxMenuApp {
     _restart_task: Option<Task<()>>,
     _attach_poll_task: Option<Task<()>>,
     _font_picker_task: Option<Task<()>>,
+    _settings_io_task: Option<Task<()>>,
     _update_auto_task: Task<()>,
     _update_action_task: Option<Task<()>>,
     _window_size_save_task: Option<Task<()>>,
@@ -1301,6 +1305,7 @@ impl LynxMenuApp {
             font_select_options,
             system_fonts,
             picking_font_file: false,
+            settings_io_busy: false,
             theme_pref,
             menu_theme,
             icon_pack,
@@ -1374,6 +1379,7 @@ impl LynxMenuApp {
             _restart_task: None,
             _attach_poll_task: startup_attach_poll,
             _font_picker_task: None,
+            _settings_io_task: None,
             _update_auto_task: update_auto_task,
             _update_action_task: None,
             _window_size_save_task: None,
@@ -4073,12 +4079,7 @@ impl LynxMenuApp {
         cx.notify();
     }
 
-    pub(crate) fn reset_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Err(err) = self.config.reset_preferences() {
-            self.hook_error = Some(err);
-            cx.notify();
-            return;
-        }
+    fn apply_loaded_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let _ = registry::sync_debug_logging(self.config.debug_logging);
         let _ = registry::sync_edit_box_menus(self.config.edit_box_menus);
         self.language_pref = self.config.language;
@@ -4086,9 +4087,13 @@ impl LynxMenuApp {
         self.rtl_layout = self.config.rtl_layout;
         i18n::set_active_language(self.language);
         let lang_items = language_select_items(self.language);
+        let lang_index = i18n::LanguagePreference::ALL
+            .iter()
+            .position(|&p| p == self.language_pref)
+            .unwrap_or(0);
         self.language_select.update(cx, |select, cx| {
             select.set_items(lang_items, cx);
-            select.set_selected_index(Some(0), cx);
+            select.set_selected_index(Some(lang_index), cx);
         });
         self.theme_pref = self.config.theme;
         self.menu_theme = self.config.menu_theme;
@@ -4107,6 +4112,15 @@ impl LynxMenuApp {
         set_window_dark_titlebar(window, cx.theme().is_dark());
         self.adapt_accent = self.config.adapt_accent;
         self.adapt_accent_custom_color = self.config.adapt_accent_custom_color;
+        let accent_rgb = self
+            .adapt_accent_custom_color
+            .or_else(|| {
+                registry::windows_accent_palette().map(|p| [p.dark.0, p.dark.1, p.dark.2])
+            })
+            .unwrap_or(ui_tweaks::LYNX_BLUE_RGB);
+        self.adapt_accent_picker.update(cx, |picker, cx| {
+            picker.set_color(accent_rgb, window, cx);
+        });
         self.window_opacity = self.config.window_opacity;
         self.menu_opacity = self.config.menu_opacity;
         self.window_opacity_slider.update(cx, |slider, cx| {
@@ -4141,6 +4155,7 @@ impl LynxMenuApp {
         shell_menu::set_extra_copy_file_hash(self.extra_features.copy_file_hash);
         shell_menu::set_extra_copy_file_contents(self.extra_features.copy_file_contents);
         self.sync_extra_folder_size();
+        self.auto_startup = self.config.auto_startup;
         self.start_in_tray = self.config.start_in_tray;
         self.close_to_tray = self.config.close_to_tray;
         self.close_to_tray_flag
@@ -4156,13 +4171,17 @@ impl LynxMenuApp {
         taskbar_menu::set_explorer_bar_active(
             self.installed && self.enabled && self.explorer_bar_menus,
         );
+        let profile = self.config.active_menu_profile();
+        self.shell_backend
+            .set_blocked_extensions(profile.blocked_extensions.clone());
+        self.sync_blocked_extension_rows();
         sync_layout_direction(self.is_rtl(), cx);
         if let Some(handle) = self.popup_window.as_ref() {
             popup_menu::set_menu_theme(handle, self.menu_theme, cx);
             popup_menu::set_adapt_accent_custom_color(handle, self.adapt_accent_custom_color, cx);
-            popup_menu::set_adapt_accent(handle, false, cx);
+            popup_menu::set_adapt_accent(handle, self.adapt_accent, cx);
             popup_menu::set_menu_opacity(handle, self.menu_opacity, cx);
-            popup_menu::set_compact(handle, false, cx);
+            popup_menu::set_compact(handle, self.menu_density.is_compact(), cx);
             popup_menu::set_quick_bar_icon_only(handle, self.quick_bar_icon_only, cx);
             popup_menu::set_rtl(handle, self.is_rtl(), cx);
             popup_menu::set_hotkey_hint_style(handle, self.hotkey_hint_style, cx);
@@ -4173,9 +4192,189 @@ impl LynxMenuApp {
             popup_menu::set_solar_icon_style(handle, self.solar_icon_style, cx);
             popup_menu::set_solar_duotone_custom_color(handle, self.solar_duotone_custom_color, cx);
             popup_menu::set_solar_duotone_color(handle, self.solar_duotone_color, cx);
+            popup_menu::set_menu_profile(handle, profile, cx);
             popup_menu::sync_popup_theme(handle, cx);
         }
         self.diagnostics = registry::collect_diagnostics();
+        self.diagnostics.accent_palette = match self.adapt_accent_custom_color {
+            Some(rgb) => Some(registry::WindowsAccentPalette::from_rgb(rgb)),
+            None => registry::windows_accent_palette(),
+        };
+    }
+
+    pub(crate) fn export_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_io_busy {
+            return;
+        }
+        let s = self.language.strings();
+        let title = s.settings_export_dialog_title.to_string();
+        let filter_json = s.settings_dialog_filter_json.to_string();
+        let filter_all = s.font_dialog_filter_all.to_string();
+        let owner_hwnd = self.main_hwnd_raw;
+        let notify_window = Window::window_handle(window);
+        let cfg = self.config.clone();
+        self.settings_io_busy = true;
+        cx.notify();
+
+        self._settings_io_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let path = config::pick_settings_save_dialog(
+                        owner_hwnd,
+                        &title,
+                        &filter_json,
+                        &filter_all,
+                    )?;
+                    Some(cfg.export_to_path(&path))
+                })
+                .await;
+
+            let mut toast: Option<Result<&'static str, (String, &'static str)>> = None;
+            let _ = this.update(cx, |app, cx| {
+                app.settings_io_busy = false;
+                app._settings_io_task = None;
+                let s = app.language.strings();
+                if let Some(res) = outcome {
+                    toast = Some(match res {
+                        Ok(()) => Ok(s.notif_settings_exported),
+                        Err(err) => Err((err, s.notif_settings_export_failed)),
+                    });
+                }
+                cx.notify();
+            });
+
+            if let Some(toast) = toast {
+                let _ = notify_window.update(cx, |_, window, cx| {
+                    match toast {
+                        Ok(msg) => window.push_notification(Notification::success(msg), cx),
+                        Err((err, title)) => {
+                            window.push_notification(Notification::error(err).title(title), cx)
+                        }
+                    }
+                });
+            }
+        }));
+    }
+
+    pub(crate) fn import_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_io_busy {
+            return;
+        }
+        let s = self.language.strings();
+        let title = s.settings_import_dialog_title.to_string();
+        let filter_json = s.settings_dialog_filter_json.to_string();
+        let filter_all = s.font_dialog_filter_all.to_string();
+        let owner_hwnd = self.main_hwnd_raw;
+        let notify_window = Window::window_handle(window);
+        let app_entity = cx.entity().clone();
+        self.settings_io_busy = true;
+        cx.notify();
+
+        self._settings_io_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let path = config::pick_settings_open_dialog(
+                        owner_hwnd,
+                        &title,
+                        &filter_json,
+                        &filter_all,
+                    )?;
+                    Some((path.clone(), config::Config::import_from_path(&path)))
+                })
+                .await;
+
+            let mut dialog_data: Option<(String, config::Config, i18n::Language)> = None;
+            let mut err_toast: Option<(String, &'static str)> = None;
+            let _ = this.update(cx, |app, cx| {
+                app.settings_io_busy = false;
+                app._settings_io_task = None;
+                let lang = app.language;
+                if let Some((path, res)) = outcome {
+                    match res {
+                        Ok(cfg) => {
+                            let filename = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.display().to_string());
+                            dialog_data = Some((filename, cfg, lang));
+                        }
+                        Err(err) => {
+                            err_toast = Some((err, lang.strings().notif_settings_import_failed));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+
+            if let Some((err, title)) = err_toast {
+                let _ = notify_window.update(cx, |_, window, cx| {
+                    window.push_notification(Notification::error(err).title(title), cx);
+                });
+            } else if let Some((filename, imported, lang)) = dialog_data {
+                let s = lang.strings();
+                let confirm_entity = app_entity.clone();
+                let focus_entity = app_entity;
+                let _ = notify_window.update(cx, |_, window, cx| {
+                    HeroAlertDialog::warning(
+                        "import-settings-dialog",
+                        s.import_confirm_title,
+                        lang.fmt_import_confirm_body(&filename),
+                    )
+                    .icon(icons::solar_linear_icon("import"))
+                    .cancel_label(s.extra_go_to_cancel)
+                    .confirm_label(s.import_confirm_ok)
+                    .on_confirm(move |window, cx| {
+                        confirm_entity.update(cx, |this, cx| {
+                            this.apply_imported_config(imported.clone(), window, cx);
+                        });
+                    })
+                    .on_close(move |window, cx| {
+                        focus_entity.update(cx, |this, cx| {
+                            this.focus_handle.focus(window, cx);
+                        });
+                    })
+                    .open(window, cx);
+                });
+            }
+        }));
+    }
+
+    pub(crate) fn apply_imported_config(
+        &mut self,
+        mut imported: config::Config,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(size) = self.config.settings_window_size {
+            imported.settings_window_size = Some(size);
+        }
+        if let Err(err) = imported.save() {
+            let s = self.language.strings();
+            window.push_notification(
+                Notification::error(err).title(s.notif_settings_import_failed),
+                cx,
+            );
+            return;
+        }
+        self.config = imported;
+        let _ = registry::sync_auto_startup(self.config.auto_startup);
+        self.apply_loaded_config(window, cx);
+        window.push_notification(
+            Notification::success(self.language.strings().notif_settings_imported),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn reset_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(err) = self.config.reset_preferences() {
+            self.hook_error = Some(err);
+            cx.notify();
+            return;
+        }
+        self.apply_loaded_config(window, cx);
         window.push_notification(
             Notification::info(self.language.strings().notif_prefs_reset),
             cx,

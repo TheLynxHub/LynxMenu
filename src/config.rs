@@ -974,6 +974,69 @@ impl Config {
         self.save_to_path(&config_path())
     }
 
+    /// Exports the current configuration to a user-chosen JSON file.
+    pub fn export_to_path(&self, path: &Path) -> Result<(), String> {
+        self.save_to_path(path)
+    }
+
+    /// Reads, validates, and migrates a LynxMenu settings JSON file.
+    pub fn import_from_path(path: &Path) -> Result<Self, String> {
+        const MAX_IMPORT_FILE_BYTES: u64 = 5 * 1024 * 1024;
+        let meta = std::fs::metadata(path)
+            .map_err(|e| format!("Could not read '{}': {e}", path.display()))?;
+        if !meta.is_file() {
+            return Err("Selected path is not a file.".to_string());
+        }
+        if meta.len() > MAX_IMPORT_FILE_BYTES {
+            return Err("Settings file exceeds the 5 MB size limit.".to_string());
+        }
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| format!("Failed to read '{}': {e}", path.display()))?;
+        Self::parse_import_json(&raw)
+    }
+
+    /// Parses and validates imported settings JSON before applying it over active config.
+    pub fn parse_import_json(raw: &str) -> Result<Self, String> {
+        const KNOWN_KEYS: &[&str] = &[
+            "version",
+            "language",
+            "theme",
+            "menu_theme",
+            "icon_pack",
+            "menu_density",
+            "profiles",
+            "extra_features",
+            "taskbar_menus",
+            "exclusions",
+            "font",
+        ];
+        let value: serde_json::Value =
+            serde_json::from_str(raw).map_err(|e| format!("Invalid JSON file: {e}"))?;
+        let obj = value
+            .as_object()
+            .ok_or_else(|| "Settings file must contain a JSON object.".to_string())?;
+        if !KNOWN_KEYS.iter().any(|k| obj.contains_key(*k)) {
+            return Err("Selected file does not contain LynxMenu settings.".to_string());
+        }
+        if let Some(version) = obj.get("version") {
+            let ver = version
+                .as_u64()
+                .ok_or_else(|| "Invalid settings file version.".to_string())?;
+            if ver > u64::from(CURRENT_VERSION) {
+                return Err(format!(
+                    "Settings file uses a newer format (v{ver}). Update LynxMenu first."
+                ));
+            }
+        }
+        let mut cfg: Self = serde_json::from_value(value)
+            .map_err(|e| format!("Invalid settings format: {e}"))?;
+        migrate_schema(&mut cfg);
+        if cfg.active_profile.trim().is_empty() {
+            cfg.active_profile = "default".to_string();
+        }
+        Ok(cfg)
+    }
+
     pub fn save_to_path(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
@@ -1656,6 +1719,138 @@ fn migrate_schema(cfg: &mut Config) {
     }
     cfg.window_opacity = cfg.window_opacity.min(100);
     cfg.menu_opacity = cfg.menu_opacity.min(100);
+}
+
+/// Opens a native Windows Save dialog for exporting LynxMenu settings as JSON.
+/// Call from a background thread so the GPUI event loop stays responsive.
+pub fn pick_settings_save_dialog(
+    owner_hwnd_raw: isize,
+    title: &str,
+    filter_json_label: &str,
+    filter_all_label: &str,
+) -> Option<PathBuf> {
+    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{
+        FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST,
+        FileSaveDialog, IFileSaveDialog, SIGDN_FILESYSPATH,
+    };
+    use windows::core::{HSTRING, PCWSTR};
+
+    unsafe {
+        let coinit_ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let result = (|| -> windows::core::Result<Option<PathBuf>> {
+            let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL)?;
+            dialog.SetOptions(
+                FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR,
+            )?;
+            dialog.SetTitle(&HSTRING::from(title))?;
+            dialog.SetDefaultExtension(&HSTRING::from("json"))?;
+            dialog.SetFileName(&HSTRING::from("lynxmenu-settings.json"))?;
+
+            let json_name = HSTRING::from(filter_json_label);
+            let json_spec = HSTRING::from("*.json");
+            let all_name = HSTRING::from(filter_all_label);
+            let all_spec = HSTRING::from("*.*");
+            let filters = [
+                COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(json_name.as_ptr()),
+                    pszSpec: PCWSTR(json_spec.as_ptr()),
+                },
+                COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(all_name.as_ptr()),
+                    pszSpec: PCWSTR(all_spec.as_ptr()),
+                },
+            ];
+            dialog.SetFileTypes(&filters)?;
+            dialog.SetFileTypeIndex(1)?;
+
+            let owner = (owner_hwnd_raw != 0).then(|| HWND(owner_hwnd_raw as *mut _));
+            if let Err(err) = dialog.Show(owner) {
+                if err.code() == ERROR_CANCELLED.to_hresult() {
+                    return Ok(None);
+                }
+                return Err(err);
+            }
+
+            let item = dialog.GetResult()?;
+            let path = item.GetDisplayName(SIGDN_FILESYSPATH)?.to_string()?;
+            Ok(Some(PathBuf::from(path)))
+        })();
+
+        if coinit_ok {
+            CoUninitialize();
+        }
+        result.ok().flatten()
+    }
+}
+
+/// Opens a native Windows Open dialog for importing a LynxMenu settings JSON file.
+/// Call from a background thread so the GPUI event loop stays responsive.
+pub fn pick_settings_open_dialog(
+    owner_hwnd_raw: isize,
+    title: &str,
+    filter_json_label: &str,
+    filter_all_label: &str,
+) -> Option<PathBuf> {
+    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{
+        FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST,
+        FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+    };
+    use windows::core::{HSTRING, PCWSTR};
+
+    unsafe {
+        let coinit_ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let result = (|| -> windows::core::Result<Option<PathBuf>> {
+            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
+            dialog.SetOptions(
+                FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR,
+            )?;
+            dialog.SetTitle(&HSTRING::from(title))?;
+
+            let json_name = HSTRING::from(filter_json_label);
+            let json_spec = HSTRING::from("*.json");
+            let all_name = HSTRING::from(filter_all_label);
+            let all_spec = HSTRING::from("*.*");
+            let filters = [
+                COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(json_name.as_ptr()),
+                    pszSpec: PCWSTR(json_spec.as_ptr()),
+                },
+                COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(all_name.as_ptr()),
+                    pszSpec: PCWSTR(all_spec.as_ptr()),
+                },
+            ];
+            dialog.SetFileTypes(&filters)?;
+            dialog.SetFileTypeIndex(1)?;
+
+            let owner = (owner_hwnd_raw != 0).then(|| HWND(owner_hwnd_raw as *mut _));
+            if let Err(err) = dialog.Show(owner) {
+                if err.code() == ERROR_CANCELLED.to_hresult() {
+                    return Ok(None);
+                }
+                return Err(err);
+            }
+
+            let item = dialog.GetResult()?;
+            let path = item.GetDisplayName(SIGDN_FILESYSPATH)?.to_string()?;
+            Ok(Some(PathBuf::from(path)))
+        })();
+
+        if coinit_ok {
+            CoUninitialize();
+        }
+        result.ok().flatten()
+    }
 }
 
 #[cfg(test)]
@@ -2715,5 +2910,48 @@ mod tests {
         let decoded: Config = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded.settings_window_size, Some([1040, 760]));
         assert!(decoded.quick_bar_icon_only);
+    }
+
+    #[test]
+    fn export_and_import_roundtrip_and_rejects_invalid_files() {
+        let path = temp_config_path("export_import");
+        let mut cfg = Config::default();
+        cfg.theme = ThemePreference::Dark;
+        cfg.menu_theme = MenuTheme::Lynx;
+        cfg.window_opacity = 72;
+        cfg.menu_opacity = 48;
+        cfg.adapt_accent = true;
+        cfg.adapt_accent_custom_color = Some([0x12, 0x34, 0x56]);
+        cfg.exclusions.paths.push(r"C:\Temp".into());
+        let mut profile = MenuProfile::default();
+        profile.hidden_items.push("share".into());
+        profile.item_renames.insert("copy".into(), "Duplicate".into());
+        profile
+            .blocked_extensions
+            .push("{11111111-2222-3333-4444-555555555555}".into());
+        cfg.profiles.insert("default".into(), profile);
+
+        cfg.export_to_path(&path).unwrap();
+        let imported = Config::import_from_path(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(imported, cfg);
+
+        // Migrates version 0 and clamps opacity values.
+        let migrated = Config::parse_import_json(
+            r#"{"version":0,"active_profile":"","window_opacity":250,"menu_opacity":120}"#,
+        )
+        .unwrap();
+        assert_eq!(migrated.version, CURRENT_VERSION);
+        assert_eq!(migrated.active_profile, "default");
+        assert_eq!(migrated.window_opacity, 100);
+        assert_eq!(migrated.menu_opacity, 100);
+
+        // Rejects empty/unrelated JSON, arrays, invalid versions, and wrong field types.
+        assert!(Config::parse_import_json("{}").is_err());
+        assert!(Config::parse_import_json(r#"{"foo":"bar"}"#).is_err());
+        assert!(Config::parse_import_json("[]").is_err());
+        assert!(Config::parse_import_json(r#"{"version":"one"}"#).is_err());
+        assert!(Config::parse_import_json(r#"{"version":999}"#).is_err());
+        assert!(Config::parse_import_json(r#"{"version":1,"window_opacity":"loud"}"#).is_err());
     }
 }
