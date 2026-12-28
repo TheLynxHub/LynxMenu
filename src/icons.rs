@@ -142,6 +142,10 @@ embedded_pack_assets!(
             "compass",
             "cursor",
         ],
+        "brands": [
+            "discord",
+            "patreon",
+        ],
         "pixelarticons": [
             "add-box",
             "app-windows",
@@ -241,6 +245,11 @@ pub fn solar_ui_icon(slug: &'static str, active: bool) -> Icon {
 /// Returns an embedded linear Solar UI chrome icon (`icons/solar/linear/{slug}.svg`).
 pub fn solar_linear_icon(slug: &'static str) -> Icon {
     Icon::default().path(format!("icons/solar/linear/{slug}.svg"))
+}
+
+/// Returns an embedded monochrome brand icon (`icons/brands/{slug}.svg`).
+pub fn brand_icon(slug: &'static str) -> Icon {
+    Icon::default().path(format!("icons/brands/{slug}.svg"))
 }
 
 /// Canonical built-in menu icon identifiers shared across every icon pack.

@@ -1092,6 +1092,115 @@ fn sidebar_icon_btn(
         .into_any_element()
 }
 
+const DISCORD_INVITE_URL: &str = "https://discord.gg/e8rBzhtcnK";
+const PATREON_URL: &str = "https://www.patreon.com/LynxHub";
+
+fn rgb_to_hsla([r, g, b]: [u8; 3]) -> Hsla {
+    Hsla::from(gpui_kit::Rgba {
+        r: f32::from(r) / 255.0,
+        g: f32::from(g) / 255.0,
+        b: f32::from(b) / 255.0,
+        a: 1.0,
+    })
+}
+
+fn sidebar_social_btn(
+    id: impl Into<ElementId>,
+    slug: &'static str,
+    tooltip: &'static str,
+    hover_rgb: [u8; 3],
+    url: &'static str,
+    btn_px: f32,
+    icon_px: f32,
+    use_side_tooltip: bool,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) -> AnyElement {
+    let id = id.into();
+    let (hero, focus_ring_enabled) = {
+        let theme = cx.theme();
+        (HeroTokens::for_theme(theme), theme.focus_ring)
+    };
+    let focus_handle = window
+        .use_keyed_state((id.clone(), "sb-soc-focus"), cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone();
+    let focus_visible = focus_handle.is_focused(window)
+        && window.last_input_was_keyboard()
+        && focus_ring_enabled;
+    let hovered_state =
+        window.use_keyed_state((id.clone(), "sb-soc-hover"), cx, |_, _| false);
+    let bounds_state = window.use_keyed_state((id.clone(), "sb-soc-bounds"), cx, |_, _| {
+        Bounds::<Pixels>::default()
+    });
+    let is_hovered = *hovered_state.read(cx);
+    let btn_bounds = *bounds_state.read(cx);
+
+    let bg = HeroMotion::transition_color(
+        (id.clone(), "sb-soc-bg"),
+        if is_hovered {
+            hero.fill_hover
+        } else {
+            hero.fill_hover.opacity(0.0)
+        },
+        HeroMotion::color_smooth(140),
+        window,
+        cx,
+    );
+    let fg = HeroMotion::transition_color(
+        (id.clone(), "sb-soc-fg"),
+        if is_hovered {
+            rgb_to_hsla(hover_rgb)
+        } else {
+            hero.muted
+        },
+        HeroMotion::color_smooth(140),
+        window,
+        cx,
+    );
+
+    let hs = hovered_state.clone();
+    let bs = bounds_state.clone();
+    let side_tip = (use_side_tooltip && is_hovered).then(|| {
+        HeroTooltip::side_anchored((id.clone(), "side-tip"), btn_bounds, tooltip, None, cx)
+    });
+
+    div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .size(px(btn_px))
+        .rounded_full()
+        .bg(bg)
+        .when(focus_visible, |this| this.shadow(hero.focus_ring_shadows()))
+        .track_focus(&focus_handle.tab_stop(true))
+        .cursor_pointer()
+        .when(use_side_tooltip, |this| {
+            this.on_prepaint(move |bounds, _, cx| {
+                if *bs.read(cx) != bounds {
+                    bs.update(cx, |b, _| *b = bounds);
+                }
+            })
+        })
+        .on_hover(move |hovered, _, cx| {
+            hs.update(cx, |h, cx| {
+                if *h != *hovered {
+                    *h = *hovered;
+                    cx.notify();
+                }
+            });
+        })
+        .on_click(move |_, _, _| updater::open_url(url))
+        .when(!use_side_tooltip, |this| {
+            this.tooltip(move |window, cx| HeroTooltip::new(tooltip).build(window, cx))
+        })
+        .when_some(side_tip, |this, tip| this.child(tip))
+        .child(icons::brand_icon(slug).size(px(icon_px)).text_color(fg))
+        .into_any_element()
+}
+
 fn render_sidebar(
     app: &LynxMenuApp,
     window: &mut Window,
@@ -1337,6 +1446,49 @@ fn render_sidebar(
             .into_any_element()
     };
 
+    let social_btn_px = if is_rail { 26.0 } else { 28.0 };
+    let discord_icon_px = if is_rail { 15.0 } else { 16.0 };
+    let patreon_icon_px = if is_rail { 13.5 } else { 14.0 };
+    let discord_btn = sidebar_social_btn(
+        if is_rail {
+            "sidebar-discord-rail"
+        } else {
+            "sidebar-discord-btn"
+        },
+        "discord",
+        s.sidebar_discord,
+        crate::ui_tweaks::DISCORD_BRAND_RGB,
+        DISCORD_INVITE_URL,
+        social_btn_px,
+        discord_icon_px,
+        is_rail,
+        window,
+        cx,
+    );
+    let patreon_btn = sidebar_social_btn(
+        if is_rail {
+            "sidebar-patreon-rail"
+        } else {
+            "sidebar-patreon-btn"
+        },
+        "patreon",
+        s.sidebar_patreon,
+        crate::ui_tweaks::LYNX_PURPLE_RGB,
+        PATREON_URL,
+        social_btn_px,
+        patreon_icon_px,
+        is_rail,
+        window,
+        cx,
+    );
+    let social_row = h_flex()
+        .flex_row_dir(cx)
+        .items_center()
+        .when(is_rail, |this| this.w_full().justify_center().gap_1())
+        .when(!is_rail, |this| this.flex_shrink_0().gap_0p5())
+        .child(discord_btn)
+        .child(patreon_btn);
+
     let footer = if is_rail {
         let shortcuts_rail_btn = sidebar_icon_btn(
             "sidebar-shortcuts-rail",
@@ -1354,14 +1506,15 @@ fn render_sidebar(
             .flex_shrink_0()
             .w_full()
             .items_center()
-            .px_2()
+            .px_1()
             .pt_2()
             .pb_3()
             .gap_1p5()
+            .child(social_row)
             .child(
                 div()
                     .w_full()
-                    .px_1()
+                    .px_2()
                     .child(HeroSeparator::horizontal().opacity(0.65)),
             )
             .child(shortcuts_rail_btn)
@@ -1430,11 +1583,14 @@ fn render_sidebar(
                     .w_full()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .px_1()
                     .child(
                         h_flex()
                             .id("sidebar-footer-version")
                             .flex_row_dir(cx)
+                            .flex_1()
+                            .min_w_0()
                             .items_center()
                             .gap_2()
                             .cursor_pointer()
@@ -1444,6 +1600,7 @@ fn render_sidebar(
                             }))
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .text_size(px(11.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(hero.muted.opacity(0.78))
@@ -1453,6 +1610,7 @@ fn render_sidebar(
                                 this.child(
                                     h_flex()
                                         .flex_row_dir(cx)
+                                        .min_w_0()
                                         .items_center()
                                         .gap_1p5()
                                         .text_size(px(11.))
@@ -1463,46 +1621,54 @@ fn render_sidebar(
                                                 .color(HeroBadgeColor::Accent)
                                                 .dot_size(px(6.)),
                                         )
-                                        .child(label),
+                                        .child(div().min_w_0().truncate().child(label)),
                                 )
                             }),
                     )
                     .child(
-                        div()
-                            .id("sidebar-shortcuts-btn")
-                            .size(px(28.))
-                            .flex()
+                        h_flex()
+                            .flex_row_dir(cx)
                             .flex_shrink_0()
                             .items_center()
-                            .justify_center()
-                            .rounded(hero.radius.lg)
-                            .bg(shortcuts_bg)
-                            .when(shortcuts_focus_visible, |this| {
-                                this.shadow(hero.focus_ring_shadows())
-                            })
-                            .track_focus(&shortcuts_focus.tab_stop(true))
-                            .cursor_pointer()
-                            .on_prepaint(move |bounds, _, cx| {
-                                if *shortcuts_bs.read(cx) != bounds {
-                                    shortcuts_bs.update(cx, |b, _| *b = bounds);
-                                }
-                            })
-                            .on_hover(move |hovered, _, cx| {
-                                shortcuts_hs.update(cx, |h, cx| {
-                                    if *h != *hovered {
-                                        *h = *hovered;
-                                        cx.notify();
-                                    }
-                                });
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_shortcuts_dialog(window, cx);
-                            }))
-                            .when_some(shortcuts_tip, |this, tip| this.child(tip))
+                            .gap_0p5()
+                            .child(social_row)
                             .child(
-                                icons::solar_linear_icon("keyboard")
-                                    .size(px(15.))
-                                    .text_color(shortcuts_fg),
+                                div()
+                                    .id("sidebar-shortcuts-btn")
+                                    .size(px(28.))
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(hero.radius.lg)
+                                    .bg(shortcuts_bg)
+                                    .when(shortcuts_focus_visible, |this| {
+                                        this.shadow(hero.focus_ring_shadows())
+                                    })
+                                    .track_focus(&shortcuts_focus.tab_stop(true))
+                                    .cursor_pointer()
+                                    .on_prepaint(move |bounds, _, cx| {
+                                        if *shortcuts_bs.read(cx) != bounds {
+                                            shortcuts_bs.update(cx, |b, _| *b = bounds);
+                                        }
+                                    })
+                                    .on_hover(move |hovered, _, cx| {
+                                        shortcuts_hs.update(cx, |h, cx| {
+                                            if *h != *hovered {
+                                                *h = *hovered;
+                                                cx.notify();
+                                            }
+                                        });
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_shortcuts_dialog(window, cx);
+                                    }))
+                                    .when_some(shortcuts_tip, |this, tip| this.child(tip))
+                                    .child(
+                                        icons::solar_linear_icon("keyboard")
+                                            .size(px(15.))
+                                            .text_color(shortcuts_fg),
+                                    ),
                             ),
                     ),
             )

@@ -29,6 +29,8 @@ pub const LYNX_BLUE_RGB: [u8; 3] = [0x00, 0xA9, 0xFF];
 pub const LYNX_PURPLE_RGB: [u8; 3] = [0xAA, 0x00, 0xFF];
 /// Brand orange from LynxHub (`src/renderer/mainWindow/index.css` `--color-LynxOrange: #ff5f00`).
 pub const LYNX_ORANGE_RGB: [u8; 3] = [0xFF, 0x5F, 0x00];
+/// Discord brand Blurple hover accent for the sidebar social icon.
+pub const DISCORD_BRAND_RGB: [u8; 3] = [0x58, 0x65, 0xF2];
 
 /// Seven default color presets: 3 LynxHub brand colors + 4 balanced HeroUI v3 hues.
 pub const DEFAULT_PRESET_COLORS: [[u8; 3]; 7] = [
