@@ -1,0 +1,27 @@
+mod en;
+mod fa;
+mod ar;
+mod zh_cn;
+mod zh_tw;
+mod es;
+mod fr;
+mod de;
+mod ja;
+mod ko;
+mod pt;
+mod ru;
+mod tr;
+
+pub(super) use en::EN;
+pub(super) use fa::FA;
+pub(super) use ar::AR;
+pub(super) use zh_cn::ZH_CN;
+pub(super) use zh_tw::ZH_TW;
+pub(super) use es::ES;
+pub(super) use fr::FR;
+pub(super) use de::DE;
+pub(super) use ja::JA;
+pub(super) use ko::KO;
+pub(super) use pt::PT;
+pub(super) use ru::RU;
+pub(super) use tr::TR;

@@ -20,7 +20,7 @@ Closes #
 - [ ] `cargo test --workspace` passes locally
 - [ ] Changes stay minimal and focused on one task
 - [ ] **If UI changed:** verified in both Light and Dark modes (and RTL if layout/copy changed)
-- [ ] **If user-facing text changed:** updated all 13 languages in `src/i18n.rs`
+- [ ] **If user-facing text changed:** updated all 13 languages in `src/i18n/`
 - [ ] **If `crates/hook/` changed:** kept FFI entrypoints wrapped in `catch_unwind` with clean Windows fallback
 - [ ] **If menu/shell hot path changed:** no added blocking work or unnecessary memory overhead
 

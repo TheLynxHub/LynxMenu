@@ -12,224 +12,48 @@
 
 pub mod com_block;
 pub mod learned;
+mod server;
 pub mod stuck;
+#[cfg(test)]
+mod tests;
+mod wire;
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use lynxmenu_protocol::MenuEntry;
-use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{HWND, PROPERTYKEY};
-use windows::Win32::System::Com::CLSCTX_LOCAL_SERVER;
-use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
-use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
-use windows::Win32::System::Threading::{
-    BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, MEMORY_PRIORITY_INFORMATION,
-    MEMORY_PRIORITY_LOW, MEMORY_PRIORITY_NORMAL, ProcessMemoryPriority, SetPriorityClass,
-    SetProcessInformation,
-};
-use windows::Win32::UI::Shell::{IShellWindows, ShellWindows};
-use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
-use windows::core::GUID;
 
-use crate::shell_host::learned::{StandIn, Warmer};
 use crate::shell_menu::{
-    CMD_SHELL_EXT_BASE, ExplorerTarget, ExtSession, HoistedSlots, ShellMenuUpdate, ViewSnapshot,
-    build_classic_entries, build_ext_session_with_defer, build_menu_with_hoisted,
-    create_ext_owner_window, fill_deferred_submenu, invoke_ext_command, normalize_label,
-    partition_ext_entries, pump_sta_messages,
+    CMD_SHELL_EXT_BASE, ExplorerTarget, HoistedSlots, ShellMenuUpdate, build_menu_with_hoisted,
+    normalize_label,
 };
 use crate::shell_menu_cache;
 use crate::shell_send_to::{self, SendToTarget};
 use crate::shell_sources;
 
+pub use server::{is_host, run_host};
+pub(crate) use server::{clear_warm_cache, warm_cache_bytes};
+use wire::{
+    HostReply, HostRequest, Reply, STUCK_REPLY, TargetWire, WARM_REPLY, WARMED_DATA_REPLY,
+    WARMING_REPLY,
+};
+
 pub const HOST_ARG: &str = "--shell-host";
-const SPARE_ARG: &str = "--spare";
+pub(super) const SPARE_ARG: &str = "--spare";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
-const STUCK_AFTER: Duration = Duration::from_secs(5);
-const WARM_WAIT: Duration = Duration::from_millis(300);
-const LINGER: Duration = Duration::from_secs(20);
 const RECYCLE_AFTER: u32 = 60;
-
-const WARM_REPLY: u64 = 0;
-const STUCK_REPLY: u64 = u64::MAX;
-const WARMING_REPLY: u64 = u64::MAX - 2;
-const WARMED_DATA_REPLY: u64 = u64::MAX - 3;
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct TargetWire {
-    folder: PathBuf,
-    selected: Vec<PathBuf>,
-    is_desktop: bool,
-    defview_hwnd: isize,
-    top_hwnd: isize,
-    source_hwnd: isize,
-    lparam: isize,
-    view_mode: Option<(i32, i32)>,
-    folder_flags: u32,
-    sort_col: Option<(u32, u16, u16, [u8; 8], u32, i32)>,
-    has_slideshow: bool,
-}
-
-impl TargetWire {
-    fn from_target(t: &ExplorerTarget) -> Self {
-        Self {
-            folder: t.folder.clone(),
-            selected: t.selected.clone(),
-            is_desktop: t.is_desktop,
-            defview_hwnd: t.defview_hwnd,
-            top_hwnd: t.top_hwnd,
-            source_hwnd: t.source_hwnd,
-            lparam: t.lparam,
-            view_mode: t.view.view_mode,
-            folder_flags: t.view.folder_flags,
-            sort_col: t.view.sort_col.map(|(pk, dir)| {
-                (
-                    pk.fmtid.data1,
-                    pk.fmtid.data2,
-                    pk.fmtid.data3,
-                    pk.fmtid.data4,
-                    pk.pid,
-                    dir,
-                )
-            }),
-            has_slideshow: t.view.has_slideshow,
-        }
-    }
-
-    fn into_target(self) -> ExplorerTarget {
-        ExplorerTarget {
-            folder: self.folder,
-            selected: self.selected,
-            is_desktop: self.is_desktop,
-            defview_hwnd: self.defview_hwnd,
-            top_hwnd: self.top_hwnd,
-            source_hwnd: self.source_hwnd,
-            lparam: self.lparam,
-            view: ViewSnapshot {
-                view_mode: self.view_mode,
-                folder_flags: self.folder_flags,
-                sort_col: self.sort_col.map(|(d1, d2, d3, d4, pid, dir)| {
-                    (
-                        PROPERTYKEY {
-                            fmtid: GUID::from_values(d1, d2, d3, d4),
-                            pid,
-                        },
-                        dir,
-                    )
-                }),
-                has_slideshow: self.has_slideshow,
-                open_icon: None,
-            },
-        }
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-enum HostRequest {
-    Warm {
-        menus: Vec<Warmer>,
-        #[serde(default)]
-        defer: Vec<String>,
-        #[serde(default)]
-        blocked: Vec<String>,
-        #[serde(default)]
-        lang: u8,
-    },
-    Query {
-        id: u64,
-        seq: u64,
-        target: TargetWire,
-        can_paste: bool,
-        extended: bool,
-        defer: Vec<String>,
-        #[serde(default)]
-        blocked: Vec<String>,
-        #[serde(default)]
-        profile: bool,
-        #[serde(default)]
-        lang: u8,
-    },
-    QuerySendTo {
-        id: u64,
-        seq: u64,
-    },
-    FillSubmenu {
-        id: u64,
-        seq: u64,
-        norm_label: String,
-    },
-    Invoke {
-        id: u64,
-        seq: u64,
-        win32_id: u32,
-    },
-    SendToInvoke {
-        id: u64,
-        target: PathBuf,
-        selected: Vec<PathBuf>,
-    },
-    Release {
-        seq: u64,
-    },
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-enum Reply {
-    Warm,
-    Warming(usize),
-    WarmedKind {
-        key: String,
-        hoisted: Box<HoistedSlots>,
-        slow_submenus: Vec<String>,
-    },
-    WarmedSendTo {
-        targets: Vec<SendToTarget>,
-    },
-    Stuck {
-        secs: u64,
-        phase: String,
-        modules: Vec<String>,
-    },
-    Menu {
-        seq: u64,
-        hoisted: Box<HoistedSlots>,
-        classic_items: Vec<MenuEntry>,
-        lazy_submenus: Vec<String>,
-        slow_submenus: Vec<String>,
-        elapsed_ms: u64,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        timings: Vec<com_block::ExtensionTiming>,
-    },
-    SendTo {
-        seq: u64,
-        targets: Vec<SendToTarget>,
-    },
-    SubmenuFilled {
-        seq: u64,
-        norm_label: String,
-        children: Vec<MenuEntry>,
-        elapsed_ms: u64,
-    },
-    Invoked,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct HostReply {
-    id: u64,
-    result: Result<Reply, String>,
-}
 
 /// Logs anomalies (slow sources/submenus, stuck stack hints, kills, recycles) without touching
 /// disk on fast normal right-clicks.
-fn log_anomaly(line: &str) {
+pub(super) fn log_anomaly(line: &str) {
     let path = std::env::temp_dir().join("lynxmenu_host.log");
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
@@ -240,349 +64,6 @@ fn log_anomaly(line: &str) {
     }
 }
 
-// ───────────────────────── Host Process (`--shell-host`) ─────────────────────────
-
-static IS_HOST: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn warm_cache_dir() -> PathBuf {
-    std::env::temp_dir().join("lynxmenu-warm")
-}
-
-/// Total size in bytes of files inside `%TEMP%\lynxmenu-warm`.
-pub(crate) fn warm_cache_bytes() -> u64 {
-    let dir = warm_cache_dir();
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return 0;
-    };
-    entries
-        .flatten()
-        .filter_map(|e| e.metadata().ok())
-        .filter(|m| m.is_file())
-        .map(|m| m.len())
-        .sum()
-}
-
-/// Removes `%TEMP%\lynxmenu-warm` stand-in files created for background warm-up.
-pub(crate) fn clear_warm_cache() -> Result<(), String> {
-    let dir = warm_cache_dir();
-    match std::fs::remove_dir_all(&dir) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("Failed to remove {}: {err}", dir.display())),
-    }
-}
-
-pub fn is_host() -> bool {
-    IS_HOST.load(Ordering::Relaxed)
-}
-
-pub fn run_host() {
-    IS_HOST.store(true, Ordering::Release);
-    let is_spare = std::env::args_os().nth(2).is_some_and(|a| a == SPARE_ARG);
-    if is_spare {
-        set_low_priority(true);
-    }
-    serve(BufReader::new(std::io::stdin()), std::io::stdout());
-}
-
-fn set_low_priority(low: bool) {
-    unsafe {
-        let proc_h = GetCurrentProcess();
-        let mem = MEMORY_PRIORITY_INFORMATION {
-            MemoryPriority: if low {
-                MEMORY_PRIORITY_LOW
-            } else {
-                MEMORY_PRIORITY_NORMAL
-            },
-        };
-        let _ = SetProcessInformation(
-            proc_h,
-            ProcessMemoryPriority,
-            (&raw const mem).cast(),
-            size_of::<MEMORY_PRIORITY_INFORMATION>() as u32,
-        );
-        if low {
-            let _ = SetPriorityClass(proc_h, BELOW_NORMAL_PRIORITY_CLASS);
-        }
-    }
-}
-
-fn trim_working_set() {
-    unsafe {
-        let _ = K32EmptyWorkingSet(GetCurrentProcess());
-    }
-}
-
-fn serve<R, W>(input: R, output: W)
-where
-    R: BufRead + Send + 'static,
-    W: Write + Send + 'static,
-{
-    let (out_tx, out_rx) = mpsc::channel::<String>();
-    let writer = std::thread::Builder::new()
-        .name("lynxmenu-host-out".into())
-        .spawn(move || {
-            let mut out = output;
-            for line in out_rx {
-                if out.write_all(line.as_bytes()).is_err() || out.flush().is_err() {
-                    break;
-                }
-            }
-        })
-        .ok();
-
-    let send_reply = {
-        let tx = out_tx.clone();
-        move |reply: &HostReply| {
-            if let Ok(mut json) = serde_json::to_string(reply) {
-                json.push('\n');
-                let _ = tx.send(json);
-            }
-        }
-    };
-
-    let (req_tx, req_rx) = mpsc::channel::<HostRequest>();
-    let send_in = send_reply.clone();
-    let _ = std::thread::Builder::new()
-        .name("lynxmenu-host-in".into())
-        .spawn(move || {
-            for line in input.lines() {
-                let Ok(line) = line else { break };
-                let Ok(req) = serde_json::from_str::<HostRequest>(&line) else {
-                    continue;
-                };
-                if !matches!(req, HostRequest::Warm { .. }) {
-                    set_low_priority(false);
-                }
-                match req {
-                    HostRequest::QuerySendTo { id, seq } => {
-                        let tx = send_in.clone();
-                        let _ = std::thread::Builder::new()
-                            .name("lynxmenu-host-sendto".into())
-                            .spawn(move || {
-                                handle_query_send_to(id, seq, &tx);
-                            });
-                    }
-                    other => {
-                        if req_tx.send(other).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
-
-    let watch_tx = start_stuck_watcher(send_reply.clone());
-
-    let _ = unsafe { OleInitialize(None) };
-    let owner_hwnd = create_ext_owner_window();
-    let mut shell_windows: Option<IShellWindows> =
-        unsafe { windows::Win32::System::Com::CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER) }.ok();
-    let mut active: Option<ExtSession> = None;
-
-    let first = warm_host(&req_rx, owner_hwnd, &mut shell_windows, &send_reply);
-    send_reply(&HostReply {
-        id: WARM_REPLY,
-        result: Ok(Reply::Warm),
-    });
-    if first.is_none() {
-        trim_working_set();
-    }
-
-    let mut invoked = false;
-    let mut pending = first;
-    while let Some(mut req) = pending.take().or_else(|| req_rx.recv().ok()) {
-        pump_sta_messages();
-        // Coalesce superseded Query jobs so only the newest right-click builds extensions.
-        while let Ok(next) = req_rx.try_recv() {
-            match (&req, &next) {
-                (HostRequest::Query { .. }, HostRequest::Query { .. }) => req = next,
-                _ => {
-                    invoked |= handle_sta_request(
-                        req,
-                        owner_hwnd,
-                        &mut shell_windows,
-                        &mut active,
-                        &watch_tx,
-                        &send_reply,
-                    );
-                    req = next;
-                }
-            }
-        }
-        invoked |= handle_sta_request(
-            req,
-            owner_hwnd,
-            &mut shell_windows,
-            &mut active,
-            &watch_tx,
-            &send_reply,
-        );
-        pump_sta_messages();
-    }
-
-    drop(active);
-    drop(shell_windows);
-    if !owner_hwnd.is_invalid() {
-        unsafe {
-            let _ = DestroyWindow(owner_hwnd);
-        }
-    }
-    unsafe { OleUninitialize() };
-
-    drop(send_reply);
-    drop(watch_tx);
-    drop(out_tx);
-    if let Some(w) = writer {
-        let _ = w.join();
-    }
-
-    // Linger briefly after an invocation so background dialogs or ZIP operations finish.
-    if invoked {
-        std::thread::sleep(LINGER);
-    }
-}
-
-fn start_stuck_watcher(send_reply: impl Fn(&HostReply) + Send + 'static) -> mpsc::Sender<bool> {
-    let (tx, rx) = mpsc::channel::<bool>();
-    let _ = std::thread::Builder::new()
-        .name("lynxmenu-host-watch".into())
-        .spawn(move || {
-            while let Ok(started) = rx.recv() {
-                if !started {
-                    continue;
-                }
-                match rx.recv_timeout(STUCK_AFTER) {
-                    Ok(_) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                }
-                if let Some(s) = stuck::whole_read_stuck() {
-                    send_reply(&HostReply {
-                        id: STUCK_REPLY,
-                        result: Ok(Reply::Stuck {
-                            secs: s.secs.max(STUCK_AFTER.as_secs()),
-                            phase: s.phase,
-                            modules: s.modules,
-                        }),
-                    });
-                }
-            }
-        });
-    tx
-}
-
-fn warm_host(
-    rx: &mpsc::Receiver<HostRequest>,
-    owner_hwnd: HWND,
-    shell_windows: &mut Option<IShellWindows>,
-    send_reply: &impl Fn(&HostReply),
-) -> Option<HostRequest> {
-    let (mut menus, defer, blocked, lang) = match rx.recv_timeout(WARM_WAIT) {
-        Ok(HostRequest::Warm {
-            menus,
-            defer,
-            blocked,
-            lang,
-        }) => (menus, defer, blocked, lang),
-        Ok(req) => return Some(req),
-        Err(mpsc::RecvTimeoutError::Timeout) => (Vec::new(), Vec::new(), Vec::new(), 0),
-        Err(mpsc::RecvTimeoutError::Disconnected) => return None,
-    };
-    crate::i18n::set_active_language(crate::i18n::Language::from_u8(lang));
-    com_block::set_blocked(&blocked);
-    if !blocked.is_empty() {
-        com_block::install();
-    }
-
-    let Ok(exe) = std::env::current_exe() else {
-        return None;
-    };
-    if menus.is_empty() {
-        menus.push(Warmer {
-            kind: ".exe".into(),
-            path: Some(exe.clone()),
-        });
-    }
-
-    let warm_dir = warm_cache_dir();
-    let _ = std::fs::create_dir_all(&warm_dir);
-
-    for (idx, warmer) in menus.iter().enumerate() {
-        if let Ok(req) = rx.try_recv() {
-            return Some(req);
-        }
-        let Some(standin) = StandIn::of(warmer, &exe, &warm_dir) else {
-            continue;
-        };
-        send_reply(&HostReply {
-            id: WARMING_REPLY,
-            result: Ok(Reply::Warming(idx)),
-        });
-        let (folder, selected) = if standin.background {
-            (standin.path.clone(), Vec::new())
-        } else {
-            let parent = standin
-                .path
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| warm_dir.clone());
-            (parent, vec![standin.path.clone()])
-        };
-        let target = ExplorerTarget {
-            folder,
-            selected,
-            is_desktop: false,
-            defview_hwnd: 0,
-            top_hwnd: 0,
-            source_hwnd: 0,
-            lparam: 0,
-            view: ViewSnapshot::default(),
-        };
-        if let Some((session, tagged, _, slow_seen)) =
-            build_ext_session_with_defer(0, &target, false, owner_hwnd, shell_windows, &defer)
-        {
-            drop(session);
-            // Send non-background warmed menu items back to pre-fill the disk/RAM snapshot cache
-            // (background stand-ins lack an Explorer IShellView site so we skip caching them).
-            if !standin.background
-                && let Some(key) = shell_menu_cache::cache_key_for_warmer(&warmer.kind)
-            {
-                let hoisted = partition_ext_entries(&target, tagged);
-                send_reply(&HostReply {
-                    id: WARMED_DATA_REPLY,
-                    result: Ok(Reply::WarmedKind {
-                        key,
-                        hoisted: Box::new(hoisted),
-                        slow_submenus: slow_seen,
-                    }),
-                });
-            }
-        }
-        pump_sta_messages();
-    }
-    let _ = std::fs::remove_dir(&warm_dir);
-    // Pre-warm Send to folder cache and share it with `lynx-menu.exe` for `t = 0 ms` menus.
-    let targets = shell_send_to::list_targets();
-    if !targets.is_empty() {
-        send_reply(&HostReply {
-            id: WARMED_DATA_REPLY,
-            result: Ok(Reply::WarmedSendTo { targets }),
-        });
-    }
-    None
-}
-
-fn handle_query_send_to(id: u64, seq: u64, send_reply: &impl Fn(&HostReply)) {
-    let _ = unsafe { OleInitialize(None) };
-    let targets = shell_send_to::list_targets();
-    unsafe { OleUninitialize() };
-    send_reply(&HostReply {
-        id,
-        result: Ok(Reply::SendTo { seq, targets }),
-    });
-}
-
 fn has_submenu_label(entries: &[MenuEntry], norm: &str) -> bool {
     entries.iter().any(|e| match e {
         MenuEntry::Submenu {
@@ -591,146 +72,6 @@ fn has_submenu_label(entries: &[MenuEntry], norm: &str) -> bool {
         _ => false,
     })
 }
-
-fn handle_sta_request(
-    req: HostRequest,
-    owner_hwnd: HWND,
-    shell_windows: &mut Option<IShellWindows>,
-    active: &mut Option<ExtSession>,
-    watch_tx: &mpsc::Sender<bool>,
-    send_reply: &impl Fn(&HostReply),
-) -> bool {
-    match req {
-        HostRequest::Query {
-            id,
-            seq,
-            target: wire,
-            can_paste,
-            extended,
-            defer,
-            blocked,
-            profile,
-            lang,
-        } => {
-            crate::i18n::set_active_language(crate::i18n::Language::from_u8(lang));
-            *active = None;
-            com_block::set_blocked(&blocked);
-            if profile || !blocked.is_empty() {
-                com_block::install();
-            }
-            com_block::set_profiling(profile);
-            if profile {
-                com_block::clear_timings();
-            }
-            let target = wire.into_target();
-            let started = Instant::now();
-            let _ = watch_tx.send(true);
-            stuck::begin();
-            let (tagged, lazy_submenus, slow_submenus) = match build_ext_session_with_defer(
-                seq,
-                &target,
-                extended,
-                owner_hwnd,
-                shell_windows,
-                &defer,
-            ) {
-                Some((session, tagged, deferred_out, slow_seen)) => {
-                    *active = Some(session);
-                    (tagged, deferred_out, slow_seen)
-                }
-                None => (Vec::new(), Vec::new(), Vec::new()),
-            };
-            stuck::end();
-            let _ = watch_tx.send(false);
-            let timings = if profile {
-                let collected = com_block::take_timings();
-                com_block::set_profiling(false);
-                collected
-            } else {
-                Vec::new()
-            };
-
-            let elapsed_ms = started.elapsed().as_millis() as u64;
-            for lbl in &slow_submenus {
-                log_anomaly(&format!("slow submenu deferred next time: \"{lbl}\""));
-            }
-
-            let classic_items = build_classic_entries(&target, can_paste, &tagged);
-            let hoisted = partition_ext_entries(&target, tagged);
-
-            send_reply(&HostReply {
-                id,
-                result: Ok(Reply::Menu {
-                    seq,
-                    hoisted: Box::new(hoisted),
-                    classic_items,
-                    lazy_submenus,
-                    slow_submenus,
-                    elapsed_ms,
-                    timings,
-                }),
-            });
-            false
-        }
-        HostRequest::FillSubmenu {
-            id,
-            seq,
-            norm_label,
-        } => {
-            let started = Instant::now();
-            let children = active
-                .as_ref()
-                .filter(|s| s.seq == seq)
-                .map(|s| fill_deferred_submenu(s, &norm_label))
-                .unwrap_or_default();
-            let elapsed_ms = started.elapsed().as_millis() as u64;
-            send_reply(&HostReply {
-                id,
-                result: Ok(Reply::SubmenuFilled {
-                    seq,
-                    norm_label,
-                    children,
-                    elapsed_ms,
-                }),
-            });
-            false
-        }
-        HostRequest::Invoke { id, seq, win32_id } => {
-            if let Some(session) = active.as_ref().filter(|s| s.seq == seq) {
-                invoke_ext_command(session, win32_id);
-                pump_sta_messages();
-            }
-            *active = None;
-            send_reply(&HostReply {
-                id,
-                result: Ok(Reply::Invoked),
-            });
-            true
-        }
-        HostRequest::SendToInvoke {
-            id,
-            target,
-            selected,
-        } => {
-            let _ = shell_send_to::invoke_drop(&target, &selected, owner_hwnd);
-            pump_sta_messages();
-            send_reply(&HostReply {
-                id,
-                result: Ok(Reply::Invoked),
-            });
-            true
-        }
-        HostRequest::Release { seq } => {
-            if active.as_ref().is_some_and(|s| s.seq == seq) {
-                *active = None;
-            }
-            false
-        }
-        HostRequest::Warm { .. } | HostRequest::QuerySendTo { .. } => false,
-    }
-}
-
-// ───────────────────────── Client / Supervisor (`lynx-menu.exe`) ─────────────────────────
 
 pub struct LazySubmenuUpdate {
     pub seq: u64,
@@ -795,7 +136,7 @@ impl Drop for LiveHost {
     }
 }
 
-struct Inner {
+pub(super) struct Inner {
     active: Option<LiveHost>,
     spare: Option<LiveHost>,
     next_id: u64,
@@ -1240,11 +581,9 @@ fn handle_warmed_reply(msg: HostReply) {
             }
             shell_menu_cache::record_warmed(&key, &hoisted);
         }
-        Reply::WarmedSendTo { targets } => {
-            if !targets.is_empty() {
-                shell_send_to::store_cached_targets(targets.clone());
-                shell_menu_cache::record_send_to(&targets);
-            }
+        Reply::WarmedSendTo { targets } if !targets.is_empty() => {
+            shell_send_to::store_cached_targets(targets.clone());
+            shell_menu_cache::record_send_to(&targets);
         }
         _ => {}
     }
@@ -1283,7 +622,10 @@ fn index_entries(entries: &[MenuEntry], parent_path: &str, out: &mut HashMap<Str
     }
 }
 
-fn index_live_items(hoisted: &HoistedSlots, classic_items: &[MenuEntry]) -> HashMap<String, u32> {
+pub(super) fn index_live_items(
+    hoisted: &HoistedSlots,
+    classic_items: &[MenuEntry],
+) -> HashMap<String, u32> {
     let mut map = HashMap::new();
     index_entries(&hoisted.drive_actions, "", &mut map);
     index_entries(&hoisted.primary_app_verbs, "", &mut map);
@@ -1316,7 +658,7 @@ fn index_live_items(hoisted: &HoistedSlots, classic_items: &[MenuEntry]) -> Hash
     map
 }
 
-fn resolve_live_id(map: &HashMap<String, u32>, label_path: &str) -> Option<u32> {
+pub(super) fn resolve_live_id(map: &HashMap<String, u32>, label_path: &str) -> Option<u32> {
     if let Some(&id) = map.get(label_path) {
         return Some(id);
     }
@@ -1336,9 +678,11 @@ fn resolve_live_id(map: &HashMap<String, u32>, label_path: &str) -> Option<u32> 
     }
 }
 
+type InFlightRequest = Option<(u64, String, Instant)>;
+
 fn handle_reply_msg(
     msg: HostReply,
-    in_flight: &Arc<Mutex<Option<(u64, String, Instant)>>>,
+    in_flight: &Arc<Mutex<InFlightRequest>>,
     inner_arc: &Arc<Mutex<Inner>>,
 ) {
     let Ok(reply) = msg.result else {
@@ -1432,7 +776,8 @@ fn handle_reply_msg(
             }
             if let Ok(g) = inner_arc.lock() {
                 if !children.is_empty()
-                    && let Some((_, target, _)) = g.last_target.as_ref().filter(|(s, _, _)| *s == seq)
+                    && let Some((_, target, _)) =
+                        g.last_target.as_ref().filter(|(s, _, _)| *s == seq)
                 {
                     shell_menu_cache::record_submenu_children(target, &norm_label, &children);
                 }
@@ -1449,158 +794,5 @@ fn handle_reply_msg(
         | Reply::WarmedSendTo { .. }
         | Reply::Stuck { .. }
         | Reply::Invoked => {}
-    }
-}
-
-use std::collections::HashMap;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use lynxmenu_protocol::MenuIcon;
-
-    #[test]
-    fn target_wire_preserves_view_snapshot_and_reply_keeps_open_icon() {
-        let custom_ico = MenuIcon::Ico(vec![0, 0, 1, 0, 1, 0]);
-        let pk = PROPERTYKEY {
-            fmtid: GUID::from_u128(0xb725f130_47ef_101a_a5f1_02608c9eebac),
-            pid: 10,
-        };
-        let target = ExplorerTarget {
-            folder: PathBuf::from(r"C:\Users\Test\Desktop"),
-            selected: vec![PathBuf::from(r"C:\Users\Test\Desktop\App.lnk")],
-            is_desktop: true,
-            defview_hwnd: 1,
-            top_hwnd: 2,
-            source_hwnd: 3,
-            lparam: 4,
-            view: ViewSnapshot {
-                view_mode: Some((4, 32)),
-                folder_flags: 0x0000_0005,
-                sort_col: Some((pk, -1)),
-                has_slideshow: true,
-                open_icon: Some(custom_ico.clone()),
-            },
-        };
-
-        let wire = TargetWire::from_target(&target);
-        let roundtrip = wire.into_target();
-        assert_eq!(roundtrip.view.view_mode, Some((4, 32)));
-        assert_eq!(roundtrip.view.folder_flags, 0x0000_0005);
-        assert_eq!(roundtrip.view.sort_col, Some((pk, -1)));
-        assert!(roundtrip.view.has_slideshow);
-        assert!(roundtrip.view.open_icon.is_none());
-
-        let (update_tx, update_rx) = async_channel::unbounded();
-        let (submenu_tx, _submenu_rx) = async_channel::unbounded();
-        let (send_to_tx, _send_to_rx) = async_channel::unbounded();
-        let inner = Arc::new(Mutex::new(Inner {
-            active: None,
-            spare: None,
-            next_id: 1,
-            last_target: Some((7, target, false)),
-            pending_invoke: None,
-            last_live_items: None,
-            send_to_targets: HashMap::new(),
-            update_tx,
-            submenu_tx,
-            send_to_tx,
-            blocked_extensions: Vec::new(),
-            profiling: false,
-        }));
-        let in_flight = Arc::new(Mutex::new(None));
-        let hoisted = HoistedSlots {
-            primary_app_verbs: vec![MenuEntry::Item {
-                id: 900,
-                label: "Edit with Notepad++".into(),
-                shortcut: None,
-                disabled: false,
-                checked: false,
-                radio: false,
-                icon: None,
-                mnemonic: Some('n'),
-            }],
-            ..Default::default()
-        };
-
-        handle_reply_msg(
-            HostReply {
-                id: 1,
-                result: Ok(Reply::Menu {
-                    seq: 7,
-                    hoisted: Box::new(hoisted),
-                    classic_items: Vec::new(),
-                    lazy_submenus: Vec::new(),
-                    slow_submenus: Vec::new(),
-                    elapsed_ms: 10,
-                    timings: Vec::new(),
-                }),
-            },
-            &in_flight,
-            &inner,
-        );
-
-        let update = update_rx.try_recv().expect("hydrated menu update");
-        assert!(matches!(
-            update.items.first(),
-            Some(MenuEntry::Item { icon: Some(ic), .. }) if *ic == custom_ico
-        ));
-        assert!(update.items.iter().any(|e| matches!(
-            e,
-            MenuEntry::Item { label, mnemonic: Some('n'), .. } if label == "Edit with Notepad++"
-        )));
-    }
-
-    #[test]
-    fn fast_click_resolver_matches_nested_and_toggle_labels() {
-        let hoisted = HoistedSlots {
-            primary_app_verbs: vec![MenuEntry::Item {
-                id: CMD_SHELL_EXT_BASE + 12,
-                label: "Edit with Notepad++".into(),
-                shortcut: None,
-                disabled: false,
-                checked: false,
-                radio: false,
-                icon: None,
-                mnemonic: Some('n'),
-            }],
-            open_with: Some(MenuEntry::Submenu {
-                label: "Open with".into(),
-                disabled: false,
-                children: vec![MenuEntry::Item {
-                    id: CMD_SHELL_EXT_BASE + 34,
-                    label: "Notepad".into(),
-                    shortcut: None,
-                    disabled: false,
-                    checked: false,
-                    radio: false,
-                    icon: None,
-                    mnemonic: None,
-                }],
-                icon: None,
-                mnemonic: None,
-            }),
-            pin_quick_access: Some(MenuEntry::Item {
-                id: CMD_SHELL_EXT_BASE + 56,
-                label: "Unpin from Quick access".into(),
-                shortcut: None,
-                disabled: false,
-                checked: false,
-                radio: false,
-                icon: None,
-                mnemonic: None,
-            }),
-            share_id: Some(CMD_SHELL_EXT_BASE + 78),
-            ..Default::default()
-        };
-
-        let map = index_live_items(&hoisted, &[]);
-        assert_eq!(resolve_live_id(&map, "edit with notepad++"), Some(12));
-        assert_eq!(
-            resolve_live_id(&map, &format!("open with{}notepad", shell_menu_cache::PATH_SEP)),
-            Some(34)
-        );
-        assert_eq!(resolve_live_id(&map, "pin to quick access"), Some(56));
-        assert_eq!(resolve_live_id(&map, "share"), Some(78));
     }
 }

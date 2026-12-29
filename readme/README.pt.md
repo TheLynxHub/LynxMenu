@@ -193,7 +193,7 @@ Pull Requests, ideias de temas, traduções e relatos de bugs são bem-vindos:
 
 - **Núcleo e hook:** Melhorias de compatibilidade com o shell, ajustes de desempenho e casos extremos do Explorer do Windows 11.
 - **Temas, interface e ícones:** Novos temas de menu, refinamento de componentes HeroUI e cobertura de ícones.
-- **Traduções:** Melhorias ou novos idiomas em [`src/i18n.rs`](../src/i18n.rs) (incluindo suporte completo a RTL).
+- **Traduções:** Melhorias ou novos idiomas em [`src/i18n/`](../src/i18n/) (incluindo suporte completo a RTL).
 - **Issues:** Relatos de bugs, pedidos de recursos e correções de tradução via [GitHub Issues](https://github.com/TheLynxHub/LynxMenu/issues/new/choose).
 
 Leia [CONTRIBUTING.md](../CONTRIBUTING.md) para começar, siga nosso [Código de Conduta](../CODE_OF_CONDUCT.md) e veja [SECURITY.md](../SECURITY.md) para relatar vulnerabilidades de segurança em sigilo.

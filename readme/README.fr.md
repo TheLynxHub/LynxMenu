@@ -193,7 +193,7 @@ Les Pull Requests, idées de thèmes, traductions et rapports de bogues sont les
 
 - **Cœur et hook :** Améliorations de compatibilité shell, optimisation des performances et cas particuliers de l'Explorateur Windows 11.
 - **Thèmes, interface et icônes :** Nouveaux thèmes de menu, finitions des composants HeroUI et couverture d'icônes.
-- **Traductions :** Améliorations ou nouvelles langues dans [`src/i18n.rs`](../src/i18n.rs) (prise en charge RTL complète incluse).
+- **Traductions :** Améliorations ou nouvelles langues dans [`src/i18n/`](../src/i18n/) (prise en charge RTL complète incluse).
 - **Tickets :** Rapports de bogues, demandes de fonctionnalités et corrections de traduction via [GitHub Issues](https://github.com/TheLynxHub/LynxMenu/issues/new/choose).
 
 Lisez [CONTRIBUTING.md](../CONTRIBUTING.md) pour commencer, respectez notre [Code de conduite](../CODE_OF_CONDUCT.md) et consultez [SECURITY.md](../SECURITY.md) pour signaler une faille de sécurité en privé.

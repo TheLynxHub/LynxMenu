@@ -193,7 +193,7 @@ Pull Request、テーマのアイデア、翻訳、バグ報告を歓迎しま�
 
 - **コア＆フック：** シェル互換性の改善、パフォーマンス最適化、Windows 11 Explorer のエッジケース対応。
 - **テーマ・UI・アイコン：** 新しいメニューテーマ、HeroUI コンポーネントの洗練、アイコン拡充。
-- **翻訳：** [`src/i18n.rs`](../src/i18n.rs) での既存翻訳の改善や新言語の追加（完全な RTL 対応を含む）。
+- **翻訳：** [`src/i18n/`](../src/i18n/) での既存翻訳の改善や新言語の追加（完全な RTL 対応を含む）。
 - **Issue：** バグ報告・機能要望・翻訳修正は [GitHub Issues](https://github.com/TheLynxHub/LynxMenu/issues/new/choose) へお寄せください。
 
 参加方法は [CONTRIBUTING.md](../CONTRIBUTING.md) を参照し、[行動規範](../CODE_OF_CONDUCT.md) に従ってください。セキュリティ脆弱性の非公開報告については [SECURITY.md](../SECURITY.md) をご覧ください。

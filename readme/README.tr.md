@@ -193,7 +193,7 @@ Pull Request'ler, tema fikirleri, çeviriler ve hata bildirimleri memnuniyetle k
 
 - **Çekirdek ve Kanca:** Kabuk uyumluluğu iyileştirmeleri, performans ayarları ve Windows 11 Explorer uç durumları.
 - **Temalar, Arayüz ve Simgeler:** Yeni menü temaları, HeroUI bileşen iyileştirmeleri ve simge kapsamı.
-- **Çeviriler:** [`src/i18n.rs`](../src/i18n.rs) içinde iyileştirmeler veya yeni diller (tam RTL desteği dâhil).
+- **Çeviriler:** [`src/i18n/`](../src/i18n/) içinde iyileştirmeler veya yeni diller (tam RTL desteği dâhil).
 - **Sorunlar:** Hata bildirimleri, özellik istekleri ve çeviri düzeltmeleri için [GitHub Issues](https://github.com/TheLynxHub/LynxMenu/issues/new/choose).
 
 Başlamak için [CONTRIBUTING.md](../CONTRIBUTING.md) dosyasını okuyun, [Davranış Kuralları](../CODE_OF_CONDUCT.md) belgesine uyun ve güvenlik açıklarını gizlice bildirmek için [SECURITY.md](../SECURITY.md) dosyasına bakın.

@@ -193,7 +193,7 @@ cargo run
 
 - **核心与钩子：** Shell 兼容性改进、性能调优与 Windows 11 资源管理器边界情况处理。
 - **主题、UI 与图标：** 新菜单主题、HeroUI 组件打磨与图标覆盖扩展。
-- **翻译：** 在 [`src/i18n.rs`](../src/i18n.rs) 中改进现有翻译或新增语言（含完整 RTL 支持）。
+- **翻译：** 在 [`src/i18n/`](../src/i18n/) 中改进现有翻译或新增语言（含完整 RTL 支持）。
 - **问题反馈：** 通过 [GitHub Issues](https://github.com/TheLynxHub/LynxMenu/issues/new/choose) 提交错误报告、功能请求与翻译修正。
 
 请参阅 [CONTRIBUTING.md](../CONTRIBUTING.md) 了解参与方式，遵守 [行为准则](../CODE_OF_CONDUCT.md)，并通过 [SECURITY.md](../SECURITY.md) 私下报告安全漏洞。

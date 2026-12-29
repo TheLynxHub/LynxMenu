@@ -5,8 +5,8 @@ Thanks for helping improve LynxMenu! Pull requests, bug reports, theme ideas, tr
 ## Where Help Is Welcome
 
 - **Core & Hook (`src/`, `crates/hook/`, `crates/protocol/`):** Windows 11 Explorer compatibility, shell extension edge cases, performance tuning, and crash-safety.
-- **Themes, UI & Icons (`src/heroui/`, `src/ui.rs`, `src/ui_tweaks.rs`, `assets/icons/`):** Menu themes, HeroUI component polish, icon coverage, and motion refinements.
-- **Translations (`src/i18n.rs`):** Fixes and new languages, including full RTL layout support.
+- **Themes, UI & Icons (`src/heroui/`, `src/ui/`, `src/ui_tweaks.rs`, `assets/icons/`):** Menu themes, HeroUI component polish, icon coverage, and motion refinements.
+- **Translations (`src/i18n/`):** Fixes and new languages, including full RTL layout support.
 - **Docs & Issues:** Clear bug reports, reproduction steps, and setup improvements.
 
 For quick questions or ideas before opening a PR, join our [Discord community](https://discord.gg/e8rBzhtcnK).
@@ -53,7 +53,7 @@ Because LynxMenu replaces a core Windows interaction and loads a DLL inside `exp
 
 1. **Keep `crates/hook/` tiny and crash-proof.** Never add GPUI or heavy UI code to the hook crate. Wrap FFI entrypoints in `std::panic::catch_unwind` and always fall back to the native Windows menu on errors, timeouts, disabled state, or when `Ctrl` is held.
 2. **Protect right-click speed and memory.** Avoid blocking calls, unnecessary disk I/O, redundant COM calls, or persistent allocations on the hot path. Keep third-party COM extensions isolated in the shell host.
-3. **Localize all user-facing text.** When adding or changing UI copy, update every language in `src/i18n.rs` (including RTL languages such as Persian and Arabic).
+3. **Localize all user-facing text.** When adding or changing UI copy, update every language in `src/i18n/` (including RTL languages such as Persian and Arabic).
 4. **Reuse theme tokens and `src/ui_tweaks.rs`.** Avoid raw hex/RGB colors or scattered magic constants in UI code. Use semantic tokens in `src/heroui/` / `cx.theme()` and keep shared visual tweaks in `src/ui_tweaks.rs`.
 5. **Respect `vendor/` licensing and scope.** The patched GPUI Windows crates in `vendor/` retain their upstream `Apache-2.0` license. Document any new local patch in `vendor/README.md`.
 

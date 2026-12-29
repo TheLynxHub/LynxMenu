@@ -193,7 +193,7 @@ Pull Requests, Theme-Ideen, Übersetzungen und Fehlerberichte sind willkommen:
 
 - **Kern & Hook:** Verbesserungen der Shell-Kompatibilität, Leistungsoptimierungen und Sonderfälle im Windows-11-Explorer.
 - **Themes, UI & Symbole:** Neue Menü-Themes, Feinschliff an HeroUI-Komponenten und zusätzliche Symbole.
-- **Übersetzungen:** Verbesserungen oder neue Sprachen in [`src/i18n.rs`](../src/i18n.rs) (inklusive vollständiger RTL-Unterstützung).
+- **Übersetzungen:** Verbesserungen oder neue Sprachen in [`src/i18n/`](../src/i18n/) (inklusive vollständiger RTL-Unterstützung).
 - **Issues:** Fehlerberichte, Funktionswünsche und Übersetzungskorrekturen über [GitHub Issues](https://github.com/TheLynxHub/LynxMenu/issues/new/choose).
 
 Lies [CONTRIBUTING.md](../CONTRIBUTING.md) für den Einstieg, beachte unseren [Verhaltenskodex](../CODE_OF_CONDUCT.md) und sieh dir [SECURITY.md](../SECURITY.md) an, um Sicherheitslücken vertraulich zu melden.

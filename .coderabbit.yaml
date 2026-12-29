@@ -23,11 +23,11 @@ reviews:
         This DLL loads directly into explorer.exe. Verify all FFI entrypoints
         use std::panic::catch_unwind, avoid blocking calls or heavy allocations,
         and fall back cleanly to the native Windows menu on any error or timeout.
-    - path: "src/i18n.rs"
+    - path: "src/i18n/**"
       instructions: >
         Verify every new or changed user-facing string is translated across all
         supported languages, including RTL languages (Persian and Arabic).
-    - path: "src/{popup_menu,shell_*}.rs"
+    - path: "src/{popup_menu/**,shell_menu/**,shell_host/**,shell_*.rs}"
       instructions: >
         Prioritize instant right-click latency and low RAM usage. Flag blocking
         I/O, unnecessary thread spawns, or unbounded caches on the menu hot path.

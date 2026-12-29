@@ -193,7 +193,7 @@ Pull Request, 테마 아이디어, 번역, 버그 리포트를 환영합니다.
 
 - **코어 및 훅:** 셸 호환성 개선, 성능 튜닝, Windows 11 탐색기 엣지 케이스 대응.
 - **테마, UI 및 아이콘:** 새로운 메뉴 테마, HeroUI 컴포넌트 개선, 아이콘 확장.
-- **번역:** [`src/i18n.rs`](../src/i18n.rs)의 기존 번역 개선 또는 새 언어 추가(완전한 RTL 지원 포함).
+- **번역:** [`src/i18n/`](../src/i18n/)의 기존 번역 개선 또는 새 언어 추가(완전한 RTL 지원 포함).
 - **이슈:** 버그 리포트, 기능 요청, 번역 수정은 [GitHub Issues](https://github.com/TheLynxHub/LynxMenu/issues/new/choose)를 이용해 주세요.
 
 시작하려면 [CONTRIBUTING.md](../CONTRIBUTING.md)를 읽고 [행동 강령](../CODE_OF_CONDUCT.md)을 준수해 주세요. 보안 취약점의 비공개 제보는 [SECURITY.md](../SECURITY.md)를 참고하세요.

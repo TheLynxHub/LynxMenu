@@ -193,7 +193,7 @@ cargo run
 
 - **核心與掛鉤：** 外殼相容性改善、效能調校與 Windows 11 檔案總管邊界案例處理。
 - **佈景主題、UI 與圖示：** 新選單佈景主題、HeroUI 元件打磨與圖示涵蓋擴充。
-- **翻譯：** 於 [`src/i18n.rs`](../src/i18n.rs) 改進現有翻譯或新增語言（含完整 RTL 支援）。
+- **翻譯：** 於 [`src/i18n/`](../src/i18n/) 改進現有翻譯或新增語言（含完整 RTL 支援）。
 - **問題回報：** 透過 [GitHub Issues](https://github.com/TheLynxHub/LynxMenu/issues/new/choose) 回報錯誤、提出功能建議與修正翻譯。
 
 請先閱讀 [CONTRIBUTING.md](../CONTRIBUTING.md)，遵守 [行為準則](../CODE_OF_CONDUCT.md)，並參考 [SECURITY.md](../SECURITY.md) 私下回報安全性弱點。

@@ -217,7 +217,7 @@ Pull requests, theme ideas, translations, and bug reports are welcome:
 
 - **Core & Hook:** Shell compatibility improvements, performance tuning, and Windows 11 Explorer edge cases.
 - **Themes, UI & Icons:** New menu themes, HeroUI component polish, and icon coverage.
-- **Translations:** Improvements or new languages in [`src/i18n.rs`](./src/i18n.rs) (including full RTL support).
+- **Translations:** Improvements or new languages in [`src/i18n/`](./src/i18n/) (including full RTL support).
 - **Issues:** Bug reports, feature requests, and translation fixes via [GitHub Issues](https://github.com/TheLynxHub/LynxMenu/issues/new/choose).
 
 Read [CONTRIBUTING.md](./CONTRIBUTING.md) to get started, follow our [Code of Conduct](./CODE_OF_CONDUCT.md), and see [SECURITY.md](./SECURITY.md) for reporting security vulnerabilities privately.
