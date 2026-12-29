@@ -30,6 +30,7 @@ pub mod switch;
 pub mod table;
 pub mod tabs;
 pub mod text_field;
+pub mod toast;
 pub mod toggle_button_group;
 pub mod tokens;
 pub mod tooltip;
@@ -87,6 +88,7 @@ pub use table::{
 pub use tabs::{HeroTabItem, HeroTabs};
 #[allow(unused_imports)]
 pub use text_field::{HeroTextField, HeroTextFieldVariant};
+pub use toast::{HeroToast, HeroToastHost};
 #[allow(unused_imports)]
 pub use toggle_button_group::{HeroToggleButton, HeroToggleButtonGroup};
 pub use tokens::{HeroMotion, HeroTokens, apply_to_gpui_theme};

@@ -7,8 +7,8 @@ use gpui_kit::base::{
     LogicalStyledExt as _, Scrollbar, ScrollbarPlacement, StyledExt as _, motion::transition,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Theme, TitleBar, WindowExt as _, dialog::Dialog, h_flex,
-    notification::Notification, slider::SliderState, tooltip::Tooltip, v_flex,
+    ActiveTheme as _, Icon, Theme, TitleBar, dialog::Dialog, h_flex, slider::SliderState,
+    tooltip::Tooltip, v_flex,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, Context, ElementId, Entity,
@@ -27,7 +27,7 @@ use crate::heroui::{
     HeroProgressColor, HeroRadioCard, HeroRadioGroup, HeroScrollShadow, HeroSearchField,
     HeroSelect, HeroSeparator, HeroSlider, HeroSpinner, HeroSwatchSize, HeroSwitch, HeroTable,
     HeroTableAlign, HeroTableColumn, HeroTableRow, HeroTableSortDirection, HeroTextField,
-    HeroToggleButton, HeroToggleButtonGroup, HeroTokens, HeroTooltip,
+    HeroToast, HeroToggleButton, HeroToggleButtonGroup, HeroTokens, HeroTooltip,
 };
 use crate::{
     FocusSearch, LynxMenuApp, NavAppearance, NavBack, NavExtensions, NavGeneral, NavGoTo,
@@ -866,6 +866,7 @@ pub(crate) fn render_app(
     let chrome_bg = chrome_surface_bg(theme, app.window_opacity);
 
     v_flex()
+        .relative()
         .size_full()
         .bg(chrome_bg)
         .font_family(theme.font_family.clone())
@@ -913,6 +914,7 @@ pub(crate) fn render_app(
                 .child(render_sidebar(app, window, cx))
                 .child(render_main_pane(app, window, cx)),
         )
+        .child(app.toast_host.clone())
 }
 
 fn scaled_surface_opacity(window_opacity: u8, default_layer: f32) -> f32 {
@@ -1731,11 +1733,11 @@ fn render_main_pane(
                 .outline()
                 .icon(icons::solar_linear_icon("refresh"))
                 .label(s.refresh)
-                .on_click(cx.listener(|this, _, window, cx| {
+                .on_click(cx.listener(|this, _, _, cx| {
                     this.refresh_diagnostics(cx);
                     let s = this.language.strings();
-                    window.push_notification(
-                        Notification::info(s.diagnostics_updated).title(s.page_system_title),
+                    this.push_toast(
+                        HeroToast::info(s.diagnostics_updated).title(s.page_system_title),
                         cx,
                     );
                 }))

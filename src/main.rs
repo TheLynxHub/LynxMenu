@@ -34,11 +34,11 @@ use gpui_kit::base::LayoutDirection;
 use gpui_kit::component::{
     ActiveTheme as _, Theme, ThemeMode, TitleBar, WindowExt as _,
     input::{InputEvent, InputState},
-    notification::Notification,
     slider::{SliderEvent, SliderState},
 };
 use heroui::{
     HeroAlertDialog, HeroColorPickerEvent, HeroColorPickerState, HeroSelectEvent, HeroSelectState,
+    HeroToast, HeroToastHost,
 };
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _,
@@ -608,6 +608,7 @@ pub(crate) struct LynxMenuApp {
     window_visible: bool,
     pub(crate) brand_icon: Option<Arc<RenderImage>>,
     pub(crate) focus_handle: FocusHandle,
+    pub(crate) toast_host: Entity<HeroToastHost>,
     close_to_tray_flag: Arc<AtomicBool>,
     force_quit: Arc<AtomicBool>,
     main_window: AnyWindowHandle,
@@ -1208,13 +1209,12 @@ impl LynxMenuApp {
             }
         });
 
+        let toast_host = cx.new(|_| HeroToastHost::new());
         let active_page = if post_update_restart_prompt {
             let s = language.strings();
-            // `gpui_kit::open_window` attaches `base::Root` (and its `WindowState`) after this
-            // constructor returns, so pushing synchronously panics before the window opens.
-            window.defer(cx, move |window, cx| {
-                window.push_notification(
-                    Notification::warning(s.update_restart_explorer_desc)
+            toast_host.update(cx, |host, cx| {
+                host.push(
+                    HeroToast::warning(s.update_restart_explorer_desc)
                         .title(s.update_restart_explorer_title),
                     cx,
                 );
@@ -1347,6 +1347,7 @@ impl LynxMenuApp {
             window_visible: true,
             brand_icon,
             focus_handle,
+            toast_host,
             close_to_tray_flag,
             force_quit,
             main_window,
@@ -3596,16 +3597,16 @@ impl LynxMenuApp {
         let popup = self.popup_window.clone();
         let resolved = apply_font_preference(&self.font_pref, self.language, popup.as_ref(), cx);
         self.rebuild_font_select(cx);
-        if let (Some(err), Some(win)) = (resolved.error, window) {
-            win.push_notification(
-                Notification::error(err).title(self.language.strings().notif_font_failed),
+        if let (Some(err), Some(_win)) = (resolved.error, window) {
+            self.push_toast(
+                HeroToast::error(err).title(self.language.strings().notif_font_failed),
                 cx,
             );
         }
         cx.notify();
     }
 
-    pub(crate) fn choose_font_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn choose_font_file(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.picking_font_file {
             return;
         }
@@ -3614,7 +3615,6 @@ impl LynxMenuApp {
         let filter_fonts = s.font_dialog_filter_fonts.to_string();
         let filter_all = s.font_dialog_filter_all.to_string();
         let owner_hwnd = self.main_hwnd_raw;
-        let notify_window = Window::window_handle(window);
         self.picking_font_file = true;
         cx.notify();
 
@@ -3626,7 +3626,6 @@ impl LynxMenuApp {
                 })
                 .await;
 
-            let mut load_err: Option<(String, &'static str)> = None;
             let _ = this.update(cx, |app, cx| {
                 app.picking_font_file = false;
                 if let Some(path) = picked {
@@ -3640,19 +3639,14 @@ impl LynxMenuApp {
                             app.set_font_preference(pref, None, cx);
                         }
                         Err(err) => {
-                            load_err = Some((err, app.language.strings().notif_font_failed));
+                            let title = app.language.strings().notif_font_failed;
+                            app.push_toast(HeroToast::error(err).title(title), cx);
                         }
                     }
                 }
                 app._font_picker_task = None;
                 cx.notify();
             });
-
-            if let Some((err, title)) = load_err {
-                let _ = notify_window.update(cx, |_, window, cx| {
-                    window.push_notification(Notification::error(err).title(title), cx);
-                });
-            }
         }));
     }
 
@@ -3668,10 +3662,14 @@ impl LynxMenuApp {
         cx.notify();
     }
 
-    pub(crate) fn open_debug_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn push_toast(&self, toast: HeroToast, cx: &mut App) {
+        self.toast_host.update(cx, |host, cx| host.push(toast, cx));
+    }
+
+    pub(crate) fn open_debug_log(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if let Err(err) = registry::open_debug_log() {
-            window.push_notification(
-                Notification::error(err).title(self.language.strings().notif_hook_log),
+            self.push_toast(
+                HeroToast::error(err).title(self.language.strings().notif_hook_log),
                 cx,
             );
         }
@@ -3752,7 +3750,6 @@ impl LynxMenuApp {
         self.sync_popup_update_ready(cx);
         cx.notify();
 
-        let main_window = self.main_window;
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -3783,16 +3780,11 @@ impl LynxMenuApp {
                         };
                         app.sync_popup_update_ready(cx);
                         if manual {
-                            let _ = main_window.update(cx, |_, window, cx| {
-                                window.push_notification(
-                                    Notification::info(format!(
-                                        "{}: v{ver}",
-                                        s.notif_update_available
-                                    ))
+                            app.push_toast(
+                                HeroToast::info(format!("{}: v{ver}", s.notif_update_available))
                                     .title(s.card_updates),
-                                    cx,
-                                );
-                            });
+                                cx,
+                            );
                         }
                         app._update_action_task = None;
                         if start_bg_dl {
@@ -3806,13 +3798,10 @@ impl LynxMenuApp {
                         app.update_state = updater::UpdateState::UpToDate;
                         app.sync_popup_update_ready(cx);
                         if manual {
-                            let _ = main_window.update(cx, |_, window, cx| {
-                                window.push_notification(
-                                    Notification::success(s.notif_update_up_to_date)
-                                        .title(s.card_updates),
-                                    cx,
-                                );
-                            });
+                            app.push_toast(
+                                HeroToast::success(s.notif_update_up_to_date).title(s.card_updates),
+                                cx,
+                            );
                         }
                     }
                     Err(err) => {
@@ -4014,7 +4003,7 @@ impl LynxMenuApp {
     pub(crate) fn clear_caches(
         &mut self,
         sel: CacheSelection,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !sel.any() {
@@ -4055,25 +4044,25 @@ impl LynxMenuApp {
         self.cache_sizes = CacheSizes::collect();
         let s = self.language.strings();
         if errors.is_empty() {
-            window.push_notification(Notification::info(s.notif_cache_cleared), cx);
+            self.push_toast(HeroToast::info(s.notif_cache_cleared), cx);
         } else {
-            window.push_notification(
-                Notification::error(errors.join("\n")).title(s.notif_cache_clear_failed),
+            self.push_toast(
+                HeroToast::error(errors.join("\n")).title(s.notif_cache_clear_failed),
                 cx,
             );
         }
         cx.notify();
     }
 
-    pub(crate) fn clear_debug_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn clear_debug_log(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let s = self.language.strings();
         match registry::clear_debug_log() {
             Ok(()) => {
                 self.diagnostics.debug_log_bytes = None;
-                window.push_notification(Notification::info(s.notif_log_cleared), cx);
+                self.push_toast(HeroToast::info(s.notif_log_cleared), cx);
             }
             Err(err) => {
-                window.push_notification(Notification::error(err).title(s.notif_hook_log), cx);
+                self.push_toast(HeroToast::error(err).title(s.notif_hook_log), cx);
             }
         }
         cx.notify();
@@ -4202,7 +4191,7 @@ impl LynxMenuApp {
         };
     }
 
-    pub(crate) fn export_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn export_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_io_busy {
             return;
         }
@@ -4211,7 +4200,6 @@ impl LynxMenuApp {
         let filter_json = s.settings_dialog_filter_json.to_string();
         let filter_all = s.font_dialog_filter_all.to_string();
         let owner_hwnd = self.main_hwnd_raw;
-        let notify_window = Window::window_handle(window);
         let cfg = self.config.clone();
         self.settings_io_busy = true;
         cx.notify();
@@ -4230,30 +4218,21 @@ impl LynxMenuApp {
                 })
                 .await;
 
-            let mut toast: Option<Result<&'static str, (String, &'static str)>> = None;
             let _ = this.update(cx, |app, cx| {
                 app.settings_io_busy = false;
                 app._settings_io_task = None;
                 let s = app.language.strings();
                 if let Some(res) = outcome {
-                    toast = Some(match res {
-                        Ok(()) => Ok(s.notif_settings_exported),
-                        Err(err) => Err((err, s.notif_settings_export_failed)),
-                    });
+                    match res {
+                        Ok(()) => app.push_toast(HeroToast::success(s.notif_settings_exported), cx),
+                        Err(err) => app.push_toast(
+                            HeroToast::error(err).title(s.notif_settings_export_failed),
+                            cx,
+                        ),
+                    }
                 }
                 cx.notify();
             });
-
-            if let Some(toast) = toast {
-                let _ = notify_window.update(cx, |_, window, cx| {
-                    match toast {
-                        Ok(msg) => window.push_notification(Notification::success(msg), cx),
-                        Err((err, title)) => {
-                            window.push_notification(Notification::error(err).title(title), cx)
-                        }
-                    }
-                });
-            }
         }));
     }
 
@@ -4286,7 +4265,6 @@ impl LynxMenuApp {
                 .await;
 
             let mut dialog_data: Option<(String, config::Config, i18n::Language)> = None;
-            let mut err_toast: Option<(String, &'static str)> = None;
             let _ = this.update(cx, |app, cx| {
                 app.settings_io_busy = false;
                 app._settings_io_task = None;
@@ -4301,18 +4279,17 @@ impl LynxMenuApp {
                             dialog_data = Some((filename, cfg, lang));
                         }
                         Err(err) => {
-                            err_toast = Some((err, lang.strings().notif_settings_import_failed));
+                            app.push_toast(
+                                HeroToast::error(err).title(lang.strings().notif_settings_import_failed),
+                                cx,
+                            );
                         }
                     }
                 }
                 cx.notify();
             });
 
-            if let Some((err, title)) = err_toast {
-                let _ = notify_window.update(cx, |_, window, cx| {
-                    window.push_notification(Notification::error(err).title(title), cx);
-                });
-            } else if let Some((filename, imported, lang)) = dialog_data {
+            if let Some((filename, imported, lang)) = dialog_data {
                 let s = lang.strings();
                 let confirm_entity = app_entity.clone();
                 let focus_entity = app_entity;
@@ -4352,8 +4329,8 @@ impl LynxMenuApp {
         }
         if let Err(err) = imported.save() {
             let s = self.language.strings();
-            window.push_notification(
-                Notification::error(err).title(s.notif_settings_import_failed),
+            self.push_toast(
+                HeroToast::error(err).title(s.notif_settings_import_failed),
                 cx,
             );
             return;
@@ -4361,8 +4338,8 @@ impl LynxMenuApp {
         self.config = imported;
         let _ = registry::sync_auto_startup(self.config.auto_startup);
         self.apply_loaded_config(window, cx);
-        window.push_notification(
-            Notification::success(self.language.strings().notif_settings_imported),
+        self.push_toast(
+            HeroToast::success(self.language.strings().notif_settings_imported),
             cx,
         );
         cx.notify();
@@ -4375,8 +4352,8 @@ impl LynxMenuApp {
             return;
         }
         self.apply_loaded_config(window, cx);
-        window.push_notification(
-            Notification::info(self.language.strings().notif_prefs_reset),
+        self.push_toast(
+            HeroToast::info(self.language.strings().notif_prefs_reset),
             cx,
         );
         cx.notify();
@@ -4423,9 +4400,9 @@ impl LynxMenuApp {
                 if !self.diagnostics.explorer_hook_loaded {
                     self._attach_poll_task = Some(Self::spawn_attach_poll(cx));
                 }
-                if let Some(window) = window {
-                    window.push_notification(
-                        Notification::success(s.notif_hook_installed).title(s.card_shell_hook),
+                if window.is_some() {
+                    self.push_toast(
+                        HeroToast::success(s.notif_hook_installed).title(s.card_shell_hook),
                         cx,
                     );
                 }
@@ -4449,9 +4426,9 @@ impl LynxMenuApp {
                 taskbar_menu::set_explorer_bar_active(false);
                 self.tray.update_status(false, false);
                 self.diagnostics = registry::collect_diagnostics();
-                if let Some(window) = window {
-                    window.push_notification(
-                        Notification::info(s.notif_hook_removed).title(s.card_shell_hook),
+                if window.is_some() {
+                    self.push_toast(
+                        HeroToast::info(s.notif_hook_removed).title(s.card_shell_hook),
                         cx,
                     );
                 }
@@ -4463,15 +4440,15 @@ impl LynxMenuApp {
         cx.notify();
     }
 
-    pub(crate) fn reattach_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn reattach_explorer(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let s = self.language.strings();
         explorer_attach::poke();
         self.diagnostics = registry::collect_diagnostics();
         if !self.diagnostics.explorer_hook_loaded {
             self._attach_poll_task = Some(Self::spawn_attach_poll(cx));
         }
-        window.push_notification(
-            Notification::info(s.notif_scanned_explorer).title(s.page_system_title),
+        self.push_toast(
+            HeroToast::info(s.notif_scanned_explorer).title(s.page_system_title),
             cx,
         );
         cx.notify();
@@ -4483,7 +4460,7 @@ impl LynxMenuApp {
         }
         self.restarting_explorer = true;
         self.hook_error = None;
-        let notify_window = window.as_deref().map(Window::window_handle);
+        let show_toast = window.is_some();
         cx.notify();
 
         self._restart_task = Some(cx.spawn(async move |this, cx| {
@@ -4506,22 +4483,19 @@ impl LynxMenuApp {
                 app.diagnostics = diagnostics;
                 if ok {
                     app.post_update_restart_prompt = false;
+                    if show_toast {
+                        let s = app.language.strings();
+                        app.push_toast(
+                            HeroToast::info(s.notif_explorer_restarted).title(s.page_system_title),
+                            cx,
+                        );
+                    }
                 }
                 if let Err(err) = res {
                     app.hook_error = Some(err);
                 }
                 cx.notify();
             });
-
-            if ok && let Some(handle) = notify_window {
-                let s = i18n::active_language().strings();
-                let _ = handle.update(cx, |_, window, cx| {
-                    window.push_notification(
-                        Notification::info(s.notif_explorer_restarted).title(s.page_system_title),
-                        cx,
-                    );
-                });
-            }
 
             // Explorer finishes creating its shell windows shortly after spawn;
             // re-check briefly so the "Waiting for File Explorer" banner clears automatically.
