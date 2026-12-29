@@ -183,10 +183,13 @@ impl gpui_kit::RenderOnce for HeroDisclosure {
             .when(focus_visible, |this| {
                 this.shadow(tokens.focus_ring_shadows())
             })
-            .when(disabled, |this| this.opacity(tokens.disabled_opacity))
+            .when(disabled, |this| {
+                this.cursor_not_allowed().opacity(tokens.disabled_opacity)
+            })
             .when(!disabled, |this| {
                 let hs = hovered_state.clone();
-                this.track_focus(&focus_handle.tab_stop(true))
+                this.cursor_pointer()
+                    .track_focus(&focus_handle.tab_stop(true))
                     .on_hover(move |hovered, _, cx| {
                         hs.update(cx, |h, cx| {
                             if *h != *hovered {

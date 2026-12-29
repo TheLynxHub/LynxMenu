@@ -771,7 +771,7 @@ impl RenderOnce for HeroColorPicker {
                                         .border_1()
                                         .border_color(tokens.black.opacity(0.20))
                                         .shadow(thumb_shadow)
-                                        .cursor_grab()
+                                        .cursor_pointer()
                                         .child(
                                             div()
                                                 .flex_shrink_0()

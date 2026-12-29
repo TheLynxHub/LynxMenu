@@ -134,6 +134,7 @@ impl gpui_kit::RenderOnce for HeroSlider {
             .flex()
             .items_center()
             .w_full()
+            .when(!self.disabled, |this| this.cursor_pointer())
             .when(self.disabled, |this| {
                 this.cursor_not_allowed().opacity(tokens.disabled_opacity)
             })
@@ -200,8 +201,7 @@ impl gpui_kit::RenderOnce for HeroSlider {
                                                 let ds1 = dragging_state.clone();
                                                 let ds2 = dragging_state.clone();
                                                 let ds3 = dragging_state.clone();
-                                                this.cursor_pointer()
-                                                    .on_hover(move |hovered, _, cx| {
+                                                this.on_hover(move |hovered, _, cx| {
                                                         hs.update(cx, |h, cx| {
                                                             if *h != *hovered {
                                                                 *h = *hovered;

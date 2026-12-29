@@ -339,10 +339,12 @@ impl gpui_kit::RenderOnce for HeroRadioCard {
             .when(!focus_visible && !tokens.is_dark && !selected, |this| {
                 this.shadow(tokens.surface_shadow())
             })
-            .when(disabled, |this| this.opacity(tokens.disabled_opacity))
+            .when(disabled, |this| {
+                this.cursor_not_allowed().opacity(tokens.disabled_opacity)
+            })
             .when(!disabled, |this| {
                 let hs = hovered_state.clone();
-                this.on_hover(move |hovered, _, cx| {
+                this.cursor_pointer().on_hover(move |hovered, _, cx| {
                     hs.update(cx, |h, cx| {
                         if *h != *hovered {
                             *h = *hovered;

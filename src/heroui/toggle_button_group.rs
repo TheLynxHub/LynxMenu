@@ -272,10 +272,12 @@ impl gpui_kit::RenderOnce for HeroToggleButtonGroup {
                 .when(focus_visible, |this| {
                     this.shadow(tokens.focus_ring_shadows())
                 })
-                .when(disabled, |this| this.opacity(tokens.disabled_opacity))
+                .when(disabled, |this| {
+                    this.cursor_not_allowed().opacity(tokens.disabled_opacity)
+                })
                 .when(!disabled, |this| {
                     let hover_state = hover_state.clone();
-                    this.on_hover(move |hovered, _, cx| {
+                    this.cursor_pointer().on_hover(move |hovered, _, cx| {
                         hover_state.update(cx, |s, cx| {
                             if *s != *hovered {
                                 *s = *hovered;
