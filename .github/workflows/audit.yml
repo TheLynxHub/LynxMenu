@@ -22,18 +22,20 @@ jobs:
   audit:
     name: RustSec Cargo Audit
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      checks: write
-      issues: write
     steps:
       - uses: actions/checkout@v7
 
+      - name: Install cargo-audit
+        uses: rustsec/actions/cargo-audit-install@1d0b89e904527e962e0423d2add11ea2208817bc # main
+
       - name: Run RustSec Audit Check
-        uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          # Unmaintained warnings in upstream deps (0 vulnerabilities):
-          # paste (gpui-component 1.0/1.1), ttf-parser (gpui 0.3.0),
-          # zbus_names/zvariant/zvariant_derive (Linux-only via ashpd/accesskit_unix).
-          ignore: RUSTSEC-2024-0436,RUSTSEC-2026-0192,RUSTSEC-2026-0370,RUSTSEC-2026-0371,RUSTSEC-2026-0372
+        # Unmaintained warnings in upstream deps (0 vulnerabilities):
+        # paste (gpui-component 1.0/1.1), ttf-parser (gpui 0.3.0),
+        # zbus_names/zvariant/zvariant_derive (Linux-only via ashpd/accesskit_unix).
+        run: |
+          cargo audit \
+            --ignore RUSTSEC-2024-0436 \
+            --ignore RUSTSEC-2026-0192 \
+            --ignore RUSTSEC-2026-0370 \
+            --ignore RUSTSEC-2026-0371 \
+            --ignore RUSTSEC-2026-0372
