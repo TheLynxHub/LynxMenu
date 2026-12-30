@@ -347,6 +347,7 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
             s.additional_surfaces_title,
             &[
                 s.surface_taskbar_title,
+                s.surface_taskbar_apps_title,
                 s.surface_notif_title,
                 s.surface_edit_box_title,
                 s.surface_explorer_bar_title,
@@ -355,7 +356,7 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
                 s.replace_edit_box_menu_title,
                 s.replace_explorer_bar_menu_title,
             ],
-            "additional windows surfaces taskbar win+x notification center explorer address bar text box tabs",
+            "additional windows surfaces taskbar jump list app menu win+x notification center explorer address bar text box tabs",
         ),
         (
             "hit-edit-mode",

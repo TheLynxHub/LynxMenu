@@ -423,7 +423,7 @@ impl PopupCoordinator {
                 let item_count = panel
                     .items
                     .iter()
-                    .filter(|e| !matches!(e, MenuEntry::Separator))
+                    .filter(|e| !matches!(e, MenuEntry::Separator | MenuEntry::Header { .. }))
                     .count();
                 if item_count < 2 && levels.len() < 2 {
                     return;

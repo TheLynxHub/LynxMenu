@@ -19,7 +19,8 @@ pub(super) fn uia_loop(rx: std::sync::mpsc::Receiver<()>) {
 
     while rx.recv().is_ok() {
         while rx.try_recv().is_ok() {}
-        let tb_active = HOOK_ACTIVE.load(Ordering::Acquire);
+        let tb_active =
+            HOOK_ACTIVE.load(Ordering::Acquire) || APP_JUMPLIST_ACTIVE.load(Ordering::Acquire);
         let nc_active = NC_HOOK_ACTIVE.load(Ordering::Acquire);
         let eb_active = EXPLORER_BAR_ACTIVE.load(Ordering::Acquire);
         if !tb_active && !nc_active && !eb_active {
@@ -48,10 +49,13 @@ pub(super) fn uia_loop(rx: std::sync::mpsc::Receiver<()>) {
         if eb_pending && eb_active {
             let _ = refresh_explorer_bar_snapshot(automation.as_ref());
         }
-        if tb_pending && tb_active && !refresh_snapshot(automation.as_ref()) {
+            if tb_pending && tb_active && !refresh_snapshot(automation.as_ref()) {
             for _ in 0..3 {
                 std::thread::sleep(std::time::Duration::from_millis(500));
-                if !HOOK_ACTIVE.load(Ordering::Acquire) || refresh_snapshot(automation.as_ref()) {
+                if (!HOOK_ACTIVE.load(Ordering::Acquire)
+                    && !APP_JUMPLIST_ACTIVE.load(Ordering::Acquire))
+                    || refresh_snapshot(automation.as_ref())
+                {
                     break;
                 }
             }
@@ -502,7 +506,21 @@ pub(super) fn refresh_snapshot(automation: Option<&IUIAutomation>) -> bool {
                 }
                 if let Ok(auto_id) = unsafe { el.CurrentAutomationId() } {
                     let id_str = auto_id.display().to_string();
-                    if info.start_rect.is_none() && id_str == "StartButton" {
+                    if id_str.starts_with("Window: 0x") || id_str.starts_with("Appid: ") {
+                        let cls = unsafe { el.CurrentClassName() }
+                            .map(|c| c.display().to_string())
+                            .unwrap_or_default();
+                        if cls == "Taskbar.TaskListButtonAutomationPeer" {
+                            let name = unsafe { el.CurrentName() }
+                                .map(|n| n.display().to_string())
+                                .unwrap_or_default();
+                            info.app_buttons.push(TaskbarAppButton {
+                                rect,
+                                automation_id: id_str,
+                                display_name: name,
+                            });
+                        }
+                    } else if info.start_rect.is_none() && id_str == "StartButton" {
                         info.start_rect = Some(rect);
                     } else if id_str == "SystemTrayIcon"
                         && let Ok(cls) = unsafe { el.CurrentClassName() }

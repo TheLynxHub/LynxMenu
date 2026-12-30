@@ -80,6 +80,7 @@ pub(super) fn to_cached_entry(
     }
     match entry {
         MenuEntry::Separator => Some(CachedEntry::Separator),
+        MenuEntry::Header { .. } => None,
         MenuEntry::Item {
             label,
             shortcut,

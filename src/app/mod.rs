@@ -90,7 +90,7 @@ pub(super) fn menu_context_for_request(req: &MenuRequest) -> &'static str {
     for entry in &req.items {
         let label = match entry {
             MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => label,
-            MenuEntry::Separator => continue,
+            MenuEntry::Separator | MenuEntry::Header { .. } => continue,
         };
         let norm = shell_menu::normalize_label(label);
         match norm.as_str() {
@@ -507,6 +507,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) installed: bool,
     pub(crate) enabled: bool,
     pub(crate) taskbar_menus: bool,
+    pub(crate) taskbar_app_menus: bool,
     pub(crate) notification_center_menus: bool,
     pub(crate) explorer_bar_menus: bool,
     pub(crate) edit_box_menus: bool,
@@ -625,6 +626,7 @@ impl LynxMenuApp {
         let installed = registry::is_hook_installed();
         let enabled = registry::is_enabled();
         let taskbar_menus = config.taskbar_menus;
+        let taskbar_app_menus = config.taskbar_app_menus;
         let notification_center_menus = config.notification_center_menus;
         let explorer_bar_menus = config.explorer_bar_menus;
         let edit_box_menus = config.edit_box_menus;
@@ -726,6 +728,7 @@ impl LynxMenuApp {
         explorer_attach::start_watcher();
         let taskbar_rx = taskbar_menu::start(
             installed && enabled && taskbar_menus,
+            installed && enabled && taskbar_app_menus,
             installed && enabled && notification_center_menus,
             installed && enabled && explorer_bar_menus,
         );
@@ -1247,6 +1250,7 @@ impl LynxMenuApp {
             installed,
             enabled,
             taskbar_menus,
+            taskbar_app_menus,
             notification_center_menus,
             explorer_bar_menus,
             edit_box_menus,

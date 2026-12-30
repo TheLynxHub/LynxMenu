@@ -141,7 +141,7 @@ impl MenuPanelView {
                     disabled,
                     ..
                 } => (label.as_str(), icon.as_ref(), *disabled, false, true),
-                MenuEntry::Separator => continue,
+                MenuEntry::Separator | MenuEntry::Header { .. } => continue,
             };
             let is_open_sub = is_submenu
                 && args.open_child_row.is_some()

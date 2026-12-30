@@ -671,7 +671,7 @@ pub(super) fn contains_moved_key(
     item_moves: &std::collections::BTreeMap<String, String>,
 ) -> bool {
     entries.iter().any(|entry| match entry {
-        MenuEntry::Separator => false,
+        MenuEntry::Separator | MenuEntry::Header { .. } => false,
         MenuEntry::Item { label, .. } => {
             let key = crate::config::normalize_item_key(label);
             let item_path = crate::config::join_menu_path(current_path, label);

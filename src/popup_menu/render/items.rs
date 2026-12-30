@@ -125,6 +125,28 @@ impl MenuPanelView {
                         ));
                     }
                 }
+                MenuEntry::Header { label } => {
+                    let row_el = h_flex()
+                        .mx(px(metrics.row_margin_x))
+                        .px(px(12.))
+                        .h(px(HEADER_HEIGHT))
+                        .items_center()
+                        .when(style.rtl, |this| this.flex_row_reverse())
+                        .text_size(px((metrics.font_size - 2.0).max(11.0)))
+                        .font_semibold()
+                        .text_color(palette.secondary_fg)
+                        .child(
+                            div()
+                                .truncate()
+                                .child(label),
+                        )
+                        .into_any_element();
+                    if style.is_bento {
+                        bento_group.push(row_el);
+                    } else {
+                        list = list.child(row_el);
+                    }
+                }
                 MenuEntry::Item {
                     id,
                     label,

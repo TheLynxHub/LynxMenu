@@ -610,6 +610,10 @@ pub fn execute_menu_command(
         execute_winx_command(id);
         return;
     }
+    if kind == TaskbarMenuKind::AppJumpList {
+        super::jumplist::execute_app_jumplist_command(id);
+        return;
+    }
     let com_ok = unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
     }

@@ -135,7 +135,8 @@ unsafe extern "system" fn foreground_event_proc(
     if event != EVENT_SYSTEM_FOREGROUND || id_object != OBJID_WINDOW.0 {
         return;
     }
-    let tb_active = HOOK_ACTIVE.load(Ordering::Acquire);
+    let tb_active =
+        HOOK_ACTIVE.load(Ordering::Acquire) || APP_JUMPLIST_ACTIVE.load(Ordering::Acquire);
     let nc_active = NC_HOOK_ACTIVE.load(Ordering::Acquire);
     let eb_active = EXPLORER_BAR_ACTIVE.load(Ordering::Acquire);
     if !tb_active && !nc_active && !eb_active {
@@ -158,6 +159,34 @@ unsafe extern "system" fn foreground_event_proc(
     }
     if wake_uia && let Some(tx) = UIA_WAKE_TX.get() {
         let _ = tx.try_send(());
+    }
+}
+
+unsafe extern "system" fn object_show_event_proc(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    _id_child: i32,
+    _thread_id: u32,
+    _event_time: u32,
+) {
+    if !SUPPRESS_THUMB_FLYOUT.load(Ordering::Acquire) {
+        return;
+    }
+    if event != windows::Win32::UI::WindowsAndMessaging::EVENT_OBJECT_SHOW
+        || id_object != OBJID_WINDOW.0
+    {
+        return;
+    }
+    if is_taskbar_hover_flyout_hwnd(hwnd) {
+        HIDDEN_THUMB_FLYOUT.store(hwnd.0 as isize, Ordering::Release);
+        let _ = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                hwnd,
+                windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+            )
+        };
     }
 }
 
@@ -263,6 +292,7 @@ unsafe extern "system" fn keyboard_ll_proc(
                                 tpm_align,
                                 notification: None,
                                 explorer_bar: None,
+                                app_target: None,
                             }
                         };
                         if let Some(tx) = EVENT_TX.get() {
@@ -278,7 +308,8 @@ unsafe extern "system" fn keyboard_ll_proc(
 }
 
 unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    let tb_active = HOOK_ACTIVE.load(Ordering::Acquire);
+    let tb_active =
+        HOOK_ACTIVE.load(Ordering::Acquire) || APP_JUMPLIST_ACTIVE.load(Ordering::Acquire);
     let nc_active = NC_HOOK_ACTIVE.load(Ordering::Acquire);
     let eb_active = EXPLORER_BAR_ACTIVE.load(Ordering::Acquire);
     let global_dismiss = GLOBAL_DISMISS_ACTIVE.load(Ordering::Acquire);
@@ -297,6 +328,31 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
         }
 
         if msg == WM_MOUSEMOVE {
+            if POPUP_OPEN.load(Ordering::Acquire)
+                && SUPPRESS_THUMB_FLYOUT.load(Ordering::Acquire)
+                && let Ok(mut open_btn) = open_app_btn_lock().try_lock()
+                && let Some(open_rect) = *open_btn
+                && let Ok(guard) = snapshot_lock().try_lock()
+                && let Some(tb) = guard.taskbars.iter().find(|tb| rect_contains(tb.rect, mouse.pt))
+            {
+                let over_other_btn = tb
+                    .app_buttons
+                    .iter()
+                    .any(|b| rect_contains(b.rect, mouse.pt) && b.rect != open_rect)
+                    || tb.start_rect.is_some_and(|r| rect_contains(r, mouse.pt))
+                    || tb.clock_rect.is_some_and(|r| rect_contains(r, mouse.pt))
+                    || tb.network_rect.is_some_and(|r| rect_contains(r, mouse.pt))
+                    || tb.sound_rect.is_some_and(|r| rect_contains(r, mouse.pt))
+                    || tb
+                        .show_desktop_rect
+                        .is_some_and(|r| rect_contains(r, mouse.pt));
+                if over_other_btn {
+                    *open_btn = None;
+                    if let Some(tx) = EVENT_TX.get() {
+                        let _ = tx.try_send(TaskbarEvent::Dismiss);
+                    }
+                }
+            }
             if let Ok(guard) = snapshot_lock().try_lock() {
                 let over_tb =
                     tb_active && guard.taskbars.iter().any(|tb| rect_contains(tb.rect, mouse.pt));
@@ -356,6 +412,21 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
             if let Ok(mut pending) = pending_lock().try_lock()
                 && let Some(click) = pending.take()
             {
+                if matches!(
+                    click.kind,
+                    TaskbarMenuKind::AppJumpList
+                        | TaskbarMenuKind::WinX
+                        | TaskbarMenuKind::Taskbar
+                        | TaskbarMenuKind::Clock
+                        | TaskbarMenuKind::Network
+                        | TaskbarMenuKind::Sound
+                        | TaskbarMenuKind::ShowDesktop
+                ) {
+                    if let Ok(mut open_btn) = open_app_btn_lock().try_lock() {
+                        *open_btn = click.source_btn_rect;
+                    }
+                    hide_taskbar_hover_flyout();
+                }
                 let event = TaskbarEvent::Menu {
                     kind: click.kind,
                     x: click.x,
@@ -363,6 +434,7 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                     tpm_align: click.tpm_align,
                     notification: click.notification,
                     explorer_bar: click.explorer_bar,
+                    app_target: click.app_target,
                 };
                 if let Some(tx) = EVENT_TX.get() {
                     let _ = tx.try_send(event);
@@ -426,75 +498,117 @@ pub(super) fn classify_taskbar_click(pt: POINT) -> Option<PendingClick> {
             let hit = if let Some(start) = tb.start_rect
                 && rect_contains(start, pt)
             {
-                let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, start.left, start.top);
-                Some(PendingClick {
-                    kind: TaskbarMenuKind::WinX,
-                    x,
-                    y,
-                    tpm_align,
-                    notification: None,
-                    explorer_bar: None,
+                HOOK_ACTIVE.load(Ordering::Acquire).then(|| {
+                    let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, start.left, start.top);
+                    PendingClick {
+                        kind: TaskbarMenuKind::WinX,
+                        x,
+                        y,
+                        tpm_align,
+                        notification: None,
+                        explorer_bar: None,
+                        app_target: None,
+                    source_btn_rect: None,
+                    }
+                })
+            } else if let Some(btn) = tb.app_buttons.iter().find(|b| rect_contains(b.rect, pt)) {
+                APP_JUMPLIST_ACTIVE.load(Ordering::Acquire).then(|| {
+                    let cx_btn = (btn.rect.left + btn.rect.right) / 2;
+                    let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, cx_btn, btn.rect.top);
+                    PendingClick {
+                        kind: TaskbarMenuKind::AppJumpList,
+                        x,
+                        y,
+                        tpm_align: tpm_align | lynxmenu_protocol::TPM_ALIGN_CENTER,
+                        notification: None,
+                        explorer_bar: None,
+                        app_target: Some(AppJumpListTarget {
+                            automation_id: btn.automation_id.clone(),
+                            display_name: btn.display_name.clone(),
+                        }),
+                        source_btn_rect: Some(btn.rect),
+                    }
                 })
             } else if let Some(sd) = tb.show_desktop_rect
                 && rect_contains(sd, pt)
             {
-                let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
-                Some(PendingClick {
-                    kind: TaskbarMenuKind::ShowDesktop,
-                    x,
-                    y,
-                    tpm_align,
-                    notification: None,
-                    explorer_bar: None,
+                HOOK_ACTIVE.load(Ordering::Acquire).then(|| {
+                    let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
+                    PendingClick {
+                        kind: TaskbarMenuKind::ShowDesktop,
+                        x,
+                        y,
+                        tpm_align,
+                        notification: None,
+                        explorer_bar: None,
+                        app_target: None,
+                    source_btn_rect: None,
+                    }
                 })
             } else if has_uia
                 && let Some(clock) = tb.clock_rect
                 && rect_contains(clock, pt)
             {
-                let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
-                Some(PendingClick {
-                    kind: TaskbarMenuKind::Clock,
-                    x,
-                    y,
-                    tpm_align,
-                    notification: None,
-                    explorer_bar: None,
+                HOOK_ACTIVE.load(Ordering::Acquire).then(|| {
+                    let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
+                    PendingClick {
+                        kind: TaskbarMenuKind::Clock,
+                        x,
+                        y,
+                        tpm_align,
+                        notification: None,
+                        explorer_bar: None,
+                        app_target: None,
+                    source_btn_rect: None,
+                    }
                 })
             } else if has_uia
                 && let Some(net) = tb.network_rect
                 && rect_contains(net, pt)
             {
-                let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
-                Some(PendingClick {
-                    kind: TaskbarMenuKind::Network,
-                    x,
-                    y,
-                    tpm_align,
-                    notification: None,
-                    explorer_bar: None,
+                HOOK_ACTIVE.load(Ordering::Acquire).then(|| {
+                    let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
+                    PendingClick {
+                        kind: TaskbarMenuKind::Network,
+                        x,
+                        y,
+                        tpm_align,
+                        notification: None,
+                        explorer_bar: None,
+                        app_target: None,
+                    source_btn_rect: None,
+                    }
                 })
             } else if has_uia
                 && let Some(sound) = tb.sound_rect
                 && rect_contains(sound, pt)
             {
-                let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
-                Some(PendingClick {
-                    kind: TaskbarMenuKind::Sound,
-                    x,
-                    y,
-                    tpm_align,
-                    notification: None,
-                    explorer_bar: None,
+                HOOK_ACTIVE.load(Ordering::Acquire).then(|| {
+                    let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
+                    PendingClick {
+                        kind: TaskbarMenuKind::Sound,
+                        x,
+                        y,
+                        tpm_align,
+                        notification: None,
+                        explorer_bar: None,
+                        app_target: None,
+                    source_btn_rect: None,
+                    }
                 })
             } else if has_uia && !tb.occupied.iter().any(|r| rect_contains(*r, pt)) {
-                let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
-                Some(PendingClick {
-                    kind: TaskbarMenuKind::Taskbar,
-                    x,
-                    y,
-                    tpm_align,
-                    notification: None,
-                    explorer_bar: None,
+                HOOK_ACTIVE.load(Ordering::Acquire).then(|| {
+                    let (x, y, tpm_align) = anchor_for_edge(tb.edge, tb.rect, pt.x, pt.y);
+                    PendingClick {
+                        kind: TaskbarMenuKind::Taskbar,
+                        x,
+                        y,
+                        tpm_align,
+                        notification: None,
+                        explorer_bar: None,
+                        app_target: None,
+                    source_btn_rect: None,
+                    }
                 })
             } else {
                 None
@@ -594,6 +708,8 @@ pub(super) fn classify_notification_click(pt: POINT) -> Option<PendingClick> {
             tpm_align: TPM_ALIGN_RIGHT,
             notification,
             explorer_bar: None,
+            app_target: None,
+            source_btn_rect: None,
         });
     }
     let hit_hwnd = unsafe { WindowFromPoint(pt) };
@@ -686,6 +802,8 @@ pub(super) fn classify_explorer_bar_click(pt: POINT) -> Option<PendingClick> {
             tpm_align: 0,
             notification: None,
             explorer_bar: Some(target),
+            app_target: None,
+            source_btn_rect: None,
         });
     }
     EXPLORER_BAR_REFRESH_PENDING.store(true, Ordering::Release);
@@ -773,6 +891,17 @@ pub(super) fn input_hook_loop() {
             WINEVENT_OUTOFCONTEXT,
         )
     };
+    let show_hook = unsafe {
+        SetWinEventHook(
+            windows::Win32::UI::WindowsAndMessaging::EVENT_OBJECT_SHOW,
+            windows::Win32::UI::WindowsAndMessaging::EVENT_OBJECT_SHOW,
+            None,
+            Some(object_show_event_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
 
     let mut msg = Default::default();
     while unsafe { GetMessageW(&raw mut msg, None, 0, 0) }.as_bool() {
@@ -780,6 +909,9 @@ pub(super) fn input_hook_loop() {
         unsafe { DispatchMessageW(&raw const msg) };
     }
 
+    if !show_hook.is_invalid() {
+        let _ = unsafe { UnhookWinEvent(show_hook) };
+    }
     if !fg_hook.is_invalid() {
         let _ = unsafe { UnhookWinEvent(fg_hook) };
     }

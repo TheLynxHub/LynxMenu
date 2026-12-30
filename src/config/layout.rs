@@ -213,7 +213,7 @@ pub(super) fn apply_item_separators(
             MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
                 separator_for_map(separators, label)
             }
-            MenuEntry::Separator => None,
+            MenuEntry::Separator | MenuEntry::Header { .. } => None,
         };
         if matches!(
             placement,
@@ -539,6 +539,7 @@ pub fn apply_menu_layout_for_context(
         for entry in entries {
             match entry {
                 MenuEntry::Separator => out.push(MenuEntry::Separator),
+                header @ MenuEntry::Header { .. } => out.push(header),
                 MenuEntry::Item {
                     id,
                     label,
@@ -670,7 +671,7 @@ pub fn apply_menu_layout_for_context(
 
         if !include_empty_custom && !profile.hidden_items.is_empty() {
             entries.retain(|entry| match entry {
-                MenuEntry::Separator => true,
+                MenuEntry::Separator | MenuEntry::Header { .. } => true,
                 MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
                     !profile.is_item_hidden(label)
                 }
@@ -807,12 +808,15 @@ pub fn apply_item_order(entries: Vec<MenuEntry>, order: &[String]) -> Vec<MenuEn
             MenuEntry::Separator => {
                 had_sep_before = true;
             }
+            MenuEntry::Header { .. } => {
+                had_sep_before = false;
+            }
             item => {
                 let key = match &item {
                     MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
                         normalize_item_key(label)
                     }
-                    MenuEntry::Separator => unreachable!(),
+                    MenuEntry::Separator | MenuEntry::Header { .. } => unreachable!(),
                 };
                 let slot_idx = slots.len();
                 if let Some(&r) = rank.get(&key) {

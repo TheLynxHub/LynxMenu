@@ -724,7 +724,7 @@ impl Render for MenuPanelView {
                 let total_stagger_rows = usize::from(!top_actions.is_empty())
                     + items
                         .iter()
-                        .filter(|e| !matches!(e, MenuEntry::Separator))
+                        .filter(|e| !matches!(e, MenuEntry::Separator | MenuEntry::Header { .. }))
                         .count();
                 let mut stagger_ix = 0usize;
 

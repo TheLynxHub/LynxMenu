@@ -226,6 +226,7 @@ pub fn build_menu_request(
                 plain_item(CMD_ADDR_DELETE_HISTORY, s.addr_delete_history),
             ],
         ),
+        TaskbarMenuKind::AppJumpList => simple_menu_request(x, y, tpm_align, Vec::new()),
     }
 }
 

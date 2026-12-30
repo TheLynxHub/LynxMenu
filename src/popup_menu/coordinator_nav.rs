@@ -703,7 +703,7 @@ impl PopupCoordinator {
                     .items
                     .iter()
                     .take(row_idx)
-                    .filter(|e| !matches!(e, MenuEntry::Separator))
+                    .filter(|e| !matches!(e, MenuEntry::Separator | MenuEntry::Header { .. }))
                     .count();
                 y + edit_idx as f32 * (metrics.row_height + metrics.row_gap) + scroll_y
             } else {

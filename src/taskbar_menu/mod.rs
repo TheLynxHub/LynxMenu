@@ -72,6 +72,7 @@ pub enum TaskbarMenuKind {
     NotificationCenter,
     ExplorerTab,
     ExplorerAddressBar,
+    AppJumpList,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +101,7 @@ pub enum TaskbarEvent {
         tpm_align: u32,
         notification: Option<NotificationTarget>,
         explorer_bar: Option<ExplorerBarTarget>,
+        app_target: Option<AppJumpListTarget>,
     },
     Dismiss,
 }
@@ -112,6 +114,8 @@ pub(super) struct PendingClick {
     pub(super) tpm_align: u32,
     pub(super) notification: Option<NotificationTarget>,
     pub(super) explorer_bar: Option<ExplorerBarTarget>,
+    pub(super) app_target: Option<AppJumpListTarget>,
+    pub(super) source_btn_rect: Option<RECT>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -148,6 +152,13 @@ pub(super) enum TaskbarEdge {
     Right,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct TaskbarAppButton {
+    pub(super) rect: RECT,
+    pub(super) automation_id: String,
+    pub(super) display_name: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct TaskbarInfo {
     pub(super) rect: RECT,
@@ -157,6 +168,7 @@ pub(super) struct TaskbarInfo {
     pub(super) network_rect: Option<RECT>,
     pub(super) sound_rect: Option<RECT>,
     pub(super) show_desktop_rect: Option<RECT>,
+    pub(super) app_buttons: Vec<TaskbarAppButton>,
     pub(super) occupied: Vec<RECT>,
 }
 
@@ -186,6 +198,7 @@ pub(super) struct TaskbarSnapshot {
 }
 
 pub(super) static HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
+pub(super) static APP_JUMPLIST_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) static NC_HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) static EXPLORER_BAR_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) static POPUP_OPEN: AtomicBool = AtomicBool::new(false);
@@ -201,6 +214,13 @@ pub(super) static TB_REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
 pub(super) static TB_REFRESH_NEEDED: AtomicBool = AtomicBool::new(false);
 pub(super) static LAST_NC_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 pub(super) static LAST_CABINET_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+pub(super) static HIDDEN_THUMB_FLYOUT: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+pub(super) static SUPPRESS_THUMB_FLYOUT: AtomicBool = AtomicBool::new(false);
+pub(super) static OPEN_APP_BTN_RECT: OnceLock<Mutex<Option<RECT>>> = OnceLock::new();
+
+pub(super) fn open_app_btn_lock() -> &'static Mutex<Option<RECT>> {
+    OPEN_APP_BTN_RECT.get_or_init(|| Mutex::new(None))
+}
 
 pub(super) static WINX_HELD: AtomicBool = AtomicBool::new(false);
 pub(super) static WINX_SWALLOW_UP: AtomicBool = AtomicBool::new(false);
@@ -330,6 +350,16 @@ pub fn set_active(active: bool) {
     }
 }
 
+pub fn set_app_jumplist_active(active: bool) {
+    APP_JUMPLIST_ACTIVE.store(active, Ordering::Release);
+    if active {
+        TB_REFRESH_PENDING.store(true, Ordering::Release);
+        if let Some(tx) = UIA_WAKE_TX.get() {
+            let _ = tx.try_send(());
+        }
+    }
+}
+
 pub fn set_notification_center_active(active: bool) {
     NC_HOOK_ACTIVE.store(active, Ordering::Release);
     if active {
@@ -361,7 +391,7 @@ pub fn set_explorer_bar_active(active: bool) {
 
 /// Wakes the UIA thread to re-scan taskbar button positions (e.g. after Explorer restarts).
 pub fn refresh() {
-    if HOOK_ACTIVE.load(Ordering::Acquire) {
+    if HOOK_ACTIVE.load(Ordering::Acquire) || APP_JUMPLIST_ACTIVE.load(Ordering::Acquire) {
         TB_REFRESH_PENDING.store(true, Ordering::Release);
         if let Some(tx) = UIA_WAKE_TX.get() {
             let _ = tx.try_send(());
@@ -369,8 +399,65 @@ pub fn refresh() {
     }
 }
 
+pub(super) fn is_taskbar_hover_flyout_hwnd(hwnd: HWND) -> bool {
+    if hwnd.is_invalid() {
+        return false;
+    }
+    let cached = HIDDEN_THUMB_FLYOUT.load(Ordering::Acquire);
+    if cached != 0 && hwnd.0 as isize == cached {
+        return true;
+    }
+    if window_class_name(hwnd) != "XamlExplorerHostIslandWindow" {
+        return false;
+    }
+    let mut buf = [0u16; 64];
+    let len = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut buf)
+    } as usize;
+    String::from_utf16_lossy(&buf[..len]) == "TaskbarExtendedUIFlyout"
+}
+
+/// Suppresses and hides Windows 11's band-7 taskbar hover thumbnail preview while a LynxMenu
+/// taskbar menu is open (including when Windows fires its delayed hover timer after right-click).
+pub(super) fn hide_taskbar_hover_flyout() {
+    SUPPRESS_THUMB_FLYOUT.store(true, Ordering::Release);
+    let cls = wide_null("XamlExplorerHostIslandWindow");
+    let title = wide_null("TaskbarExtendedUIFlyout");
+    if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR(title.as_ptr())) }
+        && !hwnd.is_invalid()
+    {
+        HIDDEN_THUMB_FLYOUT.store(hwnd.0 as isize, Ordering::Release);
+        let _ = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                hwnd,
+                windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+            )
+        };
+    }
+}
+
+pub(super) fn restore_taskbar_hover_flyout() {
+    SUPPRESS_THUMB_FLYOUT.store(false, Ordering::Release);
+    if let Ok(mut guard) = open_app_btn_lock().try_lock() {
+        *guard = None;
+    }
+    let raw = HIDDEN_THUMB_FLYOUT.swap(0, Ordering::AcqRel);
+    if raw != 0 {
+        let hwnd = HWND(raw as *mut _);
+        let _ = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                hwnd,
+                windows::Win32::UI::WindowsAndMessaging::SW_SHOWNA,
+            )
+        };
+    }
+}
+
 pub fn set_popup_open(open: bool) {
     POPUP_OPEN.store(open, Ordering::Release);
+    if !open {
+        restore_taskbar_hover_flyout();
+    }
 }
 
 /// Enables global Esc / outside-click dismissal for non-activating popups (e.g. Explorer Edit boxes)
@@ -391,12 +478,14 @@ pub(super) fn point_is_over_own_process(pt: POINT) -> bool {
 
 pub fn start(
     initial_active: bool,
+    initial_app_jumplist_active: bool,
     initial_nc_active: bool,
     initial_explorer_bar_active: bool,
 ) -> async_channel::Receiver<TaskbarEvent> {
     let (tx, rx) = async_channel::unbounded();
     let _ = EVENT_TX.set(tx);
     HOOK_ACTIVE.store(initial_active, Ordering::Release);
+    APP_JUMPLIST_ACTIVE.store(initial_app_jumplist_active, Ordering::Release);
     NC_HOOK_ACTIVE.store(initial_nc_active, Ordering::Release);
     EXPLORER_BAR_ACTIVE.store(initial_explorer_bar_active, Ordering::Release);
 
@@ -416,12 +505,14 @@ pub fn start(
 
 mod actions;
 mod hooks;
+mod jumplist;
 mod menus;
 mod uia;
 #[cfg(test)]
 mod tests;
 
 use hooks::*;
+pub use jumplist::{AppJumpListTarget, build_app_jumplist_request};
 use menus::*;
 use uia::*;
 

@@ -3,15 +3,19 @@ use super::*;
 pub(super) fn general_surfaces_summary(
     active: bool,
     taskbar: bool,
+    taskbar_apps: bool,
     notif: bool,
     edit_box: bool,
     explorer_bar: bool,
     rtl: bool,
     s: &'static Strings,
 ) -> (usize, String) {
-    let mut names = Vec::with_capacity(4);
+    let mut names = Vec::with_capacity(5);
     if taskbar {
         names.push(s.surface_taskbar_title);
+    }
+    if taskbar_apps {
+        names.push(s.surface_taskbar_apps_title);
     }
     if notif {
         names.push(s.surface_notif_title);
@@ -44,6 +48,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
     let (enabled_surfaces, surfaces_summary) = general_surfaces_summary(
         active,
         app.taskbar_menus,
+        app.taskbar_app_menus,
         app.notification_center_menus,
         app.edit_box_menus,
         app.explorer_bar_menus,
@@ -113,6 +118,19 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                 .disabled(!active)
                 .on_change(cx.listener(|this, next, _, cx| {
                     this.toggle_taskbar_menus(*next, cx);
+                }))
+                .into_any_element(),
+        ),
+        sub_surface_row(
+            "app-window",
+            s.surface_taskbar_apps_title,
+            s.replace_taskbar_apps_menu_desc,
+            HeroSwitch::new("taskbar-app-menus")
+                .sm()
+                .checked(app.taskbar_app_menus)
+                .disabled(!active)
+                .on_change(cx.listener(|this, next, _, cx| {
+                    this.toggle_taskbar_app_menus(*next, cx);
                 }))
                 .into_any_element(),
         ),

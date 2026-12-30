@@ -382,7 +382,42 @@ impl LynxMenuApp {
                 tpm_align,
                 notification,
                 explorer_bar,
+                app_target,
             } => {
+                if kind == taskbar_menu::TaskbarMenuKind::AppJumpList {
+                    let Some(target) = app_target else {
+                        return;
+                    };
+                    let handle_bg = handle.clone();
+                    cx.spawn(async move |_this, cx| {
+                        let req = cx
+                            .background_executor()
+                            .spawn(async move {
+                                taskbar_menu::build_app_jumplist_request(&target, x, y, tpm_align)
+                            })
+                            .await;
+                        let (ui_reply_tx, ui_reply_rx) = mpsc::sync_channel::<u32>(1);
+                        let _ = cx.update(|cx| {
+                            popup_menu::show_menu_popup(
+                                &handle_bg,
+                                0,
+                                "taskbar_app",
+                                req,
+                                None,
+                                ui_reply_tx,
+                                cx,
+                            );
+                        });
+                        cx.background_executor()
+                            .spawn(async move {
+                                let selected = ui_reply_rx.recv().unwrap_or(0);
+                                taskbar_menu::execute_menu_command(kind, selected, None, None);
+                            })
+                            .await;
+                    })
+                    .detach();
+                    return;
+                }
                 let req = taskbar_menu::build_menu_request(
                     kind,
                     x,
@@ -407,6 +442,7 @@ impl LynxMenuApp {
             taskbar_menu::TaskbarMenuKind::NotificationCenter => "notification_center",
             taskbar_menu::TaskbarMenuKind::ExplorerTab => "explorer_tab",
             taskbar_menu::TaskbarMenuKind::ExplorerAddressBar => "explorer_address_bar",
+            taskbar_menu::TaskbarMenuKind::AppJumpList => "taskbar_app",
         };
         let (ui_reply_tx, ui_reply_rx) = mpsc::sync_channel::<u32>(1);
         popup_menu::show_menu_popup(&handle, 0, menu_context, request, None, ui_reply_tx, cx);

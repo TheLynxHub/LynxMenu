@@ -10,6 +10,7 @@ pub(super) const TOP_BAR_HEIGHT: f32 = 54.0;
 pub(super) const TOP_BAR_HEIGHT_ICON_ONLY: f32 = 38.0;
 pub(super) const TOP_BAR_HEIGHT_COMPACT_ICON_ONLY: f32 = 32.0;
 pub(super) const ROW_HEIGHT: f32 = 30.0;
+pub(super) const HEADER_HEIGHT: f32 = 24.0;
 pub(super) const SEP_HEIGHT: f32 = 7.0;
 pub(super) const ROW_GAP: f32 = 2.0;
 pub(super) const MENU_PAD_Y: f32 = 4.0;
@@ -397,7 +398,7 @@ pub(super) fn panel_leading_layout(entries: &[MenuEntry]) -> LeadingLayout {
                     has_icon = true;
                 }
             }
-            MenuEntry::Separator => {}
+            MenuEntry::Separator | MenuEntry::Header { .. } => {}
         }
     }
     if has_icon && (has_checked || has_radio) {
@@ -506,7 +507,7 @@ pub(super) fn estimate_width(
                 };
                 leading_chrome + trailing_w + shown.chars().count() as f32 * char_w + cap_w
             }
-            MenuEntry::Separator => 0.0,
+            MenuEntry::Separator | MenuEntry::Header { .. } => 0.0,
         };
         if needed > w {
             w = needed;
@@ -540,7 +541,7 @@ pub(super) fn top_bar_total_height(top_actions: &[TopAction], metrics: MenuMetri
 pub(super) fn can_edit_entries(entries: &[MenuEntry]) -> bool {
     entries
         .iter()
-        .filter(|e| !matches!(e, MenuEntry::Separator))
+        .filter(|e| !matches!(e, MenuEntry::Separator | MenuEntry::Header { .. }))
         .count()
         >= 2
 }
@@ -638,7 +639,7 @@ pub(super) fn content_height_for_mode(
     let inner: f32 = if edit_mode {
         let count = entries
             .iter()
-            .filter(|e| !matches!(e, MenuEntry::Separator))
+            .filter(|e| !matches!(e, MenuEntry::Separator | MenuEntry::Header { .. }))
             .count();
         edit_list_height(count, metrics)
     } else {
@@ -646,6 +647,7 @@ pub(super) fn content_height_for_mode(
             .iter()
             .map(|e| match e {
                 MenuEntry::Separator => metrics.sep_height,
+                MenuEntry::Header { .. } => HEADER_HEIGHT,
                 MenuEntry::Item { .. } | MenuEntry::Submenu { .. } => metrics.row_height,
             })
             .sum();
@@ -729,6 +731,7 @@ pub(super) fn row_logical_y(
         }
         y += match entry {
             MenuEntry::Separator => metrics.sep_height,
+            MenuEntry::Header { .. } => HEADER_HEIGHT,
             MenuEntry::Item { .. } | MenuEntry::Submenu { .. } => metrics.row_height,
         };
         y += metrics.row_gap;
@@ -897,7 +900,7 @@ pub(super) fn first_selectable(items: &[MenuEntry]) -> Option<usize> {
 pub(super) fn entry_label(entry: &MenuEntry) -> Option<&str> {
     match entry {
         MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => Some(label.as_str()),
-        MenuEntry::Separator => None,
+        MenuEntry::Separator | MenuEntry::Header { .. } => None,
     }
 }
 
@@ -980,6 +983,15 @@ pub(super) fn normal_row_slots(
                         in_card = false;
                     }
                 }
+                MenuEntry::Header { .. } => {
+                    if !in_card {
+                        y += 1.0 + card_pad_y;
+                        in_card = true;
+                    } else {
+                        y += metrics.row_gap;
+                    }
+                    y += HEADER_HEIGHT;
+                }
                 MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
                     if !in_card {
                         y += 1.0 + card_pad_y;
@@ -1023,6 +1035,9 @@ pub(super) fn normal_row_slots(
         match entry {
             MenuEntry::Separator => {
                 y += metrics.sep_height;
+            }
+            MenuEntry::Header { .. } => {
+                y += HEADER_HEIGHT;
             }
             MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
                 slots.push(NormalRowSlot {

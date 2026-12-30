@@ -20,6 +20,7 @@ pub enum MenuIconKind {
     FolderArchive,
     FileArchive,
     Pin,
+    Unpin,
     Star,
     Wrench,
     FolderOpen,
@@ -100,7 +101,7 @@ macro_rules! solar_path_for_style {
 
 impl MenuIconKind {
     #[cfg(test)]
-    pub const ALL: [Self; 68] = [
+    pub const ALL: [Self; 69] = [
         Self::LayoutGrid,
         Self::ArrowUpDown,
         Self::ImagePlay,
@@ -116,6 +117,7 @@ impl MenuIconKind {
         Self::FolderArchive,
         Self::FileArchive,
         Self::Pin,
+        Self::Unpin,
         Self::Star,
         Self::Wrench,
         Self::FolderOpen,
@@ -189,6 +191,7 @@ impl MenuIconKind {
             "folder-archive" => Self::FolderArchive,
             "file-archive" => Self::FileArchive,
             "pin" => Self::Pin,
+            "unpin" => Self::Unpin,
             "star" => Self::Star,
             "wrench" => Self::Wrench,
             "folder-open" => Self::FolderOpen,
@@ -274,9 +277,11 @@ impl MenuIconKind {
             "send to" => Self::Forward,
             "compress to" => Self::FolderArchive,
             "pin to quick access"
-            | "unpin from quick access"
             | "pin to start"
-            | "unpin from start" => Self::Pin,
+            | "pin to taskbar" => Self::Pin,
+            "unpin from quick access"
+            | "unpin from start"
+            | "unpin from taskbar" => Self::Unpin,
             "add to favorites" | "remove from favorites" => Self::Star,
             "share" => Self::Share,
             "edit" => Self::Pencil,
@@ -325,7 +330,7 @@ impl MenuIconKind {
             Self::Forward => IconName::Forward,
             Self::FolderArchive => IconName::FolderArchive,
             Self::FileArchive => IconName::FileArchive,
-            Self::Pin => IconName::Pin,
+            Self::Pin | Self::Unpin => IconName::Pin,
             Self::Star => IconName::Star,
             Self::Wrench => IconName::Wrench,
             Self::FolderOpen => IconName::FolderOpen,
@@ -397,7 +402,7 @@ impl MenuIconKind {
             Self::Forward => solar_path_for_style!(style, "forward"),
             Self::FolderArchive => solar_path_for_style!(style, "folder-zip"),
             Self::FileArchive => solar_path_for_style!(style, "file-zip"),
-            Self::Pin => solar_path_for_style!(style, "pin"),
+            Self::Pin | Self::Unpin => solar_path_for_style!(style, "pin"),
             Self::Star => solar_path_for_style!(style, "star"),
             Self::Wrench => solar_path_for_style!(style, "wrench"),
             Self::FolderOpen => solar_path_for_style!(style, "folder-open"),
@@ -469,7 +474,7 @@ impl MenuIconKind {
             Self::Forward => "icons/pixelarticons/forward.svg",
             Self::FolderArchive => "icons/pixelarticons/archive.svg",
             Self::FileArchive => "icons/pixelarticons/archive.svg",
-            Self::Pin => "icons/pixelarticons/pin.svg",
+            Self::Pin | Self::Unpin => "icons/pixelarticons/pin.svg",
             Self::Star => "icons/pixelarticons/star.svg",
             Self::Wrench => "icons/pixelarticons/tools.svg",
             Self::FolderOpen => "icons/pixelarticons/folder.svg",
@@ -547,6 +552,7 @@ impl MenuIconKind {
             Self::Forward => "windows.sendto.svg",
             Self::FolderArchive | Self::FileArchive => "Windows.Zip.Action.svg",
             Self::Pin => "windows.pintohome.svg",
+            Self::Unpin => return None,
             Self::Star => "windows.pintohomefile.svg",
             Self::RunAsAdmin => "RunAsAdmin.svg",
             Self::Wrench => "windows.properties.svg",
@@ -599,6 +605,7 @@ impl MenuIconKind {
             Self::Forward => "\u{E724}",
             Self::FolderArchive | Self::FileArchive => "\u{F012}",
             Self::Pin => "\u{E718}",
+            Self::Unpin => "\u{E77A}",
             Self::Star => "\u{E734}",
             Self::Wrench => "\u{E90F}",
             Self::FolderOpen => "\u{E838}",

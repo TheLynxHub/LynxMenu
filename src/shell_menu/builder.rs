@@ -685,7 +685,7 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
             "cut" | "copy" | "paste" | "rename" | "delete" | "select" | "open" | "view"
                 | "sort by" | "properties"
         ),
-        MenuEntry::Separator => false,
+        MenuEntry::Separator | MenuEntry::Header { .. } => false,
     });
     if !has_shell_anchor || req.items.len() < 6 {
         return (req, None);
@@ -731,7 +731,7 @@ pub fn organize_classic_shell_menu(req: MenuRequest) -> (MenuRequest, Option<Vec
         }
         let label = match &entry {
             MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => label.as_str(),
-            MenuEntry::Separator => continue,
+            MenuEntry::Separator | MenuEntry::Header { .. } => continue,
         };
         let norm = normalize_label(label);
 

@@ -677,7 +677,7 @@ pub(super) fn with_mnemonic(mut entry: MenuEntry, ch: char) -> MenuEntry {
         MenuEntry::Item { mnemonic, .. } | MenuEntry::Submenu { mnemonic, .. } => {
             *mnemonic = Some(ch);
         }
-        MenuEntry::Separator => {}
+        MenuEntry::Separator | MenuEntry::Header { .. } => {}
     }
     entry
 }

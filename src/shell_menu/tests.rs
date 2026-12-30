@@ -69,6 +69,7 @@ fn builds_win11_desktop_file_and_folder_menus() {
         .map(|e| match e {
             MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => label.as_str(),
             MenuEntry::Separator => "---",
+            MenuEntry::Header { label } => label.as_str(),
         })
         .collect();
     assert_eq!(
@@ -117,6 +118,7 @@ fn builds_win11_desktop_file_and_folder_menus() {
         .map(|e| match e {
             MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => label.as_str(),
             MenuEntry::Separator => "---",
+            MenuEntry::Header { label } => label.as_str(),
         })
         .collect();
     assert_eq!(
@@ -1774,7 +1776,7 @@ fn desktop_file_and_folder_menus_localize_to_zh_cn() {
                 MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
                     Some(label.clone())
                 }
-                MenuEntry::Separator => None,
+                MenuEntry::Separator | MenuEntry::Header { .. } => None,
             })
             .collect()
     };

@@ -85,7 +85,7 @@ pub(crate) fn build_classic_entries(
                         norm == label_match
                             || (label_match == "undo" && crate::mui::is_undo_label(label))
                     }
-                    MenuEntry::Separator => false,
+                    MenuEntry::Separator | MenuEntry::Header { .. } => false,
                 }
         })
     };
@@ -132,7 +132,7 @@ pub(crate) fn build_classic_entries(
             MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
                 normalize_label(label)
             }
-            MenuEntry::Separator => String::new(),
+            MenuEntry::Separator | MenuEntry::Header { .. } => String::new(),
         };
         if is_bg && target.is_desktop {
             let verb = t.verb.as_deref().unwrap_or("");
@@ -386,6 +386,7 @@ pub(super) fn with_slot_defaults(
             }
         }
         MenuEntry::Separator => MenuEntry::Separator,
+        header @ MenuEntry::Header { .. } => header,
     }
 }
 
@@ -441,7 +442,7 @@ pub(crate) fn partition_ext_entries(target: &ExplorerTarget, tagged: Vec<TaggedE
                 mnemonic,
                 ..
             } => (label.as_str(), None, icon.clone(), *mnemonic),
-            MenuEntry::Separator => continue,
+            MenuEntry::Separator | MenuEntry::Header { .. } => continue,
         };
         let norm = normalize_label(label_str);
 

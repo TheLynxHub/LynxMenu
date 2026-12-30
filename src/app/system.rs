@@ -126,6 +126,7 @@ impl LynxMenuApp {
         self.animation_speed = self.config.animation_speed;
         self.edit_button_mode = self.config.edit_button_mode;
         self.taskbar_menus = self.config.taskbar_menus;
+        self.taskbar_app_menus = self.config.taskbar_app_menus;
         self.notification_center_menus = self.config.notification_center_menus;
         self.explorer_bar_menus = self.config.explorer_bar_menus;
         self.edit_box_menus = self.config.edit_box_menus;
@@ -155,6 +156,9 @@ impl LynxMenuApp {
         self.auto_download_updates = self.config.auto_download_updates;
         self.tray.update_status(self.installed, self.enabled);
         taskbar_menu::set_active(self.installed && self.enabled && self.taskbar_menus);
+        taskbar_menu::set_app_jumplist_active(
+            self.installed && self.enabled && self.taskbar_app_menus,
+        );
         taskbar_menu::set_notification_center_active(
             self.installed && self.enabled && self.notification_center_menus,
         );
@@ -393,6 +397,7 @@ impl LynxMenuApp {
                 self.enabled = true;
                 self.hook_error = None;
                 taskbar_menu::set_active(self.taskbar_menus);
+                taskbar_menu::set_app_jumplist_active(self.taskbar_app_menus);
                 taskbar_menu::set_notification_center_active(self.notification_center_menus);
                 taskbar_menu::set_explorer_bar_active(self.explorer_bar_menus);
                 self.tray.update_status(true, true);

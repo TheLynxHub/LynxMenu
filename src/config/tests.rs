@@ -295,6 +295,7 @@ fn item_order_reorders_preserves_separators_and_keeps_new_items_last() {
                     label.as_str()
                 }
                 MenuEntry::Separator => "---",
+                MenuEntry::Header { label } => label.as_str(),
             })
             .collect()
     }
@@ -521,7 +522,7 @@ fn menu_layout_moves_items_across_menus_and_creates_custom_submenus() {
             MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } => {
                 Some(label.as_str())
             }
-            MenuEntry::Separator => None,
+            MenuEntry::Separator | MenuEntry::Header { .. } => None,
         })
         .collect();
     // "Empty" hidden in normal mode; "7-Zip" promoted to root; "Properties" moved into "Tools".
@@ -757,6 +758,7 @@ fn hidden_items_filter_entries_submenus_and_tidy_separators() {
                     label.as_str()
                 }
                 MenuEntry::Separator => "---",
+                MenuEntry::Header { label } => label.as_str(),
             })
             .collect()
     }
@@ -870,6 +872,7 @@ fn item_attached_separators_and_empty_submenu_pruning() {
                     label.as_str()
                 }
                 MenuEntry::Separator => "---",
+                MenuEntry::Header { label } => label.as_str(),
             })
             .collect()
     }

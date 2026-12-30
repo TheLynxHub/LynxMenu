@@ -107,6 +107,7 @@ impl LynxMenuApp {
         if registry::set_enabled(next).is_ok() {
             self.enabled = next;
             taskbar_menu::set_active(self.installed && next && self.taskbar_menus);
+            taskbar_menu::set_app_jumplist_active(self.installed && next && self.taskbar_app_menus);
             taskbar_menu::set_notification_center_active(
                 self.installed && next && self.notification_center_menus,
             );
@@ -127,6 +128,14 @@ impl LynxMenuApp {
         self.config.taskbar_menus = next;
         let _ = self.config.save();
         taskbar_menu::set_active(self.installed && self.enabled && next);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_taskbar_app_menus(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.taskbar_app_menus = next;
+        self.config.taskbar_app_menus = next;
+        let _ = self.config.save();
+        taskbar_menu::set_app_jumplist_active(self.installed && self.enabled && next);
         cx.notify();
     }
 

@@ -196,6 +196,9 @@ pub enum MenuEntry {
         mnemonic: Option<char>,
     },
     Separator,
+    Header {
+        label: String,
+    },
 }
 
 /// Response sent from the GPUI app back to the hook DLL.
@@ -258,6 +261,7 @@ pub fn tidy_entries(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
                     out.push(MenuEntry::Separator);
                 }
             }
+            header @ MenuEntry::Header { .. } => out.push(header),
             MenuEntry::Submenu {
                 label,
                 disabled,

@@ -527,6 +527,8 @@ pub struct Config {
     pub animation_speed: AnimationSpeed,
     pub edit_button_mode: EditButtonMode,
     pub taskbar_menus: bool,
+    #[serde(default = "default_true")]
+    pub taskbar_app_menus: bool,
     #[serde(default)]
     pub notification_center_menus: bool,
     #[serde(default)]
@@ -576,6 +578,7 @@ impl Default for Config {
             animation_speed: AnimationSpeed::Snappy,
             edit_button_mode: EditButtonMode::HoldCtrl,
             taskbar_menus: true,
+            taskbar_app_menus: true,
             notification_center_menus: false,
             edit_box_menus: true,
             explorer_bar_menus: true,
@@ -805,6 +808,7 @@ impl Config {
         self.animation_speed = defaults.animation_speed;
         self.edit_button_mode = defaults.edit_button_mode;
         self.taskbar_menus = defaults.taskbar_menus;
+        self.taskbar_app_menus = defaults.taskbar_app_menus;
         self.notification_center_menus = defaults.notification_center_menus;
         self.edit_box_menus = defaults.edit_box_menus;
         self.explorer_bar_menus = defaults.explorer_bar_menus;

@@ -144,23 +144,25 @@ fn sidebar_search_matches_english_and_localized_queries() {
 #[test]
 fn general_surfaces_summary_tracks_active_and_enabled_counts() {
     let s = crate::i18n::Language::English.strings();
-    let (count, text) = super::general_surfaces_summary(true, true, false, true, true, false, s);
+    let (count, text) =
+        super::general_surfaces_summary(true, true, false, false, true, true, false, s);
     assert_eq!(count, 3);
     assert!(text.contains(s.surface_taskbar_title));
     assert!(!text.contains(s.surface_notif_title));
     assert!(text.contains(", "));
 
     let s_fa = crate::i18n::Language::Persian.strings();
-    let (_, fa_text) = super::general_surfaces_summary(true, true, false, true, false, true, s_fa);
+    let (_, fa_text) =
+        super::general_surfaces_summary(true, true, false, false, true, false, true, s_fa);
     assert!(fa_text.contains("، "));
 
     let (zero, none_text) =
-        super::general_surfaces_summary(true, false, false, false, false, false, s);
+        super::general_surfaces_summary(true, false, false, false, false, false, false, s);
     assert_eq!(zero, 0);
     assert_eq!(none_text, s.additional_surfaces_none);
 
     let (paused_count, paused_text) =
-        super::general_surfaces_summary(false, true, true, false, false, false, s);
+        super::general_surfaces_summary(false, true, false, true, false, false, false, s);
     assert_eq!(paused_count, 2);
     assert_eq!(paused_text, s.additional_surfaces_paused);
 }
