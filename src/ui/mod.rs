@@ -694,6 +694,7 @@ fn render_main_pane(
     };
     let s = app.language.strings();
     let rtl = app.is_rtl();
+    let content_max_w = app.settings_content_width.max_width_rems().map(rems);
 
     let header_action: Option<AnyElement> = match page {
         AppPage::System => Some(
@@ -874,7 +875,7 @@ fn render_main_pane(
                 .child(
                     h_flex()
                         .w_full()
-                        .max_w(rems(46.))
+                        .when_some(content_max_w, |el, w| el.max_w(w))
                         .justify_between()
                         .items_center()
                         .gap_4()
@@ -985,7 +986,7 @@ fn render_main_pane(
                         .child(h_flex().w_full().justify_center().child({
                             let page_container = v_flex()
                                 .w_full()
-                                .max_w(rems(46.))
+                                .when_some(content_max_w, |el, w| el.max_w(w))
                                 .px_6()
                                 .py_5()
                                 .gap_5()

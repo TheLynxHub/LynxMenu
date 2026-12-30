@@ -1060,6 +1060,22 @@ fn resolve_settings_window_size_clamps_and_round_trips() {
 }
 
 #[test]
+fn settings_content_width_defaults_and_roundtrips() {
+    let cfg: Config = serde_json::from_str("{}").unwrap();
+    assert_eq!(cfg.settings_content_width, SettingsContentWidth::Standard);
+    assert_eq!(SettingsContentWidth::Standard.max_width_rems(), Some(46.0));
+    assert_eq!(SettingsContentWidth::Full.max_width_rems(), None);
+
+    for width in SettingsContentWidth::ALL {
+        let mut cfg = Config::default();
+        cfg.settings_content_width = width;
+        let json = serde_json::to_string(&cfg).unwrap();
+        let decoded: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.settings_content_width, width);
+    }
+}
+
+#[test]
 fn export_and_import_roundtrip_and_rejects_invalid_files() {
     let path = temp_config_path("export_import");
     let mut cfg = Config::default();

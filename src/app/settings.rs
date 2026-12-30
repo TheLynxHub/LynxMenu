@@ -1251,6 +1251,17 @@ impl LynxMenuApp {
         cx.notify();
     }
 
+    pub(crate) fn set_settings_content_width(
+        &mut self,
+        width: config::SettingsContentWidth,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_content_width = width;
+        self.config.settings_content_width = width;
+        let _ = self.config.save();
+        cx.notify();
+    }
+
     pub(crate) fn toggle_quick_bar_icon_only(&mut self, next: bool, cx: &mut Context<Self>) {
         self.quick_bar_icon_only = next;
         self.config.quick_bar_icon_only = next;

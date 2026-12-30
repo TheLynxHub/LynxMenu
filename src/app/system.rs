@@ -113,6 +113,7 @@ impl LynxMenuApp {
         });
         self.window_opacity = self.config.window_opacity;
         self.menu_opacity = self.config.menu_opacity;
+        self.settings_content_width = self.config.settings_content_width;
         self.window_opacity_slider.update(cx, |slider, cx| {
             slider.set_value(f32::from(self.window_opacity), window, cx);
         });

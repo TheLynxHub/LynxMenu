@@ -781,10 +781,78 @@ pub(super) fn render_appearance_root(
         )
     };
 
+    let content_width_card = {
+        let width_value = match app.settings_content_width.max_width_rems() {
+            Some(r) => format!(
+                "{} px",
+                (r * crate::ui_tweaks::BASE_FONT_SIZE_PX).round() as u32
+            ),
+            None => s.content_width_full.to_string(),
+        };
+        let mut width_group =
+            HeroToggleButtonGroup::new("settings-content-width-group").full_width(true);
+        for (ix, &width) in crate::config::SettingsContentWidth::ALL.iter().enumerate() {
+            width_group = width_group.item(
+                HeroToggleButton::new(("content-width", ix), width.display_label(s))
+                    .selected(app.settings_content_width == width)
+                    .on_select(cx.listener(move |this, _, _, cx| {
+                        this.set_settings_content_width(width, cx);
+                    })),
+            );
+        }
+        HeroCard::new().surface_opacity(card_alpha).row(
+            v_flex()
+                .w_full()
+                .gap_3()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_3()
+                        .when(rtl, |this| this.flex_row_reverse())
+                        .child(setting_icon_badge(
+                            icons::solar_linear_icon("maximize"),
+                            false,
+                            theme,
+                        ))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_0p5()
+                                .when(rtl, |this| this.items_end().text_right())
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .text_color(hero.foreground)
+                                        .child(crate::i18n::rtl_text(s.content_width_title, rtl)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(hero.muted)
+                                        .child(crate::i18n::rtl_text(s.content_width_desc, rtl)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(hero.muted)
+                                .child(width_value),
+                        ),
+                )
+                .child(width_group),
+        )
+    };
+
     v_flex()
         .w_full()
         .gap_5()
         .child(color_theme_section)
+        .child(content_width_card)
         .child(menu_style_card)
         .child(settings_card(
             s.card_colors_glass,

@@ -552,6 +552,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) adapt_accent_picker: Entity<HeroColorPickerState>,
     pub(crate) window_opacity: u8,
     pub(crate) menu_opacity: u8,
+    pub(crate) settings_content_width: config::SettingsContentWidth,
     pub(crate) window_opacity_slider: Entity<SliderState>,
     pub(crate) menu_opacity_slider: Entity<SliderState>,
     pub(crate) menu_density: registry::MenuDensity,
@@ -656,6 +657,7 @@ impl LynxMenuApp {
         let adapt_accent_custom_color = config.adapt_accent_custom_color;
         let window_opacity = config.window_opacity.min(100);
         let menu_opacity = config.menu_opacity.min(100);
+        let settings_content_width = config.settings_content_width;
         let menu_density = config.menu_density;
         let quick_bar_icon_only = config.quick_bar_icon_only;
         let hotkey_hint_style = config.hotkey_hint_style;
@@ -1330,6 +1332,7 @@ impl LynxMenuApp {
             adapt_accent_picker,
             window_opacity,
             menu_opacity,
+            settings_content_width,
             window_opacity_slider,
             menu_opacity_slider,
             menu_density,

@@ -22,6 +22,49 @@ pub use layout::{SeparatorPlacement, apply_item_order, apply_menu_layout};
 /// Current on-disk `config.json` schema version.
 pub const CURRENT_VERSION: u32 = 1;
 
+/// Maximum width of the main content area on the right side of the Settings window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsContentWidth {
+    Narrow,
+    #[default]
+    Standard,
+    Wide,
+    ExtraWide,
+    Full,
+}
+
+impl SettingsContentWidth {
+    pub const ALL: [Self; 5] = [
+        Self::Narrow,
+        Self::Standard,
+        Self::Wide,
+        Self::ExtraWide,
+        Self::Full,
+    ];
+
+    /// Maximum content width in `rem` (`None` fills the entire pane).
+    pub const fn max_width_rems(self) -> Option<f32> {
+        match self {
+            Self::Narrow => Some(38.0),
+            Self::Standard => Some(46.0),
+            Self::Wide => Some(56.0),
+            Self::ExtraWide => Some(68.0),
+            Self::Full => None,
+        }
+    }
+
+    pub const fn display_label(self, s: &'static crate::i18n::Strings) -> &'static str {
+        match self {
+            Self::Narrow => s.content_width_narrow,
+            Self::Standard => s.content_width_standard,
+            Self::Wide => s.content_width_wide,
+            Self::ExtraWide => s.content_width_extra_wide,
+            Self::Full => s.content_width_full,
+        }
+    }
+}
+
 /// Default and minimum logical pixel dimensions for the Settings window.
 pub const DEFAULT_SETTINGS_WINDOW_SIZE: [u32; 2] = [880, 620];
 pub const MIN_SETTINGS_WINDOW_SIZE: [u32; 2] = [740, 520];
@@ -573,6 +616,8 @@ pub struct Config {
     pub adapt_accent_custom_color: Option<[u8; 3]>,
     pub window_opacity: u8,
     pub menu_opacity: u8,
+    #[serde(default)]
+    pub settings_content_width: SettingsContentWidth,
     pub menu_density: MenuDensity,
     pub quick_bar_icon_only: bool,
     pub hotkey_hint_style: HotkeyHintStyle,
@@ -638,6 +683,7 @@ impl Default for Config {
             adapt_accent_custom_color: None,
             window_opacity: 84,
             menu_opacity: 65,
+            settings_content_width: SettingsContentWidth::Standard,
             menu_density: MenuDensity::Standard,
             quick_bar_icon_only: false,
             hotkey_hint_style: HotkeyHintStyle::Underline,
@@ -875,6 +921,7 @@ impl Config {
         self.adapt_accent_custom_color = defaults.adapt_accent_custom_color;
         self.window_opacity = defaults.window_opacity;
         self.menu_opacity = defaults.menu_opacity;
+        self.settings_content_width = defaults.settings_content_width;
         self.menu_density = defaults.menu_density;
         self.quick_bar_icon_only = defaults.quick_bar_icon_only;
         self.hotkey_hint_style = defaults.hotkey_hint_style;
