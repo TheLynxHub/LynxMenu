@@ -23,6 +23,7 @@ mod shell_new;
 mod shell_send_to;
 mod shell_sources;
 mod taskbar_menu;
+mod taskbar_preview;
 mod tray;
 mod ui;
 mod ui_tweaks;

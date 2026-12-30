@@ -103,6 +103,13 @@ pub enum TaskbarEvent {
         explorer_bar: Option<ExplorerBarTarget>,
         app_target: Option<AppJumpListTarget>,
     },
+    HoverPreview {
+        target: AppJumpListTarget,
+        button_rect: (i32, i32, i32, i32),
+        taskbar_rect: (i32, i32, i32, i32),
+        edge: TaskbarEdge,
+    },
+    HidePreview,
     Dismiss,
 }
 
@@ -144,7 +151,7 @@ pub(super) struct NotificationSnapshot {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum TaskbarEdge {
+pub enum TaskbarEdge {
     #[default]
     Bottom,
     Top,
@@ -199,6 +206,13 @@ pub(super) struct TaskbarSnapshot {
 
 pub(super) static HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) static APP_JUMPLIST_ACTIVE: AtomicBool = AtomicBool::new(false);
+pub(super) static HOVER_PREVIEW_ACTIVE: AtomicBool = AtomicBool::new(false);
+pub(super) static HOVER_PREVIEW_DELAY_MS: AtomicU64 = AtomicU64::new(350);
+pub(super) static PREVIEW_VISIBLE: AtomicBool = AtomicBool::new(false);
+pub(super) static PREVIEW_SUPPRESS_FLYOUT: AtomicBool = AtomicBool::new(false);
+pub(super) static PREVIEW_SUPPRESS_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+pub(super) static PREVIEW_RECT: OnceLock<Mutex<Option<RECT>>> = OnceLock::new();
+pub(super) static HOVER_STATE: OnceLock<Mutex<HoverState>> = OnceLock::new();
 pub(super) static NC_HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) static EXPLORER_BAR_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) static POPUP_OPEN: AtomicBool = AtomicBool::new(false);
@@ -221,6 +235,36 @@ pub(super) static OPEN_APP_BTN_RECT: OnceLock<Mutex<Option<RECT>>> = OnceLock::n
 pub(super) fn open_app_btn_lock() -> &'static Mutex<Option<RECT>> {
     OPEN_APP_BTN_RECT.get_or_init(|| Mutex::new(None))
 }
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct HoverState {
+    /// Currently hovered running taskbar app button.
+    pub(super) pending: Option<PendingHover>,
+    /// Automation ID of the button whose preview is currently visible.
+    pub(super) shown_id: Option<String>,
+    /// Deadline (`GetTickCount64` ms) to emit `HoverPreview`.
+    pub(super) show_at_ms: Option<u64>,
+    /// Deadline (`GetTickCount64` ms) to emit `HidePreview`.
+    pub(super) hide_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PendingHover {
+    pub(super) target: AppJumpListTarget,
+    pub(super) button_rect: RECT,
+    pub(super) taskbar_rect: RECT,
+    pub(super) edge: TaskbarEdge,
+}
+
+pub(super) fn hover_state_lock() -> &'static Mutex<HoverState> {
+    HOVER_STATE.get_or_init(|| Mutex::new(HoverState::default()))
+}
+
+pub(super) fn preview_rect_lock() -> &'static Mutex<Option<RECT>> {
+    PREVIEW_RECT.get_or_init(|| Mutex::new(None))
+}
+
+pub(super) const PREVIEW_HIDE_GRACE_MS: u64 = 240;
 
 pub(super) static WINX_HELD: AtomicBool = AtomicBool::new(false);
 pub(super) static WINX_SWALLOW_UP: AtomicBool = AtomicBool::new(false);
@@ -389,9 +433,78 @@ pub fn set_explorer_bar_active(active: bool) {
     }
 }
 
+pub fn set_hover_preview_active(active: bool) {
+    HOVER_PREVIEW_ACTIVE.store(active, Ordering::Release);
+    if active {
+        TB_REFRESH_PENDING.store(true, Ordering::Release);
+        if let Some(tx) = UIA_WAKE_TX.get() {
+            let _ = tx.try_send(());
+        }
+    } else {
+        clear_hover_and_restore_flyout(true);
+    }
+}
+
+pub fn set_hover_preview_delay_ms(delay_ms: u64) {
+    HOVER_PREVIEW_DELAY_MS.store(delay_ms.clamp(50, 2000), Ordering::Release);
+}
+
+pub fn set_preview_bounds(rect: Option<(i32, i32, i32, i32)>) {
+    PREVIEW_VISIBLE.store(rect.is_some(), Ordering::Release);
+    if let Ok(mut guard) = preview_rect_lock().try_lock() {
+        *guard = rect.map(|(left, top, right, bottom)| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        });
+    }
+    if rect.is_none() {
+        PREVIEW_SUPPRESS_FLYOUT.store(false, Ordering::Release);
+        // Never call SW_SHOWNA on normal preview hide: Windows may still have stale content
+        // mounted in TaskbarExtendedUIFlyout, which flashes behind our preview as it closes.
+        if let Ok(mut st) = hover_state_lock().try_lock() {
+            st.shown_id = None;
+            st.hide_at_ms = None;
+        }
+    }
+}
+
+pub(super) fn clear_hover_and_restore_flyout(force_show_native: bool) {
+    let was_visible = PREVIEW_VISIBLE.swap(false, Ordering::AcqRel);
+    PREVIEW_SUPPRESS_FLYOUT.store(false, Ordering::Release);
+    if force_show_native {
+        PREVIEW_SUPPRESS_UNTIL_MS.store(0, Ordering::Release);
+    } else {
+        // Keep blocking delayed native hover timers briefly while the cursor leaves the taskbar.
+        let until = unsafe { GetTickCount64() }.saturating_add(1200);
+        PREVIEW_SUPPRESS_UNTIL_MS.store(until, Ordering::Release);
+    }
+    if let Ok(mut guard) = preview_rect_lock().try_lock() {
+        *guard = None;
+    }
+    if let Ok(mut st) = hover_state_lock().try_lock() {
+        st.pending = None;
+        st.shown_id = None;
+        st.show_at_ms = None;
+        st.hide_at_ms = None;
+    }
+    if force_show_native {
+        maybe_restore_flyout();
+    } else {
+        HIDDEN_THUMB_FLYOUT.store(0, Ordering::Release);
+    }
+    if was_visible && let Some(tx) = EVENT_TX.get() {
+        let _ = tx.try_send(TaskbarEvent::HidePreview);
+    }
+}
+
 /// Wakes the UIA thread to re-scan taskbar button positions (e.g. after Explorer restarts).
 pub fn refresh() {
-    if HOOK_ACTIVE.load(Ordering::Acquire) || APP_JUMPLIST_ACTIVE.load(Ordering::Acquire) {
+    if HOOK_ACTIVE.load(Ordering::Acquire)
+        || APP_JUMPLIST_ACTIVE.load(Ordering::Acquire)
+        || HOVER_PREVIEW_ACTIVE.load(Ordering::Acquire)
+    {
         TB_REFRESH_PENDING.store(true, Ordering::Release);
         if let Some(tx) = UIA_WAKE_TX.get() {
             let _ = tx.try_send(());
@@ -417,10 +530,7 @@ pub(super) fn is_taskbar_hover_flyout_hwnd(hwnd: HWND) -> bool {
     String::from_utf16_lossy(&buf[..len]) == "TaskbarExtendedUIFlyout"
 }
 
-/// Suppresses and hides Windows 11's band-7 taskbar hover thumbnail preview while a LynxMenu
-/// taskbar menu is open (including when Windows fires its delayed hover timer after right-click).
-pub(super) fn hide_taskbar_hover_flyout() {
-    SUPPRESS_THUMB_FLYOUT.store(true, Ordering::Release);
+pub(super) fn suppress_flyout_now() {
     let cls = wide_null("XamlExplorerHostIslandWindow");
     let title = wide_null("TaskbarExtendedUIFlyout");
     if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR(title.as_ptr())) }
@@ -436,10 +546,16 @@ pub(super) fn hide_taskbar_hover_flyout() {
     }
 }
 
-pub(super) fn restore_taskbar_hover_flyout() {
-    SUPPRESS_THUMB_FLYOUT.store(false, Ordering::Release);
-    if let Ok(mut guard) = open_app_btn_lock().try_lock() {
-        *guard = None;
+pub(super) fn hide_taskbar_hover_flyout() {
+    SUPPRESS_THUMB_FLYOUT.store(true, Ordering::Release);
+    suppress_flyout_now();
+}
+
+pub(super) fn maybe_restore_flyout() {
+    if SUPPRESS_THUMB_FLYOUT.load(Ordering::Acquire)
+        || PREVIEW_SUPPRESS_FLYOUT.load(Ordering::Acquire)
+    {
+        return;
     }
     let raw = HIDDEN_THUMB_FLYOUT.swap(0, Ordering::AcqRel);
     if raw != 0 {
@@ -451,6 +567,14 @@ pub(super) fn restore_taskbar_hover_flyout() {
             )
         };
     }
+}
+
+pub(super) fn restore_taskbar_hover_flyout() {
+    SUPPRESS_THUMB_FLYOUT.store(false, Ordering::Release);
+    if let Ok(mut guard) = open_app_btn_lock().try_lock() {
+        *guard = None;
+    }
+    maybe_restore_flyout();
 }
 
 pub fn set_popup_open(open: bool) {
@@ -479,6 +603,8 @@ pub(super) fn point_is_over_own_process(pt: POINT) -> bool {
 pub fn start(
     initial_active: bool,
     initial_app_jumplist_active: bool,
+    initial_hover_preview_active: bool,
+    initial_hover_preview_delay_ms: u64,
     initial_nc_active: bool,
     initial_explorer_bar_active: bool,
 ) -> async_channel::Receiver<TaskbarEvent> {
@@ -486,6 +612,8 @@ pub fn start(
     let _ = EVENT_TX.set(tx);
     HOOK_ACTIVE.store(initial_active, Ordering::Release);
     APP_JUMPLIST_ACTIVE.store(initial_app_jumplist_active, Ordering::Release);
+    HOVER_PREVIEW_ACTIVE.store(initial_hover_preview_active, Ordering::Release);
+    HOVER_PREVIEW_DELAY_MS.store(initial_hover_preview_delay_ms.clamp(50, 2000), Ordering::Release);
     NC_HOOK_ACTIVE.store(initial_nc_active, Ordering::Release);
     EXPLORER_BAR_ACTIVE.store(initial_explorer_bar_active, Ordering::Release);
 
@@ -513,6 +641,10 @@ mod tests;
 
 use hooks::*;
 pub use jumplist::{AppJumpListTarget, build_app_jumplist_request};
+pub(crate) use jumplist::{
+    PROP_AUMID, hicon_to_ico, process_image_path, read_window_prop_atom,
+    strip_taskbar_button_suffix,
+};
 use menus::*;
 use uia::*;
 

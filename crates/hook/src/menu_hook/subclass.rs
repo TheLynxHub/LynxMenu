@@ -10,11 +10,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
-    GetParent, GetPropW, GetSystemMenu, GetWindowRect, GetWindowThreadProcessId, HTCAPTION,
-    HTSYSMENU, PostMessageW, RegisterWindowMessageW, RemovePropW, SC_KEYMENU, SC_MOUSEMENU,
-    SetPropW, WM_CONTEXTMENU, WM_NCDESTROY, WM_NCHITTEST, WM_RBUTTONDOWN, WM_SYSCOMMAND,
-    WindowFromPoint,
+    EnumChildWindows, FindWindowW, GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos,
+    GetForegroundWindow, GetParent, GetPropW, GetSystemMenu, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, HTCAPTION, HTSYSMENU, PostMessageW, RegisterWindowMessageW,
+    RemovePropW, SC_KEYMENU, SC_MOUSEMENU, SWP_HIDEWINDOW, SWP_SHOWWINDOW, SetPropW,
+    WINDOWPOS, WM_CONTEXTMENU, WM_NCDESTROY, WM_NCHITTEST, WM_RBUTTONDOWN, WM_SYSCOMMAND,
+    WM_WINDOWPOSCHANGING, WindowFromPoint,
 };
 use windows::core::{BOOL as CoreBOOL, PCWSTR, w};
 
@@ -26,6 +27,7 @@ static FALLBACK_MSG_ID: AtomicU32 = AtomicU32::new(0);
 const DEFVIEW_SUBCLASS_ID: usize = 0x5243_4C4B;
 const CABINET_SUBCLASS_ID: usize = 0x5243_4C4C;
 const VIEW_SUBCLASS_ID: usize = 0x5243_4C4D;
+const FLYOUT_SUBCLASS_ID: usize = 0x5243_4C4E;
 const MK_CONTROL_FLAG: usize = 0x0008;
 /// Undocumented Win32 message posted by `ExplorerFrame.dll` / `FileExplorerExtensions.dll`
 /// to `CabinetWClass` to open the title-bar system menu without calling `TrackPopupMenuEx`.
@@ -260,11 +262,75 @@ pub fn ensure_sysmenu_subclassed(hint: Option<HWND>) {
     ));
 }
 
-/// Attaches subclasses to `hwnd` (`CabinetWClass` + any `SHELLDLL_DefView` children on this thread).
+/// Idempotently subclasses Windows 11's `TaskbarExtendedUIFlyout` inside `explorer.exe` so
+/// `WM_WINDOWPOSCHANGING` strips `SWP_SHOWWINDOW` before a single native preview frame can flash.
+pub fn ensure_flyout_subclassed(hint: Option<HWND>) {
+    if !crate::is_explorer() {
+        return;
+    }
+    let flyout = hint.filter(|&h| is_taskbar_flyout_hwnd(h)).or_else(|| {
+        unsafe { FindWindowW(w!("XamlExplorerHostIslandWindow"), w!("TaskbarExtendedUIFlyout")) }
+            .ok()
+            .filter(|h| !h.is_invalid())
+    });
+    let Some(flyout) = flyout else {
+        return;
+    };
+    let tid = unsafe { GetWindowThreadProcessId(flyout, None) };
+    if tid == 0 || tid != unsafe { GetCurrentThreadId() } {
+        return;
+    }
+    let ok = unsafe { SetWindowSubclass(flyout, Some(flyout_subclass_proc), FLYOUT_SUBCLASS_ID, 0) }
+        .as_bool();
+    trace(&format!(
+        "ensure_flyout_subclassed hwnd=0x{:X} ok={ok}",
+        flyout.0 as usize
+    ));
+}
+
+fn is_taskbar_flyout_hwnd(hwnd: HWND) -> bool {
+    if hwnd.is_invalid() || window_class_name(hwnd) != "XamlExplorerHostIslandWindow" {
+        return false;
+    }
+    let mut buf = [0u16; 64];
+    let len = unsafe { GetWindowTextW(hwnd, &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..len.min(buf.len())]) == "TaskbarExtendedUIFlyout"
+}
+
+unsafe extern "system" fn flyout_subclass_proc(
+    hwnd: HWND,
+    umsg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    uid_subclass: usize,
+    _dw_ref_data: usize,
+) -> LRESULT {
+    if umsg == WM_NCDESTROY {
+        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(flyout_subclass_proc), uid_subclass) };
+        return unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) };
+    }
+    if umsg == WM_WINDOWPOSCHANGING && lparam.0 != 0 {
+        let suppress = std::panic::catch_unwind(|| crate::should_suppress_hover_flyout())
+            .unwrap_or(false);
+        if suppress {
+            let wp = unsafe { &mut *(lparam.0 as *mut WINDOWPOS) };
+            if (wp.flags.0 & SWP_SHOWWINDOW.0) != 0 {
+                wp.flags.0 &= !SWP_SHOWWINDOW.0;
+                wp.flags.0 |= SWP_HIDEWINDOW.0;
+                return LRESULT(0);
+            }
+        }
+    }
+    unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
+}
+
+/// Attaches subclasses to `hwnd` (`CabinetWClass` + any `SHELLDLL_DefView` children on this thread,
+/// plus Windows 11's `TaskbarExtendedUIFlyout` when present on this thread).
 pub fn subclass_explorer_window(hwnd: HWND) {
     if hwnd.is_invalid() {
         return;
     }
+    ensure_flyout_subclassed(Some(hwnd));
     ensure_sysmenu_subclassed(Some(hwnd));
     ensure_defview_subclassed(Some(hwnd));
 

@@ -11,12 +11,12 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, EnumChildWindows, EnumWindows,
-    GA_ROOT, GetAncestor, GetClassNameW, GetMessageW, GetWindowThreadProcessId, HOOKPROC,
-    IsWindow, MSG, OBJID_WINDOW, PostThreadMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_CALLWNDPROC,
-    WINEVENT_OUTOFCONTEXT, WM_APP, WM_NULL,
+    FindWindowW, GA_ROOT, GetAncestor, GetClassNameW, GetMessageW, GetWindowTextW,
+    GetWindowThreadProcessId, HOOKPROC, IsWindow, MSG, OBJID_WINDOW, PostThreadMessageW,
+    SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, WH_CALLWNDPROC, WINEVENT_OUTOFCONTEXT, WM_APP, WM_NULL,
 };
-use windows::core::{BOOL, PCWSTR, PWSTR, s};
+use windows::core::{BOOL, PCWSTR, PWSTR, s, w};
 
 use crate::registry;
 
@@ -116,6 +116,13 @@ fn scan_and_attach() {
         BOOL(1)
     }
     let _ = unsafe { EnumWindows(Some(enum_cb), LPARAM(0)) };
+    // EnumWindows skips elevated band-7 windows like TaskbarExtendedUIFlyout; look it up directly.
+    if let Ok(flyout) =
+        unsafe { FindWindowW(w!("XamlExplorerHostIslandWindow"), w!("TaskbarExtendedUIFlyout")) }
+        && !flyout.is_invalid()
+    {
+        attach_if_explorer(flyout);
+    }
 }
 
 fn window_class_name(hwnd: HWND) -> String {
@@ -196,6 +203,7 @@ fn attach_if_explorer(hwnd: HWND) {
             | "WorkerW"
             | "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"
+            | "XamlExplorerHostIslandWindow"
             | "#32770"
     ) {
         return;
@@ -216,7 +224,13 @@ fn attach_if_explorer(hwnd: HWND) {
                     | "Progman"
                     | "Shell_TrayWnd"
                     | "Shell_SecondaryTrayWnd"
-            ) || (class == "WorkerW" && has_defview_child(hwnd));
+            ) || (class == "WorkerW" && has_defview_child(hwnd))
+                || (class == "XamlExplorerHostIslandWindow" && {
+                    let mut buf = [0u16; 64];
+                    let len = unsafe { GetWindowTextW(hwnd, &mut buf) } as usize;
+                    String::from_utf16_lossy(&buf[..len.min(buf.len())])
+                        == "TaskbarExtendedUIFlyout"
+                });
             if !ok {
                 return;
             }

@@ -348,6 +348,7 @@ pub(crate) fn search_settings_entries(query: &str, lang: Language) -> Vec<Search
             &[
                 s.surface_taskbar_title,
                 s.surface_taskbar_apps_title,
+                s.surface_taskbar_preview_title,
                 s.surface_notif_title,
                 s.surface_edit_box_title,
                 s.surface_explorer_bar_title,

@@ -78,7 +78,10 @@ use layout::*;
 use render::*;
 use theme::*;
 use win32::*;
-pub(crate) use win32::{configure_floating_transparent_hwnd, disable_accent_blur, keep_backdrop_active, set_cloaked};
+pub(crate) use win32::{
+    apply_dwm_theme, configure_floating_transparent_hwnd, configure_persistent_dwm,
+    disable_accent_blur, keep_backdrop_active, nc_frame_size, set_cloaked,
+};
 pub use layout::PopupWindow;
 pub(crate) use layout::monitor_bounds_and_scale;
 

@@ -1,21 +1,26 @@
 use super::*;
+use crate::config;
 
 pub(super) fn general_surfaces_summary(
     active: bool,
     taskbar: bool,
     taskbar_apps: bool,
+    taskbar_preview: bool,
     notif: bool,
     edit_box: bool,
     explorer_bar: bool,
     rtl: bool,
     s: &'static Strings,
 ) -> (usize, String) {
-    let mut names = Vec::with_capacity(5);
+    let mut names = Vec::with_capacity(6);
     if taskbar {
         names.push(s.surface_taskbar_title);
     }
     if taskbar_apps {
         names.push(s.surface_taskbar_apps_title);
+    }
+    if taskbar_preview {
+        names.push(s.surface_taskbar_preview_title);
     }
     if notif {
         names.push(s.surface_notif_title);
@@ -49,6 +54,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
         active,
         app.taskbar_menus,
         app.taskbar_app_menus,
+        app.taskbar_hover_preview,
         app.notification_center_menus,
         app.edit_box_menus,
         app.explorer_bar_menus,
@@ -134,6 +140,271 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                 }))
                 .into_any_element(),
         ),
+        v_flex()
+            .w_full()
+            .child(sub_surface_row(
+                "gallery-wide",
+                s.surface_taskbar_preview_title,
+                s.replace_taskbar_preview_desc,
+                HeroSwitch::new("taskbar-hover-preview")
+                    .sm()
+                    .checked(app.taskbar_hover_preview)
+                    .disabled(!active)
+                    .on_change(cx.listener(|this, next, _, cx| {
+                        this.toggle_taskbar_hover_preview(*next, cx);
+                    }))
+                    .into_any_element(),
+            ))
+            .when(active && app.taskbar_hover_preview, |d| {
+                let option_row = |title: &'static str, control: AnyElement| {
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .gap_3()
+                        .py_2()
+                        .when(rtl, |r| r.flex_row_reverse())
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_medium()
+                                .text_color(hero.foreground.opacity(0.88))
+                                .child(crate::i18n::rtl_text(title, rtl)),
+                        )
+                        .child(control)
+                };
+                d.child(
+                    v_flex()
+                        .w_full()
+                        .when(!rtl, |p| p.pl(px(26.)))
+                        .when(rtl, |p| p.pr(px(26.)))
+                        .pb_2p5()
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .px_3()
+                                .py_0p5()
+                                .rounded(hero.radius.xl)
+                                .bg(hero.default.opacity(if theme.is_dark() { 0.34 } else { 0.45 }))
+                                .border_1()
+                                .border_color(hero.separator.opacity(0.50))
+                                .child(option_row(
+                                    s.preview_layout_title,
+                                    HeroToggleButtonGroup::new("preview-layout-group")
+                                        .sm()
+                                        .item(
+                                            HeroToggleButton::new(
+                                                "prev-layout-auto",
+                                                s.preview_layout_auto,
+                                            )
+                                            .selected(
+                                                app.taskbar_preview_layout
+                                                    == config::TaskbarPreviewLayout::Auto,
+                                            )
+                                            .on_select(cx.listener(|this, _, _, cx| {
+                                                this.set_taskbar_preview_layout(
+                                                    config::TaskbarPreviewLayout::Auto,
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                        .item(
+                                            HeroToggleButton::new(
+                                                "prev-layout-cards",
+                                                s.preview_layout_cards,
+                                            )
+                                            .selected(
+                                                app.taskbar_preview_layout
+                                                    == config::TaskbarPreviewLayout::Cards,
+                                            )
+                                            .on_select(cx.listener(|this, _, _, cx| {
+                                                this.set_taskbar_preview_layout(
+                                                    config::TaskbarPreviewLayout::Cards,
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                        .item(
+                                            HeroToggleButton::new(
+                                                "prev-layout-list",
+                                                s.preview_layout_list,
+                                            )
+                                            .selected(
+                                                app.taskbar_preview_layout
+                                                    == config::TaskbarPreviewLayout::List,
+                                            )
+                                            .on_select(cx.listener(|this, _, _, cx| {
+                                                this.set_taskbar_preview_layout(
+                                                    config::TaskbarPreviewLayout::List,
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                        .into_any_element(),
+                                ))
+                                .child(HeroSeparator::horizontal().opacity(0.45))
+                                .child(option_row(
+                                    s.preview_size_title,
+                                    HeroToggleButtonGroup::new("preview-size-group")
+                                        .sm()
+                                        .item(
+                                            HeroToggleButton::new(
+                                                "prev-size-default",
+                                                s.preview_size_windows_default,
+                                            )
+                                            .selected(
+                                                app.taskbar_preview_size
+                                                    == config::TaskbarPreviewSize::WindowsDefault,
+                                            )
+                                            .on_select(cx.listener(|this, _, _, cx| {
+                                                this.set_taskbar_preview_size(
+                                                    config::TaskbarPreviewSize::WindowsDefault,
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                        .item(
+                                            HeroToggleButton::new(
+                                                "prev-size-medium",
+                                                s.preview_size_medium,
+                                            )
+                                            .selected(
+                                                app.taskbar_preview_size
+                                                    == config::TaskbarPreviewSize::Medium,
+                                            )
+                                            .on_select(cx.listener(|this, _, _, cx| {
+                                                this.set_taskbar_preview_size(
+                                                    config::TaskbarPreviewSize::Medium,
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                        .item(
+                                            HeroToggleButton::new(
+                                                "prev-size-large",
+                                                s.preview_size_large,
+                                            )
+                                            .selected(
+                                                app.taskbar_preview_size
+                                                    == config::TaskbarPreviewSize::Large,
+                                            )
+                                            .on_select(cx.listener(|this, _, _, cx| {
+                                                this.set_taskbar_preview_size(
+                                                    config::TaskbarPreviewSize::Large,
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                        .item(
+                                            HeroToggleButton::new(
+                                                "prev-size-xl",
+                                                s.preview_size_xl,
+                                            )
+                                            .selected(
+                                                app.taskbar_preview_size
+                                                    == config::TaskbarPreviewSize::ExtraLarge,
+                                            )
+                                            .on_select(cx.listener(|this, _, _, cx| {
+                                                this.set_taskbar_preview_size(
+                                                    config::TaskbarPreviewSize::ExtraLarge,
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                        .into_any_element(),
+                                ))
+                                .child(HeroSeparator::horizontal().opacity(0.45))
+                                .child(option_row(
+                                    s.preview_delay_title,
+                                    HeroToggleButtonGroup::new("preview-delay-group")
+                                        .sm()
+                                        .item(
+                                            HeroToggleButton::new(
+                                                "prev-delay-fast",
+                                                s.preview_delay_fast,
+                                            )
+                                            .selected(
+                                                app.taskbar_preview_delay
+                                                    == config::TaskbarPreviewDelay::Fast,
+                                            )
+                                            .on_select(cx.listener(|this, _, _, cx| {
+                                                this.set_taskbar_preview_delay(
+                                                    config::TaskbarPreviewDelay::Fast,
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                        .item(
+                                            HeroToggleButton::new(
+                                                "prev-delay-normal",
+                                                s.preview_delay_normal,
+                                            )
+                                            .selected(
+                                                app.taskbar_preview_delay
+                                                    == config::TaskbarPreviewDelay::Normal,
+                                            )
+                                            .on_select(cx.listener(|this, _, _, cx| {
+                                                this.set_taskbar_preview_delay(
+                                                    config::TaskbarPreviewDelay::Normal,
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                        .item(
+                                            HeroToggleButton::new(
+                                                "prev-delay-slow",
+                                                s.preview_delay_slow,
+                                            )
+                                            .selected(
+                                                app.taskbar_preview_delay
+                                                    == config::TaskbarPreviewDelay::Slow,
+                                            )
+                                            .on_select(cx.listener(|this, _, _, cx| {
+                                                this.set_taskbar_preview_delay(
+                                                    config::TaskbarPreviewDelay::Slow,
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                        .into_any_element(),
+                                ))
+                                .child(HeroSeparator::horizontal().opacity(0.45))
+                                .child(option_row(
+                                    s.preview_media_title,
+                                    HeroSwitch::new("taskbar-preview-media")
+                                        .sm()
+                                        .checked(app.taskbar_preview_media)
+                                        .on_change(cx.listener(|this, next, _, cx| {
+                                            this.toggle_taskbar_preview_media(*next, cx);
+                                        }))
+                                        .into_any_element(),
+                                ))
+                                .child(HeroSeparator::horizontal().opacity(0.45))
+                                .child(option_row(
+                                    s.preview_pin_button_title,
+                                    HeroSwitch::new("taskbar-preview-pin")
+                                        .sm()
+                                        .checked(app.taskbar_preview_pin_button)
+                                        .on_change(cx.listener(|this, next, _, cx| {
+                                            this.toggle_taskbar_preview_pin_button(*next, cx);
+                                        }))
+                                        .into_any_element(),
+                                ))
+                                .child(HeroSeparator::horizontal().opacity(0.45))
+                                .child(option_row(
+                                    s.preview_animate_title,
+                                    HeroSwitch::new("taskbar-preview-animate")
+                                        .sm()
+                                        .checked(app.taskbar_preview_animate)
+                                        .on_change(cx.listener(|this, next, _, cx| {
+                                            this.toggle_taskbar_preview_animate(*next, cx);
+                                        }))
+                                        .into_any_element(),
+                                )),
+                        ),
+                )
+            })
+            .into_any_element(),
         sub_surface_row(
             "bell",
             s.surface_notif_title,
@@ -215,7 +486,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
             HeroDisclosure::new("general-additional-surfaces")
                 .expanded(app.general_surfaces_expanded)
                 .accessibility_label(s.additional_surfaces_title)
-                .trailing_meta(format!("{enabled_surfaces} / 4"))
+                .trailing_meta(format!("{enabled_surfaces} / 6"))
                 .rounded_bottom(px(crate::ui_tweaks::SETTINGS_CARD_RADIUS_PX))
                 .on_toggle(cx.listener(|this, next, _, cx| {
                     this.toggle_general_surfaces_expanded(*next, cx);

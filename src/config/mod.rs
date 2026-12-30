@@ -314,6 +314,59 @@ pub enum CopyPathFormat {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum TaskbarPreviewLayout {
+    /// Cards when few windows are open, switching to a compact vertical list above 6 windows.
+    #[default]
+    Auto,
+    Cards,
+    List,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskbarPreviewSize {
+    /// Exact Windows 11 taskbar thumbnail box (`200 × 120` max, `112` min width).
+    #[default]
+    #[serde(alias = "compact")]
+    WindowsDefault,
+    Medium,
+    Large,
+    ExtraLarge,
+}
+
+impl TaskbarPreviewSize {
+    /// `(min_width, max_width, max_height)` thumbnail bounds in logical px.
+    pub const fn thumb_bounds(self) -> (f32, f32, f32) {
+        match self {
+            Self::WindowsDefault => (112.0, 200.0, 120.0),
+            Self::Medium => (160.0, 276.0, 160.0),
+            Self::Large => (200.0, 344.0, 200.0),
+            Self::ExtraLarge => (240.0, 420.0, 244.0),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskbarPreviewDelay {
+    Fast,
+    #[default]
+    Normal,
+    Slow,
+}
+
+impl TaskbarPreviewDelay {
+    pub const fn millis(self) -> u64 {
+        match self {
+            Self::Fast => 150,
+            Self::Normal => 350,
+            Self::Slow => 600,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SelectMenuStyle {
     #[default]
     Submenu,
@@ -530,6 +583,20 @@ pub struct Config {
     #[serde(default = "default_true")]
     pub taskbar_app_menus: bool,
     #[serde(default)]
+    pub taskbar_hover_preview: bool,
+    #[serde(default)]
+    pub taskbar_preview_layout: TaskbarPreviewLayout,
+    #[serde(default)]
+    pub taskbar_preview_size: TaskbarPreviewSize,
+    #[serde(default)]
+    pub taskbar_preview_delay: TaskbarPreviewDelay,
+    #[serde(default = "default_true")]
+    pub taskbar_preview_media: bool,
+    #[serde(default = "default_true")]
+    pub taskbar_preview_pin_button: bool,
+    #[serde(default = "default_true")]
+    pub taskbar_preview_animate: bool,
+    #[serde(default)]
     pub notification_center_menus: bool,
     #[serde(default)]
     pub edit_box_menus: bool,
@@ -579,6 +646,13 @@ impl Default for Config {
             edit_button_mode: EditButtonMode::HoldCtrl,
             taskbar_menus: true,
             taskbar_app_menus: true,
+            taskbar_hover_preview: false,
+            taskbar_preview_layout: TaskbarPreviewLayout::Auto,
+            taskbar_preview_size: TaskbarPreviewSize::WindowsDefault,
+            taskbar_preview_delay: TaskbarPreviewDelay::Normal,
+            taskbar_preview_media: true,
+            taskbar_preview_pin_button: true,
+            taskbar_preview_animate: true,
             notification_center_menus: false,
             edit_box_menus: true,
             explorer_bar_menus: true,

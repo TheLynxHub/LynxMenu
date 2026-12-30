@@ -17,10 +17,27 @@ pub(super) fn uia_loop(rx: std::sync::mpsc::Receiver<()>) {
         let _ = refresh_explorer_bar_snapshot(automation.as_ref());
     }
 
-    while rx.recv().is_ok() {
+    loop {
+        let next_timeout = process_hover_deadlines();
+        let recv_res = match next_timeout {
+            Some(dur) => match rx.recv_timeout(dur) {
+                Ok(()) => Ok(true),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(false),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(()),
+            },
+            None => rx.recv().map(|()| true).map_err(|_| ()),
+        };
+        let Ok(woken) = recv_res else {
+            break;
+        };
+        let _ = process_hover_deadlines();
+        if !woken {
+            continue;
+        }
         while rx.try_recv().is_ok() {}
-        let tb_active =
-            HOOK_ACTIVE.load(Ordering::Acquire) || APP_JUMPLIST_ACTIVE.load(Ordering::Acquire);
+        let tb_active = HOOK_ACTIVE.load(Ordering::Acquire)
+            || APP_JUMPLIST_ACTIVE.load(Ordering::Acquire)
+            || HOVER_PREVIEW_ACTIVE.load(Ordering::Acquire);
         let nc_active = NC_HOOK_ACTIVE.load(Ordering::Acquire);
         let eb_active = EXPLORER_BAR_ACTIVE.load(Ordering::Acquire);
         if !tb_active && !nc_active && !eb_active {
@@ -29,7 +46,7 @@ pub(super) fn uia_loop(rx: std::sync::mpsc::Receiver<()>) {
         let nc_pending = NC_REFRESH_PENDING.swap(false, Ordering::AcqRel);
         let eb_pending = EXPLORER_BAR_REFRESH_PENDING.swap(false, Ordering::AcqRel);
         let tb_pending =
-            TB_REFRESH_PENDING.swap(false, Ordering::AcqRel) || (!nc_pending && !eb_pending);
+            TB_REFRESH_PENDING.swap(false, Ordering::AcqRel);
         if nc_pending && nc_active {
             if NC_SETTLE_REFRESH.swap(false, Ordering::AcqRel) {
                 std::thread::sleep(std::time::Duration::from_millis(260));
@@ -49,11 +66,12 @@ pub(super) fn uia_loop(rx: std::sync::mpsc::Receiver<()>) {
         if eb_pending && eb_active {
             let _ = refresh_explorer_bar_snapshot(automation.as_ref());
         }
-            if tb_pending && tb_active && !refresh_snapshot(automation.as_ref()) {
+        if tb_pending && tb_active && !refresh_snapshot(automation.as_ref()) {
             for _ in 0..3 {
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 if (!HOOK_ACTIVE.load(Ordering::Acquire)
-                    && !APP_JUMPLIST_ACTIVE.load(Ordering::Acquire))
+                    && !APP_JUMPLIST_ACTIVE.load(Ordering::Acquire)
+                    && !HOVER_PREVIEW_ACTIVE.load(Ordering::Acquire))
                     || refresh_snapshot(automation.as_ref())
                 {
                     break;
@@ -66,6 +84,59 @@ pub(super) fn uia_loop(rx: std::sync::mpsc::Receiver<()>) {
     if com_ok {
         unsafe { CoUninitialize() };
     }
+}
+
+fn process_hover_deadlines() -> Option<std::time::Duration> {
+    if !HOVER_PREVIEW_ACTIVE.load(Ordering::Acquire) {
+        return None;
+    }
+    let now = unsafe { GetTickCount64() };
+    let mut emit_show: Option<PendingHover> = None;
+    let mut emit_hide = false;
+    let mut soonest: Option<u64> = None;
+
+    if let Ok(mut st) = hover_state_lock().lock() {
+        if let Some(show_at) = st.show_at_ms {
+            if now >= show_at {
+                st.show_at_ms = None;
+                if let Some(p) = st.pending.take() {
+                    st.shown_id = Some(p.target.automation_id.clone());
+                    st.hide_at_ms = None;
+                    emit_show = Some(p);
+                }
+            } else {
+                soonest = Some(show_at);
+            }
+        }
+        if let Some(hide_at) = st.hide_at_ms {
+            if now >= hide_at {
+                st.hide_at_ms = None;
+                st.shown_id = None;
+                emit_hide = true;
+            } else {
+                soonest = Some(soonest.map_or(hide_at, |s| s.min(hide_at)));
+            }
+        }
+    }
+
+    if let Some(p) = emit_show {
+        if !POPUP_OPEN.load(Ordering::Acquire) && !ctrl_bypass_active() {
+            PREVIEW_SUPPRESS_FLYOUT.store(true, Ordering::Release);
+            suppress_flyout_now();
+            if let Some(tx) = EVENT_TX.get() {
+                let _ = tx.try_send(TaskbarEvent::HoverPreview {
+                    target: p.target,
+                    button_rect: rect_tuple(p.button_rect),
+                    taskbar_rect: rect_tuple(p.taskbar_rect),
+                    edge: p.edge,
+                });
+            }
+        }
+    } else if emit_hide {
+        clear_hover_and_restore_flyout(false);
+    }
+
+    soonest.map(|dl| std::time::Duration::from_millis(dl.saturating_sub(now).max(10)))
 }
 
 pub(super) fn find_notification_center_hwnd() -> Option<HWND> {

@@ -108,6 +108,9 @@ impl LynxMenuApp {
             self.enabled = next;
             taskbar_menu::set_active(self.installed && next && self.taskbar_menus);
             taskbar_menu::set_app_jumplist_active(self.installed && next && self.taskbar_app_menus);
+            taskbar_menu::set_hover_preview_active(
+                self.installed && next && self.taskbar_hover_preview,
+            );
             taskbar_menu::set_notification_center_active(
                 self.installed && next && self.notification_center_menus,
             );
@@ -136,6 +139,96 @@ impl LynxMenuApp {
         self.config.taskbar_app_menus = next;
         let _ = self.config.save();
         taskbar_menu::set_app_jumplist_active(self.installed && self.enabled && next);
+        cx.notify();
+    }
+
+    pub(super) fn sync_preview_options(&self, cx: &mut App) {
+        if let Some(preview) = self.preview_window.as_ref() {
+            taskbar_preview::set_options(
+                preview,
+                taskbar_preview::PreviewOptions {
+                    layout: self.taskbar_preview_layout,
+                    size: self.taskbar_preview_size,
+                    show_media: self.taskbar_preview_media,
+                    show_pin_button: self.taskbar_preview_pin_button,
+                    animate_transition: self.taskbar_preview_animate,
+                },
+                cx,
+            );
+        }
+    }
+
+    pub(crate) fn toggle_taskbar_hover_preview(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.taskbar_hover_preview = next;
+        self.config.taskbar_hover_preview = next;
+        let _ = self.config.save();
+        let _ = registry::sync_taskbar_hover_preview(next);
+        taskbar_menu::set_hover_preview_active(self.installed && self.enabled && next);
+        if next {
+            explorer_attach::poke();
+        } else if let Some(preview) = self.preview_window.as_ref() {
+            taskbar_preview::hide(preview, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_taskbar_preview_layout(
+        &mut self,
+        layout: config::TaskbarPreviewLayout,
+        cx: &mut Context<Self>,
+    ) {
+        self.taskbar_preview_layout = layout;
+        self.config.taskbar_preview_layout = layout;
+        let _ = self.config.save();
+        self.sync_preview_options(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_taskbar_preview_size(
+        &mut self,
+        size: config::TaskbarPreviewSize,
+        cx: &mut Context<Self>,
+    ) {
+        self.taskbar_preview_size = size;
+        self.config.taskbar_preview_size = size;
+        let _ = self.config.save();
+        self.sync_preview_options(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_taskbar_preview_delay(
+        &mut self,
+        delay: config::TaskbarPreviewDelay,
+        cx: &mut Context<Self>,
+    ) {
+        self.taskbar_preview_delay = delay;
+        self.config.taskbar_preview_delay = delay;
+        let _ = self.config.save();
+        taskbar_menu::set_hover_preview_delay_ms(delay.millis());
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_taskbar_preview_media(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.taskbar_preview_media = next;
+        self.config.taskbar_preview_media = next;
+        let _ = self.config.save();
+        self.sync_preview_options(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_taskbar_preview_pin_button(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.taskbar_preview_pin_button = next;
+        self.config.taskbar_preview_pin_button = next;
+        let _ = self.config.save();
+        self.sync_preview_options(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_taskbar_preview_animate(&mut self, next: bool, cx: &mut Context<Self>) {
+        self.taskbar_preview_animate = next;
+        self.config.taskbar_preview_animate = next;
+        let _ = self.config.save();
+        self.sync_preview_options(cx);
         cx.notify();
     }
 

@@ -13,7 +13,7 @@ pub(super) fn extract_hwnd_raw(window: &Window) -> isize {
 /// Configures 8px Windows 11 rounded corners, disables DWM's slow ~150ms open/close fade, and
 /// swaps GPUI's plain accent blur for the real Win11 menu material (`DWMSBT_TRANSIENTWINDOW`):
 /// only it has Acrylic's luminosity/saturation layer, which `SrcOver` tints can't reproduce.
-pub(super) fn configure_persistent_dwm(hwnd: HWND) {
+pub(crate) fn configure_persistent_dwm(hwnd: HWND) {
     let corner = crate::ui_tweaks::POPUP_WINDOW_ROUNDING.dwm_preference();
     let disable_transitions = BOOL(1);
     let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW;
@@ -135,7 +135,7 @@ pub(super) fn hsla_to_colorref(color: Hsla) -> u32 {
     r | (g << 8) | (b << 16)
 }
 
-pub(super) fn nc_frame_size(hwnd: HWND) -> (i32, i32) {
+pub(crate) fn nc_frame_size(hwnd: HWND) -> (i32, i32) {
     let mut wr = RECT::default();
     let mut cr = RECT::default();
     if unsafe { GetWindowRect(hwnd, &raw mut wr).is_ok() && GetClientRect(hwnd, &raw mut cr).is_ok() }
@@ -155,7 +155,7 @@ pub(crate) fn configure_floating_transparent_hwnd(hwnd: HWND) {
     apply_dwm_theme(hwnd, false, crate::config::MenuTheme::Minimalist);
 }
 
-pub(super) fn apply_dwm_theme(hwnd: HWND, is_dark: bool, menu_theme: crate::config::MenuTheme) {
+pub(crate) fn apply_dwm_theme(hwnd: HWND, is_dark: bool, menu_theme: crate::config::MenuTheme) {
     let use_dark = BOOL::from(is_dark);
     let is_transparent = menu_theme.uses_transparent_canvas();
     let backdrop: DWM_SYSTEMBACKDROP_TYPE = if is_transparent {

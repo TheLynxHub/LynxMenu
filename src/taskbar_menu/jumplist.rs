@@ -49,7 +49,7 @@ const CLSID_SHELL_LINK: [u8; 16] = [
 ];
 
 // `System.AppUserModel.*` window property names (stored by Windows as global atoms).
-const PROP_AUMID: &str = "{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3} 5";
+pub(crate) const PROP_AUMID: &str = "{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3} 5";
 const PROP_RELAUNCH_DISPLAY: &str = "{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3} 4";
 const PROP_RELAUNCH_ICON: &str = "{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3} 3";
 const PROP_RELAUNCH_CMD: &str = "{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3} 2";
@@ -866,7 +866,7 @@ fn load_jump_list_sections(hash: &str) -> Vec<JumpListSection> {
     sections
 }
 
-fn read_window_prop_atom(hwnd: HWND, prop_name: &str) -> Option<String> {
+pub(crate) fn read_window_prop_atom(hwnd: HWND, prop_name: &str) -> Option<String> {
     let name_w = wide_null(prop_name);
     let data = unsafe { GetPropW(hwnd, PCWSTR(name_w.as_ptr())) };
     if data.is_invalid() || data.0.is_null() {
@@ -881,7 +881,7 @@ fn read_window_prop_atom(hwnd: HWND, prop_name: &str) -> Option<String> {
     (n > 0).then(|| String::from_utf16_lossy(&buf[..n]))
 }
 
-fn process_image_path(pid: u32) -> Option<String> {
+pub(crate) fn process_image_path(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
     }
@@ -1102,7 +1102,7 @@ fn find_matching_pinned(
         .cloned()
 }
 
-pub(super) fn strip_taskbar_button_suffix(raw: &str) -> String {
+pub(crate) fn strip_taskbar_button_suffix(raw: &str) -> String {
     let mut s = raw.trim();
     for suffix in [" - pinned", " pinned"] {
         if let Some(rest) = s.strip_suffix(suffix) {
@@ -1645,7 +1645,7 @@ fn extract_icon_ico(path: &str, index: i32) -> Option<Vec<u8>> {
     ico
 }
 
-fn hicon_to_ico(hicon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Option<Vec<u8>> {
+pub(crate) fn hicon_to_ico(hicon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Option<Vec<u8>> {
     let mut ii = ICONINFO::default();
     unsafe { GetIconInfo(hicon, &raw mut ii) }.ok()?;
     let hbm_color = ii.hbmColor;

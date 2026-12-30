@@ -127,6 +127,13 @@ impl LynxMenuApp {
         self.edit_button_mode = self.config.edit_button_mode;
         self.taskbar_menus = self.config.taskbar_menus;
         self.taskbar_app_menus = self.config.taskbar_app_menus;
+        self.taskbar_hover_preview = self.config.taskbar_hover_preview;
+        self.taskbar_preview_layout = self.config.taskbar_preview_layout;
+        self.taskbar_preview_size = self.config.taskbar_preview_size;
+        self.taskbar_preview_delay = self.config.taskbar_preview_delay;
+        self.taskbar_preview_media = self.config.taskbar_preview_media;
+        self.taskbar_preview_pin_button = self.config.taskbar_preview_pin_button;
+        self.taskbar_preview_animate = self.config.taskbar_preview_animate;
         self.notification_center_menus = self.config.notification_center_menus;
         self.explorer_bar_menus = self.config.explorer_bar_menus;
         self.edit_box_menus = self.config.edit_box_menus;
@@ -159,6 +166,12 @@ impl LynxMenuApp {
         taskbar_menu::set_app_jumplist_active(
             self.installed && self.enabled && self.taskbar_app_menus,
         );
+        taskbar_menu::set_hover_preview_active(
+            self.installed && self.enabled && self.taskbar_hover_preview,
+        );
+        let _ = registry::sync_taskbar_hover_preview(self.taskbar_hover_preview);
+        taskbar_menu::set_hover_preview_delay_ms(self.taskbar_preview_delay.millis());
+        self.sync_preview_options(cx);
         taskbar_menu::set_notification_center_active(
             self.installed && self.enabled && self.notification_center_menus,
         );
@@ -398,6 +411,8 @@ impl LynxMenuApp {
                 self.hook_error = None;
                 taskbar_menu::set_active(self.taskbar_menus);
                 taskbar_menu::set_app_jumplist_active(self.taskbar_app_menus);
+                taskbar_menu::set_hover_preview_active(self.taskbar_hover_preview);
+                let _ = registry::sync_taskbar_hover_preview(self.taskbar_hover_preview);
                 taskbar_menu::set_notification_center_active(self.notification_center_menus);
                 taskbar_menu::set_explorer_bar_active(self.explorer_bar_menus);
                 self.tray.update_status(true, true);

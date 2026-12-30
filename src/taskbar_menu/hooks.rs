@@ -135,8 +135,9 @@ unsafe extern "system" fn foreground_event_proc(
     if event != EVENT_SYSTEM_FOREGROUND || id_object != OBJID_WINDOW.0 {
         return;
     }
-    let tb_active =
-        HOOK_ACTIVE.load(Ordering::Acquire) || APP_JUMPLIST_ACTIVE.load(Ordering::Acquire);
+    let tb_active = HOOK_ACTIVE.load(Ordering::Acquire)
+        || APP_JUMPLIST_ACTIVE.load(Ordering::Acquire)
+        || HOVER_PREVIEW_ACTIVE.load(Ordering::Acquire);
     let nc_active = NC_HOOK_ACTIVE.load(Ordering::Acquire);
     let eb_active = EXPLORER_BAR_ACTIVE.load(Ordering::Acquire);
     if !tb_active && !nc_active && !eb_active {
@@ -171,7 +172,11 @@ unsafe extern "system" fn object_show_event_proc(
     _thread_id: u32,
     _event_time: u32,
 ) {
-    if !SUPPRESS_THUMB_FLYOUT.load(Ordering::Acquire) {
+    let suppressing_preview = PREVIEW_SUPPRESS_FLYOUT.load(Ordering::Acquire)
+        || (HOVER_PREVIEW_ACTIVE.load(Ordering::Acquire)
+            && !ctrl_bypass_active()
+            && unsafe { GetTickCount64() } < PREVIEW_SUPPRESS_UNTIL_MS.load(Ordering::Acquire));
+    if !SUPPRESS_THUMB_FLYOUT.load(Ordering::Acquire) && !suppressing_preview {
         return;
     }
     if event != windows::Win32::UI::WindowsAndMessaging::EVENT_OBJECT_SHOW
@@ -308,12 +313,17 @@ unsafe extern "system" fn keyboard_ll_proc(
 }
 
 unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    let tb_active =
-        HOOK_ACTIVE.load(Ordering::Acquire) || APP_JUMPLIST_ACTIVE.load(Ordering::Acquire);
+    let tb_active = HOOK_ACTIVE.load(Ordering::Acquire)
+        || APP_JUMPLIST_ACTIVE.load(Ordering::Acquire)
+        || HOVER_PREVIEW_ACTIVE.load(Ordering::Acquire);
+    let hover_active = HOVER_PREVIEW_ACTIVE.load(Ordering::Acquire);
     let nc_active = NC_HOOK_ACTIVE.load(Ordering::Acquire);
     let eb_active = EXPLORER_BAR_ACTIVE.load(Ordering::Acquire);
     let global_dismiss = GLOBAL_DISMISS_ACTIVE.load(Ordering::Acquire);
-    if code >= 0 && lparam.0 != 0 && (tb_active || nc_active || eb_active || global_dismiss) {
+    if code >= 0
+        && lparam.0 != 0
+        && (tb_active || nc_active || eb_active || global_dismiss)
+    {
         let msg = wparam.0 as u32;
         let mouse = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
         let injected = (mouse.flags & LLMHF_INJECTED) != 0;
@@ -328,6 +338,9 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
         }
 
         if msg == WM_MOUSEMOVE {
+            if hover_active {
+                handle_hover_preview_move(mouse.pt);
+            }
             if POPUP_OPEN.load(Ordering::Acquire)
                 && SUPPRESS_THUMB_FLYOUT.load(Ordering::Acquire)
                 && let Ok(mut open_btn) = open_app_btn_lock().try_lock()
@@ -398,6 +411,9 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 let _ = tx.try_send(());
             }
         } else if !injected && msg == WM_RBUTTONDOWN {
+            if hover_active {
+                clear_hover_and_restore_flyout(false);
+            }
             if !ctrl_bypass_active()
                 && let Some(click) = (tb_active.then(|| classify_taskbar_click(mouse.pt)).flatten())
                     .or_else(|| nc_active.then(|| classify_notification_click(mouse.pt)).flatten())
@@ -442,6 +458,16 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 return LRESULT(1);
             }
         } else if !injected && (msg == WM_LBUTTONDOWN || msg == WM_MBUTTONDOWN) {
+            if hover_active {
+                let over_preview = preview_rect_lock()
+                    .try_lock()
+                    .ok()
+                    .and_then(|g| *g)
+                    .is_some_and(|r| rect_contains(r, mouse.pt));
+                if !over_preview {
+                    clear_hover_and_restore_flyout(false);
+                }
+            }
             if let Ok(mut pending) = pending_lock().try_lock() {
                 *pending = None;
             }
@@ -481,6 +507,101 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+pub(super) fn handle_hover_preview_move(pt: POINT) {
+    let dragging = (unsafe {
+        windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(i32::from(
+            windows::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON.0,
+        ))
+    }) < 0;
+    if dragging || ctrl_bypass_active() {
+        clear_hover_and_restore_flyout(true);
+        return;
+    }
+    if POPUP_OPEN.load(Ordering::Acquire) {
+        clear_hover_and_restore_flyout(false);
+        return;
+    }
+
+    let over_preview = preview_rect_lock()
+        .try_lock()
+        .ok()
+        .and_then(|g| *g)
+        .is_some_and(|r| rect_contains(r, pt));
+    if over_preview {
+        if let Ok(mut st) = hover_state_lock().try_lock() {
+            st.hide_at_ms = None;
+        }
+        return;
+    }
+
+    let hit_btn = snapshot_lock().try_lock().ok().and_then(|guard| {
+        let tb = guard.taskbars.iter().find(|tb| rect_contains(tb.rect, pt))?;
+        let btn = tb
+            .app_buttons
+            .iter()
+            .find(|b| rect_contains(b.rect, pt) && b.automation_id.starts_with("Window: 0x"))?;
+        Some(PendingHover {
+            target: AppJumpListTarget {
+                automation_id: btn.automation_id.clone(),
+                display_name: btn.display_name.clone(),
+            },
+            button_rect: btn.rect,
+            taskbar_rect: tb.rect,
+            edge: tb.edge,
+        })
+    });
+
+    let now = unsafe { GetTickCount64() };
+    let mut wake = false;
+    if let Some(hit) = hit_btn {
+        // Keep native Windows flyout suppressed immediately while hovering a running button.
+        PREVIEW_SUPPRESS_FLYOUT.store(true, Ordering::Release);
+        PREVIEW_SUPPRESS_UNTIL_MS.store(
+            unsafe { GetTickCount64() }.saturating_add(1200),
+            Ordering::Release,
+        );
+        suppress_flyout_now();
+
+        let is_visible = PREVIEW_VISIBLE.load(Ordering::Acquire);
+        if let Ok(mut st) = hover_state_lock().try_lock() {
+            st.hide_at_ms = None;
+            let same_shown = st.shown_id.as_deref() == Some(hit.target.automation_id.as_str());
+            let same_pending = st
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.target.automation_id == hit.target.automation_id);
+            if is_visible && same_shown {
+                st.show_at_ms = None;
+            } else if is_visible && !same_shown {
+                // Instant switch when moving between running taskbar buttons while preview is open.
+                st.pending = Some(hit);
+                st.show_at_ms = Some(now);
+                wake = true;
+            } else if !same_pending {
+                let delay = HOVER_PREVIEW_DELAY_MS.load(Ordering::Acquire);
+                st.pending = Some(hit);
+                st.show_at_ms = Some(now + delay);
+                wake = true;
+            }
+        }
+    } else if let Ok(mut st) = hover_state_lock().try_lock() {
+        st.pending = None;
+        st.show_at_ms = None;
+        if PREVIEW_VISIBLE.load(Ordering::Acquire) {
+            if st.hide_at_ms.is_none() {
+                st.hide_at_ms = Some(now + PREVIEW_HIDE_GRACE_MS);
+                wake = true;
+            }
+        } else if PREVIEW_SUPPRESS_FLYOUT.swap(false, Ordering::AcqRel) {
+            PREVIEW_SUPPRESS_UNTIL_MS.store(now.saturating_add(1200), Ordering::Release);
+            HIDDEN_THUMB_FLYOUT.store(0, Ordering::Release);
+        }
+    }
+    if wake && let Some(tx) = UIA_WAKE_TX.get() {
+        let _ = tx.try_send(());
+    }
 }
 
 pub(super) fn classify_taskbar_click(pt: POINT) -> Option<PendingClick> {

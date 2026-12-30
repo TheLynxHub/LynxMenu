@@ -367,12 +367,36 @@ impl LynxMenuApp {
     }
 
     pub(super) fn handle_taskbar_event(&mut self, event: taskbar_menu::TaskbarEvent, cx: &mut Context<Self>) {
-        let Some(handle) = self.popup_window.clone() else {
-            return;
-        };
-        let (kind, notification, explorer_bar, request) = match event {
+        let (handle, kind, notification, explorer_bar, request) = match event {
             taskbar_menu::TaskbarEvent::Dismiss => {
-                popup_menu::dismiss_popup(&handle, cx);
+                if let Some(handle) = self.popup_window.as_ref() {
+                    popup_menu::dismiss_popup(handle, cx);
+                }
+                return;
+            }
+            taskbar_menu::TaskbarEvent::HidePreview => {
+                if let Some(preview) = self.preview_window.as_ref() {
+                    taskbar_preview::hide(preview, cx);
+                }
+                return;
+            }
+            taskbar_menu::TaskbarEvent::HoverPreview {
+                target,
+                button_rect,
+                taskbar_rect,
+                edge,
+            } => {
+                if let Some(preview) = self.preview_window.as_ref() {
+                    taskbar_preview::show_for_target(
+                        preview,
+                        target,
+                        button_rect,
+                        taskbar_rect,
+                        edge,
+                        self.taskbar_preview_media,
+                        cx,
+                    );
+                }
                 return;
             }
             taskbar_menu::TaskbarEvent::Menu {
@@ -384,6 +408,12 @@ impl LynxMenuApp {
                 explorer_bar,
                 app_target,
             } => {
+                if let Some(preview) = self.preview_window.as_ref() {
+                    taskbar_preview::hide(preview, cx);
+                }
+                let Some(handle) = self.popup_window.clone() else {
+                    return;
+                };
                 if kind == taskbar_menu::TaskbarMenuKind::AppJumpList {
                     let Some(target) = app_target else {
                         return;
@@ -426,7 +456,7 @@ impl LynxMenuApp {
                     notification.as_ref(),
                     explorer_bar.as_ref(),
                 );
-                (kind, notification, explorer_bar, req)
+                (handle, kind, notification, explorer_bar, req)
             }
         };
 

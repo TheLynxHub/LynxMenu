@@ -34,7 +34,8 @@ use crate::heroui::{
 use crate::{
     config, explorer_attach, ext_prompt, fonts, hash_toast, heroui, i18n, icons, installer,
     pipe_server, popup_menu, registry, shell_go_to, shell_host, shell_menu, shell_menu_cache,
-    shell_new, shell_send_to, shell_sources, taskbar_menu, tray, ui, ui_tweaks, updater,
+    shell_new, shell_send_to, shell_sources, taskbar_menu, taskbar_preview, tray, ui, ui_tweaks,
+    updater,
 };
 
 mod dispatch;
@@ -508,6 +509,13 @@ pub(crate) struct LynxMenuApp {
     pub(crate) enabled: bool,
     pub(crate) taskbar_menus: bool,
     pub(crate) taskbar_app_menus: bool,
+    pub(crate) taskbar_hover_preview: bool,
+    pub(crate) taskbar_preview_layout: config::TaskbarPreviewLayout,
+    pub(crate) taskbar_preview_size: config::TaskbarPreviewSize,
+    pub(crate) taskbar_preview_delay: config::TaskbarPreviewDelay,
+    pub(crate) taskbar_preview_media: bool,
+    pub(crate) taskbar_preview_pin_button: bool,
+    pub(crate) taskbar_preview_animate: bool,
     pub(crate) notification_center_menus: bool,
     pub(crate) explorer_bar_menus: bool,
     pub(crate) edit_box_menus: bool,
@@ -584,6 +592,7 @@ pub(crate) struct LynxMenuApp {
     pub(crate) hook_error: Option<String>,
     pub(crate) restarting_explorer: bool,
     pub(crate) popup_window: Option<popup_menu::PopupWindow>,
+    pub(crate) preview_window: Option<taskbar_preview::PreviewWindow>,
     pub(super) shell_backend: Arc<shell_menu::ShellBackend>,
     pub(super) _appearance_sub: Subscription,
     pub(super) _activation_sub: Subscription,
@@ -627,6 +636,13 @@ impl LynxMenuApp {
         let enabled = registry::is_enabled();
         let taskbar_menus = config.taskbar_menus;
         let taskbar_app_menus = config.taskbar_app_menus;
+        let taskbar_hover_preview = config.taskbar_hover_preview;
+        let taskbar_preview_layout = config.taskbar_preview_layout;
+        let taskbar_preview_size = config.taskbar_preview_size;
+        let taskbar_preview_delay = config.taskbar_preview_delay;
+        let taskbar_preview_media = config.taskbar_preview_media;
+        let taskbar_preview_pin_button = config.taskbar_preview_pin_button;
+        let taskbar_preview_animate = config.taskbar_preview_animate;
         let notification_center_menus = config.notification_center_menus;
         let explorer_bar_menus = config.explorer_bar_menus;
         let edit_box_menus = config.edit_box_menus;
@@ -726,11 +742,31 @@ impl LynxMenuApp {
         });
 
         explorer_attach::start_watcher();
+        let _ = registry::sync_taskbar_hover_preview(taskbar_hover_preview);
         let taskbar_rx = taskbar_menu::start(
             installed && enabled && taskbar_menus,
             installed && enabled && taskbar_app_menus,
+            installed && enabled && taskbar_hover_preview,
+            taskbar_preview_delay.millis(),
             installed && enabled && notification_center_menus,
             installed && enabled && explorer_bar_menus,
+        );
+        let initial_preview_opts = taskbar_preview::PreviewOptions {
+            layout: taskbar_preview_layout,
+            size: taskbar_preview_size,
+            show_media: taskbar_preview_media,
+            show_pin_button: taskbar_preview_pin_button,
+            animate_transition: taskbar_preview_animate,
+        };
+        let weak_prev = cx.weak_entity();
+        taskbar_preview::warm_up_preview(
+            move |preview, cx| {
+                taskbar_preview::set_options(&preview, initial_preview_opts, cx);
+                let _ = weak_prev.update(cx, |app, _| {
+                    app.preview_window = Some(preview);
+                });
+            },
+            cx,
         );
 
         let initial_profile = config.active_menu_profile();
@@ -1251,6 +1287,13 @@ impl LynxMenuApp {
             enabled,
             taskbar_menus,
             taskbar_app_menus,
+            taskbar_hover_preview,
+            taskbar_preview_layout,
+            taskbar_preview_size,
+            taskbar_preview_delay,
+            taskbar_preview_media,
+            taskbar_preview_pin_button,
+            taskbar_preview_animate,
             notification_center_menus,
             explorer_bar_menus,
             edit_box_menus,
@@ -1327,6 +1370,7 @@ impl LynxMenuApp {
             hook_error: None,
             restarting_explorer: false,
             popup_window: None,
+            preview_window: None,
             shell_backend,
             _appearance_sub: appearance_sub,
             _activation_sub: activation_sub,

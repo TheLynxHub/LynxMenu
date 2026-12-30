@@ -26,6 +26,8 @@ pub const REG_MENU_DENSITY_VALUE: &str = "MenuDensity";
 pub const REG_TASKBAR_MENU_VALUE: &str = "TaskbarMenu";
 /// Optional DWORD (`1`) under `HKCU\Software\LynxMenu` to replace Explorer inline Edit / Search box menus (default `0`).
 pub const REG_EDIT_BOX_MENU_VALUE: &str = "EditBoxMenus";
+/// Optional DWORD (`1`) under `HKCU\Software\LynxMenu` to suppress Windows' native taskbar hover flyout while LynxMenu's preview is active (default `0`).
+pub const REG_TASKBAR_HOVER_PREVIEW_VALUE: &str = "TaskbarHoverPreview";
 /// Optional DWORD (`1`) under `HKCU\Software\LynxMenu` to enable per-click hook trace logging.
 pub const REG_DEBUG_LOG_VALUE: &str = "DebugLog";
 /// Optional DWORD under `HKCU\Software\LynxMenu` for launching LynxMenu on Windows sign-in (default `1`).
