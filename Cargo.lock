@@ -4149,7 +4149,7 @@ dependencies = [
 
 [[package]]
 name = "lynx-menu"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-channel",
  "gpui-kit",
@@ -4165,7 +4165,7 @@ dependencies = [
 
 [[package]]
 name = "lynxmenu-badges"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4173,7 +4173,7 @@ dependencies = [
 
 [[package]]
 name = "lynxmenu-hook"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "lynxmenu-protocol",
  "serde_json",
@@ -4183,7 +4183,7 @@ dependencies = [
 
 [[package]]
 name = "lynxmenu-protocol"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4191,7 +4191,7 @@ dependencies = [
 
 [[package]]
 name = "lynxmenu-setup"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "lzma-rust2",
  "winresource",
