@@ -900,4 +900,5 @@ pub(in crate::i18n) const FR: Strings = Strings {
     inst_task_remove_reg: "Suppression de l'enregistrement Windows",
     inst_task_remove_data: "Suppression des paramètres enregistrés",
     inst_dll_locked_note: "Un fichier est utilisé par l'Explorateur et sera mis à jour après son redémarrage.",
+    modified_from_default: "Modifié par rapport à la valeur par défaut",
 };

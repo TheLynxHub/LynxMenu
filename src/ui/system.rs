@@ -218,6 +218,7 @@ pub(super) fn render_system_root(
             s.card_cache,
             s.sys_cache_nav_desc,
             Some(trailing),
+            None,
             true,
             false,
             true,
@@ -260,6 +261,7 @@ pub(super) fn render_system_root(
             s.section_diagnostics,
             s.sys_diagnostics_nav_desc,
             Some(trailing),
+            None,
             false,
             true,
             true,
@@ -464,6 +466,7 @@ pub(super) fn render_system_root(
         rtl,
     );
 
+    let d = default_cfg();
     let troubleshooting_card = section_block(
         s.card_troubleshooting,
         HeroCard::new()
@@ -473,6 +476,7 @@ pub(super) fn render_system_root(
                     "programming",
                     s.trace_logging_title,
                     s.trace_logging_desc,
+                    Some(mod_dot("mod-debug-logging", app.debug_logging != d.debug_logging, s)),
                     HeroSwitch::new("debug-logging")
                         .checked(app.debug_logging)
                         .on_change(cx.listener(|this, next, _, cx| {
@@ -488,6 +492,7 @@ pub(super) fn render_system_root(
                     false,
                     s.hook_log_file_title,
                     log_summary,
+                    None,
                     h_flex()
                         .gap_2()
                         .when(rtl, |this| this.flex_row_reverse())
@@ -520,6 +525,7 @@ pub(super) fn render_system_root(
                     "export",
                     s.settings_backup_title,
                     s.settings_backup_desc,
+                    None,
                     h_flex()
                         .gap_2()
                         .when(rtl, |this| this.flex_row_reverse())
@@ -554,6 +560,7 @@ pub(super) fn render_system_root(
                     "undo-left-round",
                     s.reset_prefs_title,
                     s.reset_prefs_desc,
+                    None,
                     HeroButton::new("reset-preferences")
                         .outline()
                         .sm()

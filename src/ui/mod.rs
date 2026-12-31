@@ -23,7 +23,7 @@ use crate::heroui::{
     HeroAlert, HeroAlertDialog, HeroBadge, HeroBadgeAnchor, HeroBadgeColor, HeroBreadcrumbItem, HeroBreadcrumbs, HeroButton, HeroCard, HeroCheckbox, HeroCheckboxCard,
     HeroCheckboxGroup, HeroChip, HeroChipColor, HeroChipVariant, HeroCloseButton, HeroColorPicker,
     HeroColorSwatchPicker, HeroDescriptionList, HeroDisclosure, HeroKbd, HeroLink, HeroListBox,
-    HeroListBoxItem, HeroListBoxSection, HeroMeter, HeroMeterColor, HeroMotion, HeroProgressBar,
+    HeroListBoxItem, HeroListBoxSection, HeroMeter, HeroMeterColor, HeroModifiedBar, HeroMotion, HeroProgressBar,
     HeroProgressColor, HeroRadioCard, HeroRadioGroup, HeroScrollShadow, HeroSearchField,
     HeroSelect, HeroSeparator, HeroSlider, HeroSpinner, HeroSwatchSize, HeroSwitch, HeroTable,
     HeroTableAlign, HeroTableColumn, HeroTableRow, HeroTableSortDirection, HeroTextField,
@@ -42,6 +42,7 @@ mod extensions;
 mod general;
 mod go_to;
 mod menu_tools;
+mod modified;
 mod nav;
 mod system;
 mod updates;
@@ -55,6 +56,7 @@ use extensions::*;
 use general::*;
 use go_to::*;
 use menu_tools::*;
+use modified::*;
 pub(crate) use nav::{
     AppPage, AppearanceSubPage, GoToSubPage, MenuToolsSubPage, SearchTarget,
     SystemSubPage, search_settings_entries,

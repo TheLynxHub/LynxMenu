@@ -900,4 +900,5 @@ pub(in crate::i18n) const KO: Strings = Strings {
     inst_task_remove_reg: "Windows 등록 제거 중",
     inst_task_remove_data: "저장된 설정 제거 중",
     inst_dll_locked_note: "파일이 탐색기에서 사용 중이며 다시 시작한 후 업데이트됩니다.",
+    modified_from_default: "기본값에서 변경됨",
 };

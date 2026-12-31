@@ -173,6 +173,11 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_clipboard,
         s.menu_tools_clipboard_summary,
         Some(clipboard_meta),
+        Some(mod_dot(
+            "mod-tools-clipboard",
+            extra_clipboard_modified(&app.extra_features),
+            s,
+        )),
         true,
         false,
         cx.listener(|this, _, window, cx| {
@@ -188,6 +193,11 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_view_menu,
         s.menu_tools_view_summary,
         app.extra_features.view_toggles,
+        Some(mod_dot(
+            "mod-tools-view",
+            extra_view_modified(&app.extra_features),
+            s,
+        )),
         false,
         false,
         cx.listener(|this, next, _, cx| {
@@ -206,6 +216,11 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_select,
         s.menu_tools_select_summary,
         app.extra_features.quick_select,
+        Some(mod_dot(
+            "mod-tools-selection",
+            extra_selection_modified(&app.extra_features),
+            s,
+        )),
         false,
         false,
         cx.listener(|this, next, _, cx| {
@@ -224,6 +239,11 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_attr,
         s.menu_tools_attr_summary,
         app.extra_features.file_attributes,
+        Some(mod_dot(
+            "mod-tools-attributes",
+            extra_attributes_modified(&app.extra_features),
+            s,
+        )),
         false,
         false,
         cx.listener(|this, next, _, cx| {
@@ -242,6 +262,11 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_folder_size,
         s.menu_tools_folder_size_summary,
         app.extra_features.folder_size,
+        Some(mod_dot(
+            "mod-tools-folder-size",
+            extra_folder_size_modified(&app.extra_features),
+            s,
+        )),
         false,
         false,
         cx.listener(|this, next, _, cx| {
@@ -260,6 +285,11 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_utils,
         s.menu_tools_utils_summary,
         app.extra_features.quick_utilities,
+        Some(mod_dot(
+            "mod-tools-utilities",
+            extra_utilities_modified(&app.extra_features),
+            s,
+        )),
         false,
         true,
         cx.listener(|this, next, _, cx| {
@@ -278,6 +308,11 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_taskbar_power,
         s.menu_tools_taskbar_summary,
         app.extra_features.taskbar_power_actions,
+        Some(mod_dot(
+            "mod-tools-taskbar",
+            extra_taskbar_modified(&app.extra_features),
+            s,
+        )),
         true,
         app.taskbar_menus,
         cx.listener(|this, next, _, cx| {
@@ -370,6 +405,7 @@ pub(super) fn render_menu_tools_clipboard_subpage(
     let mono_font = theme.mono_font_family.clone();
     let fmt = app.extra_features.copy_path_default;
 
+    let d = crate::config::ExtraFeatures::default();
     let copy_path_options = v_flex()
         .w_full()
         .pt_3()
@@ -395,7 +431,7 @@ pub(super) fn render_menu_tools_clipboard_subpage(
                                 .min_w(rems(10.))
                                 .gap_0p5()
                                 .when(rtl, |this| this.items_end().text_right())
-                                .child(
+                                .child(title_with_mod(
                                     div()
                                         .text_sm()
                                         .font_medium()
@@ -404,7 +440,13 @@ pub(super) fn render_menu_tools_clipboard_subpage(
                                             s.extra_copy_path_default_title,
                                             rtl,
                                         )),
-                                )
+                                    Some(mod_inline(
+                                        "mod-copy-path-default",
+                                        fmt != d.copy_path_default,
+                                        s,
+                                    )),
+                                    rtl,
+                                ))
                                 .child(
                                     div()
                                         .w_full()
@@ -494,6 +536,13 @@ pub(super) fn render_menu_tools_clipboard_subpage(
                 copy_path_on,
                 s.extra_copy_path_title,
                 s.extra_copy_path_desc,
+                Some(mod_dot(
+                    "mod-copy-path-submenu",
+                    copy_path_on != d.copy_path_submenu
+                        || fmt != d.copy_path_default
+                        || app.extra_features.copy_path_dev_formats != d.copy_path_dev_formats,
+                    s,
+                )),
                 HeroSwitch::new("extra-copy-path-submenu")
                     .checked(copy_path_on)
                     .on_change(cx.listener(|this, next, _, cx| {
@@ -518,6 +567,11 @@ pub(super) fn render_menu_tools_clipboard_subpage(
                 app.extra_features.copy_relative_path,
                 s.extra_copy_relative_title,
                 s.extra_copy_relative_desc,
+                Some(mod_dot(
+                    "mod-copy-relative-path",
+                    app.extra_features.copy_relative_path != d.copy_relative_path,
+                    s,
+                )),
                 HeroSwitch::new("extra-copy-relative-path")
                     .checked(app.extra_features.copy_relative_path)
                     .on_change(cx.listener(|this, next, _, cx| {
@@ -532,6 +586,11 @@ pub(super) fn render_menu_tools_clipboard_subpage(
                 app.extra_features.copy_file_hash,
                 s.extra_copy_hash_title,
                 s.extra_copy_hash_desc,
+                Some(mod_dot(
+                    "mod-copy-file-hash",
+                    app.extra_features.copy_file_hash != d.copy_file_hash,
+                    s,
+                )),
                 HeroSwitch::new("extra-copy-file-hash")
                     .checked(app.extra_features.copy_file_hash)
                     .on_change(cx.listener(|this, next, _, cx| {
@@ -546,6 +605,11 @@ pub(super) fn render_menu_tools_clipboard_subpage(
                 app.extra_features.copy_file_contents,
                 s.extra_copy_contents_title,
                 s.extra_copy_contents_desc,
+                Some(mod_dot(
+                    "mod-copy-file-contents",
+                    app.extra_features.copy_file_contents != d.copy_file_contents,
+                    s,
+                )),
                 HeroSwitch::new("extra-copy-file-contents")
                     .checked(app.extra_features.copy_file_contents)
                     .on_change(cx.listener(|this, next, _, cx| {
@@ -579,11 +643,13 @@ pub(super) fn render_menu_tools_view_subpage(
     let card_alpha = card_surface_alpha(theme, app.window_opacity);
     let enabled = app.extra_features.view_toggles;
 
+    let d = crate::config::ExtraFeatures::default();
     let master_card = HeroCard::new().surface_opacity(card_alpha).row(hero_setting_row(
         icons::solar_linear_icon("eye"),
         enabled,
         s.extra_view_toggles_title,
         s.extra_view_toggles_desc,
+        Some(mod_dot("mod-view-toggles", enabled != d.view_toggles, s)),
         HeroSwitch::new("extra-view-toggles-sub")
             .checked(enabled)
             .on_change(cx.listener(|this, next, _, cx| {
@@ -601,6 +667,11 @@ pub(super) fn render_menu_tools_view_subpage(
                 s.extra_view_system_files_title,
                 s.extra_view_system_files_desc,
                 enabled,
+                Some(mod_dot(
+                    "mod-view-system-files",
+                    app.extra_features.view_toggles_system_files != d.view_toggles_system_files,
+                    s,
+                )),
                 HeroSwitch::new("extra-view-system-files")
                     .checked(app.extra_features.view_toggles_system_files)
                     .disabled(!enabled)
@@ -615,6 +686,11 @@ pub(super) fn render_menu_tools_view_subpage(
                 s.extra_view_desktop_title,
                 s.extra_view_desktop_desc,
                 enabled,
+                Some(mod_dot(
+                    "mod-view-desktop",
+                    app.extra_features.view_toggles_desktop != d.view_toggles_desktop,
+                    s,
+                )),
                 HeroSwitch::new("extra-view-desktop")
                     .checked(app.extra_features.view_toggles_desktop)
                     .disabled(!enabled)
@@ -629,6 +705,11 @@ pub(super) fn render_menu_tools_view_subpage(
                 s.extra_view_checkboxes_title,
                 s.extra_view_checkboxes_desc,
                 enabled,
+                Some(mod_dot(
+                    "mod-view-checkboxes",
+                    app.extra_features.view_toggles_checkboxes != d.view_toggles_checkboxes,
+                    s,
+                )),
                 HeroSwitch::new("extra-view-checkboxes")
                     .checked(app.extra_features.view_toggles_checkboxes)
                     .disabled(!enabled)
@@ -663,11 +744,13 @@ pub(super) fn render_menu_tools_selection_subpage(
     let enabled = app.extra_features.quick_select;
     let style = app.extra_features.quick_select_style;
 
+    let d = crate::config::ExtraFeatures::default();
     let master_card = HeroCard::new().surface_opacity(card_alpha).row(hero_setting_row(
         icons::solar_linear_icon("checklist-minimalistic"),
         enabled,
         s.extra_select_title,
         s.extra_select_desc,
+        Some(mod_dot("mod-quick-select", enabled != d.quick_select, s)),
         HeroSwitch::new("extra-quick-select-sub")
             .checked(enabled)
             .on_change(cx.listener(|this, next, _, cx| {
@@ -677,8 +760,9 @@ pub(super) fn render_menu_tools_selection_subpage(
         rtl,
     ));
 
-    let layout_section = section_block(
+    let layout_section = section_block_mod(
         s.extra_select_style_title,
+        Some(mod_inline("mod-quick-select-style", style != d.quick_select_style, s)),
         HeroRadioGroup::new("extra-quick-select-style")
             .columns(2)
             .child(
@@ -729,6 +813,11 @@ pub(super) fn render_menu_tools_selection_subpage(
                 s.extra_select_same_type_title,
                 s.extra_select_same_type_desc,
                 enabled,
+                Some(mod_dot(
+                    "mod-quick-select-same-type",
+                    app.extra_features.quick_select_same_type != d.quick_select_same_type,
+                    s,
+                )),
                 HeroSwitch::new("extra-quick-select-same-type")
                     .checked(app.extra_features.quick_select_same_type)
                     .disabled(!enabled)
@@ -743,6 +832,11 @@ pub(super) fn render_menu_tools_selection_subpage(
                 s.extra_select_desktop_title,
                 s.extra_select_desktop_desc,
                 enabled,
+                Some(mod_dot(
+                    "mod-quick-select-desktop",
+                    app.extra_features.quick_select_desktop != d.quick_select_desktop,
+                    s,
+                )),
                 HeroSwitch::new("extra-quick-select-desktop")
                     .checked(app.extra_features.quick_select_desktop)
                     .disabled(!enabled)
@@ -777,11 +871,13 @@ pub(super) fn render_menu_tools_attributes_subpage(
     let card_alpha = card_surface_alpha(theme, app.window_opacity);
     let enabled = app.extra_features.file_attributes;
 
+    let d = crate::config::ExtraFeatures::default();
     let master_card = HeroCard::new().surface_opacity(card_alpha).row(hero_setting_row(
         icons::solar_linear_icon("tag-horizontal"),
         enabled,
         s.extra_attr_title,
         s.extra_attr_desc,
+        Some(mod_dot("mod-file-attributes", enabled != d.file_attributes, s)),
         HeroSwitch::new("extra-file-attributes-sub")
             .checked(enabled)
             .on_change(cx.listener(|this, next, _, cx| {
@@ -799,6 +895,11 @@ pub(super) fn render_menu_tools_attributes_subpage(
                 s.extra_attr_dates_title,
                 s.extra_attr_dates_desc,
                 enabled,
+                Some(mod_dot(
+                    "mod-attr-dates",
+                    app.extra_features.file_attributes_dates != d.file_attributes_dates,
+                    s,
+                )),
                 HeroSwitch::new("extra-file-attributes-dates")
                     .checked(app.extra_features.file_attributes_dates)
                     .disabled(!enabled)
@@ -813,6 +914,11 @@ pub(super) fn render_menu_tools_attributes_subpage(
                 s.extra_attr_touch_title,
                 s.extra_attr_touch_desc,
                 enabled,
+                Some(mod_dot(
+                    "mod-attr-touch",
+                    app.extra_features.file_attributes_touch != d.file_attributes_touch,
+                    s,
+                )),
                 HeroSwitch::new("extra-file-attributes-touch")
                     .checked(app.extra_features.file_attributes_touch)
                     .disabled(!enabled)
@@ -827,6 +933,11 @@ pub(super) fn render_menu_tools_attributes_subpage(
                 s.extra_attr_size_title,
                 s.extra_attr_size_desc,
                 enabled,
+                Some(mod_dot(
+                    "mod-attr-size",
+                    app.extra_features.file_attributes_size != d.file_attributes_size,
+                    s,
+                )),
                 HeroSwitch::new("extra-file-attributes-size")
                     .checked(app.extra_features.file_attributes_size)
                     .disabled(!enabled)
@@ -861,11 +972,13 @@ pub(super) fn render_menu_tools_folder_size_subpage(
     let enabled = app.extra_features.folder_size;
     let style = app.extra_features.folder_size_style;
 
+    let d = crate::config::ExtraFeatures::default();
     let master_card = HeroCard::new().surface_opacity(card_alpha).row(hero_setting_row(
         icons::solar_linear_icon("pie-chart-2"),
         enabled,
         s.extra_folder_size_title,
         s.extra_folder_size_desc,
+        Some(mod_dot("mod-folder-size", enabled != d.folder_size, s)),
         HeroSwitch::new("extra-folder-size-sub")
             .checked(enabled)
             .on_change(cx.listener(|this, next, _, cx| {
@@ -875,8 +988,9 @@ pub(super) fn render_menu_tools_folder_size_subpage(
         rtl,
     ));
 
-    let layout_section = section_block(
+    let layout_section = section_block_mod(
         s.extra_select_style_title,
+        Some(mod_inline("mod-folder-size-style", style != d.folder_size_style, s)),
         HeroRadioGroup::new("extra-folder-size-style")
             .columns(2)
             .child(
@@ -919,8 +1033,13 @@ pub(super) fn render_menu_tools_folder_size_subpage(
         rtl,
     );
 
-    let details_section = section_block(
+    let details_section = section_block_mod(
         s.folder_size_details_title,
+        Some(mod_inline(
+            "mod-folder-size-details",
+            extra_folder_size_details_modified(&app.extra_features),
+            s,
+        )),
         HeroCheckboxGroup::new("extra-folder-size-details")
             .columns(2)
             .child(
@@ -998,11 +1117,13 @@ pub(super) fn render_menu_tools_utilities_subpage(
     let card_alpha = card_surface_alpha(theme, app.window_opacity);
     let enabled = app.extra_features.quick_utilities;
 
+    let d = crate::config::ExtraFeatures::default();
     let master_card = HeroCard::new().surface_opacity(card_alpha).row(hero_setting_row(
         icons::solar_linear_icon("wrench"),
         enabled,
         s.extra_utils_title,
         s.extra_utils_desc,
+        Some(mod_dot("mod-quick-utilities", enabled != d.quick_utilities, s)),
         HeroSwitch::new("extra-quick-utilities-sub")
             .checked(enabled)
             .on_change(cx.listener(|this, next, _, cx| {
@@ -1020,6 +1141,11 @@ pub(super) fn render_menu_tools_utilities_subpage(
                 s.extra_util_change_ext_title,
                 s.extra_util_change_ext_desc,
                 enabled,
+                Some(mod_dot(
+                    "mod-util-change-ext",
+                    app.extra_features.util_change_ext != d.util_change_ext,
+                    s,
+                )),
                 HeroSwitch::new("extra-util-change-ext")
                     .checked(app.extra_features.util_change_ext)
                     .disabled(!enabled)
@@ -1034,6 +1160,11 @@ pub(super) fn render_menu_tools_utilities_subpage(
                 s.extra_util_new_templates_title,
                 s.extra_util_new_templates_desc,
                 enabled,
+                Some(mod_dot(
+                    "mod-util-new-templates",
+                    app.extra_features.util_new_templates != d.util_new_templates,
+                    s,
+                )),
                 HeroSwitch::new("extra-util-new-templates")
                     .checked(app.extra_features.util_new_templates)
                     .disabled(!enabled)
@@ -1048,6 +1179,11 @@ pub(super) fn render_menu_tools_utilities_subpage(
                 s.extra_util_folder_options_title,
                 s.extra_util_folder_options_desc,
                 enabled,
+                Some(mod_dot(
+                    "mod-util-folder-options",
+                    app.extra_features.util_folder_options != d.util_folder_options,
+                    s,
+                )),
                 HeroSwitch::new("extra-util-folder-options")
                     .checked(app.extra_features.util_folder_options)
                     .disabled(!enabled)
@@ -1062,6 +1198,11 @@ pub(super) fn render_menu_tools_utilities_subpage(
                 s.extra_util_unblock_file_title,
                 s.extra_util_unblock_file_desc,
                 enabled,
+                Some(mod_dot(
+                    "mod-util-unblock-file",
+                    app.extra_features.util_unblock_file != d.util_unblock_file,
+                    s,
+                )),
                 HeroSwitch::new("extra-util-unblock-file")
                     .checked(app.extra_features.util_unblock_file)
                     .disabled(!enabled)
@@ -1085,6 +1226,11 @@ pub(super) fn render_menu_tools_utilities_subpage(
                 s.extra_util_take_ownership_title,
                 s.extra_util_take_ownership_desc,
                 enabled,
+                Some(mod_dot(
+                    "mod-util-take-ownership",
+                    app.extra_features.util_take_ownership != d.util_take_ownership,
+                    s,
+                )),
                 HeroSwitch::new("extra-util-take-ownership")
                     .checked(app.extra_features.util_take_ownership)
                     .disabled(!enabled)
@@ -1099,6 +1245,11 @@ pub(super) fn render_menu_tools_utilities_subpage(
                 s.extra_util_reg_dll_title,
                 s.extra_util_reg_dll_desc,
                 enabled,
+                Some(mod_dot(
+                    "mod-util-reg-dll",
+                    app.extra_features.util_reg_dll != d.util_reg_dll,
+                    s,
+                )),
                 HeroSwitch::new("extra-util-reg-dll")
                     .checked(app.extra_features.util_reg_dll)
                     .disabled(!enabled)
@@ -1152,11 +1303,13 @@ pub(super) fn render_menu_tools_taskbar_subpage(
     let theme = cx.theme();
     let card_alpha = card_surface_alpha(theme, app.window_opacity);
 
+    let d = crate::config::ExtraFeatures::default();
     let master_card = HeroCard::new().surface_opacity(card_alpha).row(hero_setting_row(
         icons::solar_linear_icon("bolt"),
         enabled,
         s.extra_tb_power_title,
         s.extra_tb_power_desc,
+        Some(mod_dot("mod-tb-power", enabled != d.taskbar_power_actions, s)),
         HeroSwitch::new("extra-taskbar-power-actions-sub")
             .checked(enabled)
             .on_change(cx.listener(|this, next, _, cx| {
@@ -1175,6 +1328,12 @@ pub(super) fn render_menu_tools_taskbar_subpage(
             s.extra_tb_window_actions_title,
             s.extra_tb_window_actions_desc,
             enabled,
+            Some(mod_dot(
+                "mod-tb-window-actions",
+                app.extra_features.taskbar_window_actions != d.taskbar_window_actions
+                    || app.extra_features.taskbar_window_submenu != d.taskbar_window_submenu,
+                s,
+            )),
             HeroSwitch::new("extra-taskbar-window-actions")
                 .checked(app.extra_features.taskbar_window_actions)
                 .disabled(!enabled)
@@ -1213,6 +1372,13 @@ pub(super) fn render_menu_tools_taskbar_subpage(
             s.extra_tb_restart_explorer_title,
             s.extra_tb_restart_explorer_desc,
             enabled,
+            Some(mod_dot(
+                "mod-tb-restart-explorer",
+                app.extra_features.taskbar_restart_explorer != d.taskbar_restart_explorer
+                    || app.extra_features.taskbar_restart_explorer_always
+                        != d.taskbar_restart_explorer_always,
+                s,
+            )),
             HeroSwitch::new("extra-taskbar-restart-explorer")
                 .checked(app.extra_features.taskbar_restart_explorer)
                 .disabled(!enabled)
@@ -1247,6 +1413,11 @@ pub(super) fn render_menu_tools_taskbar_subpage(
         s.extra_tb_power_group_title,
         s.extra_tb_power_group_desc,
         enabled,
+        Some(mod_dot(
+            "mod-tb-power-group",
+            app.extra_features.taskbar_power_group != d.taskbar_power_group,
+            s,
+        )),
         HeroSwitch::new("extra-taskbar-power-group")
             .checked(app.extra_features.taskbar_power_group)
             .disabled(!enabled)

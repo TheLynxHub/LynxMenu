@@ -255,6 +255,43 @@ pub(super) fn sidebar_social_btn(
 }
 
 
+/// Creates a calm vertical modified-from-default bar aligned to a row's logical start edge.
+pub(super) fn mod_dot(
+    id: impl Into<ElementId>,
+    modified: bool,
+    s: &'static Strings,
+) -> HeroModifiedBar {
+    HeroModifiedBar::row(id, modified, s.modified_from_default)
+}
+
+/// Creates a compact inline vertical modified-from-default bar placed before a title.
+pub(super) fn mod_inline(
+    id: impl Into<ElementId>,
+    modified: bool,
+    s: &'static Strings,
+) -> HeroModifiedBar {
+    HeroModifiedBar::inline(id, modified, s.modified_from_default)
+}
+
+/// Renders a title element preceded inline (RTL-aware) by an optional [`HeroModifiedBar`].
+pub(super) fn title_with_mod(
+    title: impl IntoElement,
+    bar: Option<HeroModifiedBar>,
+    rtl: bool,
+) -> AnyElement {
+    let Some(bar) = bar else {
+        return title.into_any_element();
+    };
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .when(rtl, |r| r.flex_row_reverse())
+        .child(bar)
+        .child(div().min_w_0().child(title))
+        .into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn nav_setting_row(
     id: impl Into<ElementId>,
@@ -263,6 +300,7 @@ pub(super) fn nav_setting_row(
     title: &'static str,
     description: impl Into<SharedString>,
     trailing: Option<AnyElement>,
+    mod_dot: Option<HeroModifiedBar>,
     round_top: bool,
     round_bottom: bool,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
@@ -276,6 +314,7 @@ pub(super) fn nav_setting_row(
         title,
         description,
         trailing,
+        mod_dot,
         round_top,
         round_bottom,
         false,
@@ -293,6 +332,7 @@ pub(super) fn nav_setting_row_styled(
     title: &'static str,
     description: impl Into<SharedString>,
     trailing: Option<AnyElement>,
+    mod_dot: Option<HeroModifiedBar>,
     round_top: bool,
     round_bottom: bool,
     compact: bool,
@@ -334,6 +374,7 @@ pub(super) fn nav_setting_row_styled(
     let desc_text: SharedString = description.into();
 
     BaseButton::new(id)
+        .relative()
         .track_focus(&focus_handle)
         .accessibility_label(title)
         .cursor_pointer()
@@ -365,6 +406,7 @@ pub(super) fn nav_setting_row_styled(
             });
         })
         .on_click(on_click)
+        .when_some(mod_dot, |this, bar| this.child(bar))
         .child(
             h_flex()
                 .flex_row_dir(cx)
@@ -435,6 +477,7 @@ pub(super) fn tool_switch_nav_row(
     title: &'static str,
     description: impl Into<SharedString>,
     checked: bool,
+    mod_dot: Option<HeroModifiedBar>,
     round_top: bool,
     round_bottom: bool,
     on_toggle: impl Fn(&bool, &mut Window, &mut App) + 'static,
@@ -481,6 +524,7 @@ pub(super) fn tool_switch_nav_row(
     let hover_chevron = hover_state;
 
     h_flex()
+        .relative()
         .flex_row_dir(cx)
         .w_full()
         .items_center()
@@ -491,6 +535,7 @@ pub(super) fn tool_switch_nav_row(
         .when(round_bottom, |this| {
             this.rounded_bl(card_radius).rounded_br(card_radius)
         })
+        .when_some(mod_dot, |this, bar| this.child(bar))
         .child(
             BaseButton::new(id.clone())
                 .track_focus(&focus_handle)
@@ -807,17 +852,22 @@ pub(super) fn optional_icon_setting_row(
     title: &'static str,
     description: &'static str,
     enabled: bool,
+    mod_dot: Option<HeroModifiedBar>,
     control: impl IntoElement,
     theme: &Theme,
     rtl: bool,
 ) -> AnyElement {
     let hero = HeroTokens::for_theme(theme);
     h_flex()
+        .relative()
         .w_full()
         .justify_between()
         .items_center()
         .gap_4()
         .when(rtl, |this| this.flex_row_reverse())
+        .when_some(mod_dot, |this, bar| {
+            this.child(bar.edge_offset(px(-16.)))
+        })
         .child(
             h_flex()
                 .flex_1()
@@ -867,8 +917,9 @@ pub(super) fn optional_icon_setting_row(
 }
 
 
-pub(super) fn section_block(
+pub(super) fn section_block_mod(
     title: &'static str,
+    mod_dot: Option<HeroModifiedBar>,
     content: impl IntoElement,
     theme: &Theme,
     rtl: bool,
@@ -877,15 +928,26 @@ pub(super) fn section_block(
     v_flex()
         .w_full()
         .gap_2()
-        .child(
+        .child(title_with_mod(
             div()
                 .text_xs()
                 .font_medium()
                 .text_color(hero.muted)
                 .when(rtl, |this| this.text_right())
                 .child(title),
-        )
+            mod_dot,
+            rtl,
+        ))
         .child(content)
+}
+
+pub(super) fn section_block(
+    title: &'static str,
+    content: impl IntoElement,
+    theme: &Theme,
+    rtl: bool,
+) -> impl IntoElement {
+    section_block_mod(title, None, content, theme, rtl)
 }
 
 pub(super) fn opacity_slider_control(
@@ -950,11 +1012,21 @@ pub(super) fn hero_setting_row(
     accent: bool,
     title: &'static str,
     description: &'static str,
+    mod_dot: Option<HeroModifiedBar>,
     control: impl IntoElement,
     theme: &Theme,
     rtl: bool,
 ) -> impl IntoElement {
-    hero_setting_row_owned(icon, accent, title, description.to_string(), control, theme, rtl)
+    hero_setting_row_owned(
+        icon,
+        accent,
+        title,
+        description.to_string(),
+        mod_dot,
+        control,
+        theme,
+        rtl,
+    )
 }
 
 pub(super) fn hero_setting_row_owned(
@@ -962,17 +1034,22 @@ pub(super) fn hero_setting_row_owned(
     accent: bool,
     title: &'static str,
     description: String,
+    mod_dot: Option<HeroModifiedBar>,
     control: impl IntoElement,
     theme: &Theme,
     rtl: bool,
 ) -> impl IntoElement {
     let hero = HeroTokens::for_theme(theme);
     h_flex()
+        .relative()
         .w_full()
         .justify_between()
         .items_center()
         .gap_4()
         .when(rtl, |this| this.flex_row_reverse())
+        .when_some(mod_dot, |this, bar| {
+            this.child(bar.edge_offset(px(-16.)))
+        })
         .child(
             h_flex()
                 .flex_1()
@@ -1019,6 +1096,7 @@ pub(super) fn icon_setting_row(
     icon_slug: &'static str,
     title: &'static str,
     description: &'static str,
+    mod_dot: Option<HeroModifiedBar>,
     control: impl IntoElement,
     theme: &Theme,
     rtl: bool,
@@ -1028,6 +1106,7 @@ pub(super) fn icon_setting_row(
         false,
         title,
         description,
+        mod_dot,
         control,
         theme,
         rtl,

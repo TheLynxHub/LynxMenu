@@ -432,6 +432,7 @@ pub(super) fn render_appearance_root(
         .child(crate::i18n::rtl_text(app.menu_theme.display_label(s), rtl))
         .into_any_element();
 
+    let d = default_cfg();
     let menu_theme_nav = nav_setting_row(
         "nav-appearance-menu-theme",
         "palette",
@@ -439,6 +440,7 @@ pub(super) fn render_appearance_root(
         s.menu_theme_title,
         s.menu_theme_desc,
         Some(menu_theme_value),
+        Some(mod_dot("mod-menu-theme-nav", app.menu_theme != d.menu_theme, s)),
         true,
         false,
         cx.listener(|this, _, window, cx| {
@@ -454,6 +456,7 @@ pub(super) fn render_appearance_root(
         s.card_icons,
         appearance_icons_summary(app.icon_pack, app.solar_icon_style, s),
         Some(mini_icons_preview),
+        Some(mod_dot("mod-icons-nav", appearance_icons_modified(app), s)),
         false,
         false,
         cx.listener(|this, _, window, cx| {
@@ -469,6 +472,7 @@ pub(super) fn render_appearance_root(
         s.layout_motion_title,
         appearance_layout_summary(app.menu_density, app.menu_animation, app.animation_speed, s),
         None,
+        Some(mod_dot("mod-layout-nav", appearance_layout_modified(app), s)),
         false,
         true,
         cx.listener(|this, _, window, cx| {
@@ -488,8 +492,9 @@ pub(super) fn render_appearance_root(
 
     let theme = cx.theme();
 
-    let color_theme_section = section_block(
+    let color_theme_section = section_block_mod(
         s.color_theme_title,
+        Some(mod_inline("mod-color-theme", app.theme_pref != d.theme, s)),
         HeroRadioGroup::new("color-theme-cards")
             .columns(3)
             .child(
@@ -639,6 +644,12 @@ pub(super) fn render_appearance_root(
                 "pipette",
                 s.adapt_accent_title,
                 s.adapt_accent_desc,
+                Some(mod_dot(
+                    "mod-adapt-accent",
+                    app.adapt_accent != d.adapt_accent
+                        || app.adapt_accent_custom_color != d.adapt_accent_custom_color,
+                    s,
+                )),
                 h_flex()
                     .gap_2p5()
                     .items_center()
@@ -678,6 +689,11 @@ pub(super) fn render_appearance_root(
                 "layers-minimalistic",
                 s.window_opacity_title,
                 s.window_opacity_desc,
+                Some(mod_dot(
+                    "mod-window-opacity",
+                    app.window_opacity != d.window_opacity,
+                    s,
+                )),
                 opacity_slider_control(&app.window_opacity_slider, app.window_opacity, theme, rtl),
                 theme,
                 rtl,
@@ -690,6 +706,11 @@ pub(super) fn render_appearance_root(
                     "sparkles",
                     s.menu_opacity_title,
                     s.menu_opacity_desc,
+                    Some(mod_dot(
+                        "mod-menu-opacity",
+                        app.menu_opacity != d.menu_opacity,
+                        s,
+                    )),
                     opacity_slider_control(&app.menu_opacity_slider, app.menu_opacity, theme, rtl),
                     theme,
                     rtl,
@@ -724,6 +745,7 @@ pub(super) fn render_appearance_root(
                     "text-square",
                     s.font_title,
                     s.font_desc,
+                    Some(mod_dot("mod-font", app.font_pref != d.font, s)),
                     HeroSelect::new(&app.font_select)
                         .searchable(true)
                         .search_placeholder(s.font_search_placeholder)
@@ -739,6 +761,7 @@ pub(super) fn render_appearance_root(
                     false,
                     s.font_file_title,
                     file_desc,
+                    Some(mod_dot("mod-font-file", has_custom_file, s)),
                     h_flex()
                         .gap_2()
                         .items_center()
@@ -821,13 +844,19 @@ pub(super) fn render_appearance_root(
                                 .min_w_0()
                                 .gap_0p5()
                                 .when(rtl, |this| this.items_end().text_right())
-                                .child(
+                                .child(title_with_mod(
                                     div()
                                         .text_sm()
                                         .font_medium()
                                         .text_color(hero.foreground)
                                         .child(crate::i18n::rtl_text(s.content_width_title, rtl)),
-                                )
+                                    Some(mod_inline(
+                                        "mod-content-width",
+                                        app.settings_content_width != d.settings_content_width,
+                                        s,
+                                    )),
+                                    rtl,
+                                ))
                                 .child(
                                     div()
                                         .text_xs()
@@ -909,10 +938,17 @@ pub(super) fn render_appearance_menu_theme_subpage(
         );
     }
 
+    let d = default_cfg();
     v_flex()
         .w_full()
         .gap_5()
-        .child(section_block(s.menu_theme_title, group, theme, rtl))
+        .child(section_block_mod(
+            s.menu_theme_title,
+            Some(mod_inline("mod-menu-theme", app.menu_theme != d.menu_theme, s)),
+            group,
+            theme,
+            rtl,
+        ))
         .into_any_element()
 }
 
@@ -1078,7 +1114,17 @@ pub(super) fn render_appearance_icons_subpage(
                     })),
             );
         }
-        section_block(s.solar_icon_style_title, style_group, theme, rtl)
+        section_block_mod(
+            s.solar_icon_style_title,
+            Some(mod_inline(
+                "mod-solar-style",
+                app.solar_icon_style != default_cfg().solar_icon_style,
+                s,
+            )),
+            style_group,
+            theme,
+            rtl,
+        )
     });
 
     let solar_duotone_section = (app.icon_pack == crate::config::IconPack::Solar
@@ -1114,56 +1160,66 @@ pub(super) fn render_appearance_icons_subpage(
             );
         }
 
-        settings_card(
+        let d_duotone = default_cfg();
+        let duotone_modified = app.solar_duotone_color != d_duotone.solar_duotone_color
+            || app.solar_duotone_custom_color != d_duotone.solar_duotone_custom_color;
+        section_block_mod(
             s.solar_duotone_color_title,
-            vec![
-                v_flex()
-                    .w_full()
-                    .gap_3()
-                    .when(rtl, |this| this.items_end())
-                    .child(
-                        div()
-                            .w_full()
-                            .text_xs()
-                            .text_color(hero.muted)
-                            .when(rtl, |this| this.text_right())
-                            .child(crate::i18n::rtl_text(s.solar_duotone_color_desc, rtl)),
-                    )
-                    .child(mode_toggle)
-                    .child(
-                        HeroColorSwatchPicker::new("solar-duotone-swatches")
-                            .colors(presets)
-                            .selected(selected_duotone_preset)
-                            .with_size(HeroSwatchSize::Sm)
-                            .on_change(cx.listener(|this, rgb, window, cx| {
-                                this.solar_duotone_picker
-                                    .update(cx, |p, cx| p.set_color(*rgb, window, cx));
-                                this.set_solar_duotone_custom_color(*rgb, cx);
-                            }))
-                            .trailing(
-                                HeroColorPicker::new(
-                                    "solar-duotone-picker",
-                                    &app.solar_duotone_picker,
-                                )
-                                .presets(presets)
-                                .swatch_size(HeroSwatchSize::Sm)
-                                .trigger_label(s.color_custom)
-                                .hue_label(s.color_hue)
-                                .custom_active(duotone_custom_non_preset),
-                            ),
-                    )
-                    .into_any_element(),
-            ],
+            Some(mod_inline("mod-solar-duotone", duotone_modified, s)),
+            HeroCard::new()
+                .surface_opacity(card_alpha)
+                .row(
+                    v_flex()
+                        .w_full()
+                        .gap_3()
+                        .when(rtl, |this| this.items_end())
+                        .child(
+                            div()
+                                .w_full()
+                                .text_xs()
+                                .text_color(hero.muted)
+                                .when(rtl, |this| this.text_right())
+                                .child(crate::i18n::rtl_text(s.solar_duotone_color_desc, rtl)),
+                        )
+                        .child(mode_toggle)
+                        .child(
+                            HeroColorSwatchPicker::new("solar-duotone-swatches")
+                                .colors(presets)
+                                .selected(selected_duotone_preset)
+                                .with_size(HeroSwatchSize::Sm)
+                                .on_change(cx.listener(|this, rgb, window, cx| {
+                                    this.solar_duotone_picker
+                                        .update(cx, |p, cx| p.set_color(*rgb, window, cx));
+                                    this.set_solar_duotone_custom_color(*rgb, cx);
+                                }))
+                                .trailing(
+                                    HeroColorPicker::new(
+                                        "solar-duotone-picker",
+                                        &app.solar_duotone_picker,
+                                    )
+                                    .presets(presets)
+                                    .swatch_size(HeroSwatchSize::Sm)
+                                    .trigger_label(s.color_custom)
+                                    .hue_label(s.color_hue)
+                                    .custom_active(duotone_custom_non_preset),
+                                ),
+                        ),
+                ),
             theme,
             rtl,
-            app.window_opacity,
         )
     });
 
     v_flex()
         .w_full()
         .gap_5()
-        .child(section_block(s.icon_pack_title, pack_group, theme, rtl))
+        .child(section_block_mod(
+            s.icon_pack_title,
+            Some(mod_inline("mod-icon-pack", app.icon_pack != default_cfg().icon_pack, s)),
+            pack_group,
+            theme,
+            rtl,
+        ))
         .child(preview_card)
         .when_some(solar_style_section, |this, sec| this.child(sec))
         .when_some(solar_duotone_section, |this, sec| this.child(sec))
@@ -1188,6 +1244,7 @@ pub(super) fn render_appearance_layout_motion_subpage(
         crate::config::MenuAnimation::Staggered => s.anim_desc_staggered,
     };
 
+    let d = default_cfg();
     let layout_card = settings_card(
         s.card_menu_layout,
         vec![
@@ -1195,6 +1252,7 @@ pub(super) fn render_appearance_layout_motion_subpage(
                 "rows-3",
                 s.menu_density_title,
                 s.menu_density_desc,
+                Some(mod_dot("mod-menu-density", app.menu_density != d.menu_density, s)),
                 HeroToggleButtonGroup::new("menu-density-group")
                     .item(
                         HeroToggleButton::new("density-standard", s.density_standard)
@@ -1218,6 +1276,11 @@ pub(super) fn render_appearance_layout_motion_subpage(
                 "widget-2",
                 s.quick_bar_icon_only_title,
                 s.quick_bar_icon_only_desc,
+                Some(mod_dot(
+                    "mod-quick-bar-icon-only",
+                    app.quick_bar_icon_only != d.quick_bar_icon_only,
+                    s,
+                )),
                 HeroSwitch::new("quick-bar-icon-only")
                     .checked(app.quick_bar_icon_only)
                     .on_change(cx.listener(|this, next, _, cx| {
@@ -1247,13 +1310,19 @@ pub(super) fn render_appearance_layout_motion_subpage(
                                 .min_w_0()
                                 .gap_0p5()
                                 .when(rtl, |this| this.items_end().text_right())
-                                .child(
+                                .child(title_with_mod(
                                     div()
                                         .text_sm()
                                         .font_medium()
                                         .text_color(hero.foreground)
                                         .child(crate::i18n::rtl_text(s.hotkey_hints_title, rtl)),
-                                )
+                                    Some(mod_inline(
+                                        "mod-hotkey-hint",
+                                        app.hotkey_hint_style != d.hotkey_hint_style,
+                                        s,
+                                    )),
+                                    rtl,
+                                ))
                                 .child(
                                     div()
                                         .text_xs()
@@ -1347,13 +1416,19 @@ pub(super) fn render_appearance_layout_motion_subpage(
                                 .min_w_0()
                                 .gap_0p5()
                                 .when(rtl, |this| this.items_end().text_right())
-                                .child(
+                                .child(title_with_mod(
                                     div()
                                         .text_sm()
                                         .font_medium()
                                         .text_color(hero.foreground)
                                         .child(crate::i18n::rtl_text(s.open_animation_title, rtl)),
-                                )
+                                    Some(mod_inline(
+                                        "mod-menu-animation",
+                                        app.menu_animation != d.menu_animation,
+                                        s,
+                                    )),
+                                    rtl,
+                                ))
                                 .child(
                                     div()
                                         .text_xs()
@@ -1428,6 +1503,11 @@ pub(super) fn render_appearance_layout_motion_subpage(
                     "speedometer-middle",
                     s.animation_speed_title,
                     s.animation_speed_desc,
+                    Some(mod_dot(
+                        "mod-animation-speed",
+                        app.animation_speed != d.animation_speed,
+                        s,
+                    )),
                     HeroToggleButtonGroup::new("animation-speed-group")
                         .disabled(anim_disabled)
                         .item(

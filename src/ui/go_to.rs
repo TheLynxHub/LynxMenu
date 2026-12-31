@@ -142,6 +142,7 @@ pub(super) fn render_go_to_root(
         s.extra_go_to_custom_title,
         s.extra_go_to_custom_desc,
         Some(custom_meta),
+        Some(mod_dot("mod-go-to-custom", go_to_custom_modified(&app.extra_features), s)),
         true,
         false,
         cx.listener(|this, _, window, cx| {
@@ -157,6 +158,11 @@ pub(super) fn render_go_to_root(
         s.extra_go_to_builtins_title,
         s.go_to_builtins_nav_desc,
         Some(builtins_meta),
+        Some(mod_dot(
+            "mod-go-to-builtins",
+            go_to_builtins_modified(&app.extra_features),
+            s,
+        )),
         false,
         true,
         cx.listener(|this, _, window, cx| {
@@ -166,6 +172,7 @@ pub(super) fn render_go_to_root(
         cx,
     );
 
+    let d = crate::config::ExtraFeatures::default();
     let theme = cx.theme();
     let master_card = HeroCard::new().surface_opacity(card_alpha).row(
         hero_setting_row(
@@ -173,6 +180,7 @@ pub(super) fn render_go_to_root(
             go_to_on,
             s.extra_go_to_title,
             s.extra_go_to_desc,
+            Some(mod_dot("mod-go-to-master", go_to_on != d.go_to, s)),
             HeroSwitch::new("extra-go-to")
                 .checked(go_to_on)
                 .on_change(cx.listener(|this, next, _, cx| {
@@ -287,7 +295,17 @@ pub(super) fn render_go_to_root(
                 ),
         );
     }
-    let surfaces_section = section_block(s.go_to_section_surfaces, surfaces_content, theme, rtl);
+    let surfaces_section = section_block_mod(
+        s.go_to_section_surfaces,
+        Some(mod_inline(
+            "mod-go-to-surfaces",
+            go_to_surfaces_modified(&app.extra_features),
+            s,
+        )),
+        surfaces_content,
+        theme,
+        rtl,
+    );
 
     let behavior_section = settings_card(
         s.go_to_section_behavior,
@@ -297,6 +315,11 @@ pub(super) fn render_go_to_root(
                 app.extra_features.go_to_current_window,
                 s.extra_go_to_current_window_title,
                 s.extra_go_to_current_window_desc,
+                Some(mod_dot(
+                    "mod-go-to-current-window",
+                    app.extra_features.go_to_current_window != d.go_to_current_window,
+                    s,
+                )),
                 HeroSwitch::new("extra-go-to-current-window")
                     .checked(app.extra_features.go_to_current_window)
                     .on_change(cx.listener(|this, next, _, cx| {
@@ -311,6 +334,11 @@ pub(super) fn render_go_to_root(
                 app.extra_features.go_to_pin_action,
                 s.extra_go_to_pin_action_title,
                 s.extra_go_to_pin_action_desc,
+                Some(mod_dot(
+                    "mod-go-to-pin-action",
+                    app.extra_features.go_to_pin_action != d.go_to_pin_action,
+                    s,
+                )),
                 HeroSwitch::new("extra-go-to-pin-action")
                     .checked(app.extra_features.go_to_pin_action)
                     .on_change(cx.listener(|this, next, _, cx| {
@@ -325,6 +353,11 @@ pub(super) fn render_go_to_root(
                 app.extra_features.go_to_show_add_current,
                 s.extra_go_to_add_current_title,
                 s.extra_go_to_add_current_desc,
+                Some(mod_dot(
+                    "mod-go-to-add-current",
+                    app.extra_features.go_to_show_add_current != d.go_to_show_add_current,
+                    s,
+                )),
                 HeroSwitch::new("extra-go-to-show-add-current")
                     .checked(app.extra_features.go_to_show_add_current)
                     .on_change(cx.listener(|this, next, _, cx| {
@@ -339,6 +372,11 @@ pub(super) fn render_go_to_root(
                 app.extra_features.go_to_show_manage,
                 s.extra_go_to_show_manage_title,
                 s.extra_go_to_show_manage_desc,
+                Some(mod_dot(
+                    "mod-go-to-show-manage",
+                    app.extra_features.go_to_show_manage != d.go_to_show_manage,
+                    s,
+                )),
                 HeroSwitch::new("extra-go-to-show-manage")
                     .checked(app.extra_features.go_to_show_manage)
                     .on_change(cx.listener(|this, next, _, cx| {
@@ -905,6 +943,7 @@ pub(super) fn render_go_to_custom_subpage(
         }
     }
 
+    let d = crate::config::ExtraFeatures::default();
     let options_card = settings_card(
         s.menu_tools_options,
         vec![
@@ -913,6 +952,11 @@ pub(super) fn render_go_to_custom_subpage(
                 app.extra_features.go_to_hide_missing,
                 s.extra_go_to_hide_missing_title,
                 s.extra_go_to_hide_missing_desc,
+                Some(mod_dot(
+                    "mod-go-to-hide-missing",
+                    app.extra_features.go_to_hide_missing != d.go_to_hide_missing,
+                    s,
+                )),
                 HeroSwitch::new("extra-go-to-hide-missing")
                     .checked(app.extra_features.go_to_hide_missing)
                     .on_change(cx.listener(|this, next, _, cx| {
@@ -959,6 +1003,7 @@ pub(super) fn render_go_to_builtin_subpage(
     let card_radius = px(crate::ui_tweaks::SETTINGS_CARD_RADIUS_PX);
     let hidden = &app.extra_features.go_to_hidden_builtins;
 
+    let d = crate::config::ExtraFeatures::default();
     let dynamic_section = settings_card(
         s.go_to_section_dynamic,
         vec![
@@ -967,6 +1012,11 @@ pub(super) fn render_go_to_builtin_subpage(
                 app.extra_features.go_to_drives,
                 s.extra_go_to_drives_title,
                 s.extra_go_to_drives_desc,
+                Some(mod_dot(
+                    "mod-go-to-drives",
+                    app.extra_features.go_to_drives != d.go_to_drives,
+                    s,
+                )),
                 HeroSwitch::new("extra-go-to-drives")
                     .checked(app.extra_features.go_to_drives)
                     .on_change(cx.listener(|this, next, _, cx| {
@@ -981,6 +1031,11 @@ pub(super) fn render_go_to_builtin_subpage(
                 app.extra_features.go_to_quick_access,
                 s.extra_go_to_quick_access_title,
                 s.extra_go_to_quick_access_desc,
+                Some(mod_dot(
+                    "mod-go-to-quick-access",
+                    app.extra_features.go_to_quick_access != d.go_to_quick_access,
+                    s,
+                )),
                 HeroSwitch::new("extra-go-to-quick-access")
                     .checked(app.extra_features.go_to_quick_access)
                     .on_change(cx.listener(|this, next, _, cx| {
@@ -1114,12 +1169,18 @@ pub(super) fn render_go_to_builtin_subpage(
                 _ => this.toggle_extra_go_to_tools(*next, cx),
             }));
 
+        let group_modified = match group_idx {
+            0 => group_on != d.go_to_folders || hidden_in_group > 0,
+            1 => group_on != d.go_to_settings || hidden_in_group > 0,
+            _ => group_on != d.go_to_tools || hidden_in_group > 0,
+        };
         let mut group_card = HeroCard::new().surface_opacity(card_alpha).row(
             hero_setting_row(
                 icons::solar_linear_icon(icon_slug),
                 group_on,
                 title,
                 desc,
+                Some(mod_dot(("mod-go-to-group", group_idx), group_modified, s)),
                 switch,
                 theme,
                 rtl,

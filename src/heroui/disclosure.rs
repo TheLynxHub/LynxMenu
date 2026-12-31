@@ -10,6 +10,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px, radians,
 };
 
+use super::modified_bar::HeroModifiedBar;
 use super::tokens::{HeroMotion, HeroTokens};
 
 /// Reusable HeroUI v3 `Disclosure` (`disclosure.css` / `accordion.css`) built on
@@ -25,6 +26,7 @@ pub struct HeroDisclosure {
     disabled: bool,
     accessibility_label: Option<SharedString>,
     trailing_meta: Option<SharedString>,
+    edge_indicator: Option<HeroModifiedBar>,
     rounded_bottom: Option<Pixels>,
     trigger: Option<AnyElement>,
     content: Option<AnyElement>,
@@ -41,6 +43,7 @@ impl HeroDisclosure {
             disabled: false,
             accessibility_label: None,
             trailing_meta: None,
+            edge_indicator: None,
             rounded_bottom: None,
             trigger: None,
             content: None,
@@ -66,6 +69,11 @@ impl HeroDisclosure {
     /// Quiet trailing summary text rendered just before the disclosure chevron (e.g. `"3 of 4"`).
     pub fn trailing_meta(mut self, meta: impl Into<SharedString>) -> Self {
         self.trailing_meta = Some(meta.into());
+        self
+    }
+
+    pub fn edge_indicator(mut self, indicator: HeroModifiedBar) -> Self {
+        self.edge_indicator = Some(indicator);
         self
     }
 
@@ -164,6 +172,7 @@ impl gpui_kit::RenderOnce for HeroDisclosure {
 
         let on_toggle = self.on_toggle;
         let mut trigger_btn = BaseButton::new((self.id.clone(), "trigger"))
+            .relative()
             .disabled(disabled)
             .w_full()
             .flex()
@@ -210,6 +219,7 @@ impl gpui_kit::RenderOnce for HeroDisclosure {
         }
 
         let trigger_btn = trigger_btn
+            .when_some(self.edge_indicator, |this, indicator| this.child(indicator))
             .child(
                 div()
                     .flex_1()

@@ -900,4 +900,5 @@ pub(in crate::i18n) const PT: Strings = Strings {
     inst_task_remove_reg: "Removendo registro do Windows",
     inst_task_remove_data: "Removendo configurações salvas",
     inst_dll_locked_note: "Um arquivo está em uso pelo Explorador e será atualizado após reiniciá-lo.",
+    modified_from_default: "Alterado do padrão",
 };

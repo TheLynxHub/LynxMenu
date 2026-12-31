@@ -62,12 +62,15 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
         s,
     );
 
+    let d = default_cfg();
     let sub_surface_row = |icon_slug: &'static str,
                            title: &'static str,
                            desc: &'static str,
+                           bar: HeroModifiedBar,
                            control: AnyElement|
      -> AnyElement {
         h_flex()
+            .relative()
             .w_full()
             .justify_between()
             .items_center()
@@ -75,6 +78,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
             .py_2p5()
             .when(rtl, |this| this.flex_row_reverse())
             .when(!active, |this| this.opacity(hero.disabled_opacity))
+            .child(bar.edge_offset(px(-10.)))
             .child(
                 h_flex()
                     .flex_1()
@@ -118,6 +122,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
             "monitor",
             s.surface_taskbar_title,
             s.replace_taskbar_menu_desc,
+            mod_dot("mod-taskbar-menus", app.taskbar_menus != d.taskbar_menus, s),
             HeroSwitch::new("taskbar-menus")
                 .sm()
                 .checked(app.taskbar_menus)
@@ -131,6 +136,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
             "app-window",
             s.surface_taskbar_apps_title,
             s.replace_taskbar_apps_menu_desc,
+            mod_dot("mod-taskbar-app-menus", app.taskbar_app_menus != d.taskbar_app_menus, s),
             HeroSwitch::new("taskbar-app-menus")
                 .sm()
                 .checked(app.taskbar_app_menus)
@@ -146,6 +152,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                 "gallery-wide",
                 s.surface_taskbar_preview_title,
                 s.replace_taskbar_preview_desc,
+                mod_dot("mod-taskbar-preview", taskbar_preview_modified(app), s),
                 HeroSwitch::new("taskbar-hover-preview")
                     .sm()
                     .checked(app.taskbar_hover_preview)
@@ -155,15 +162,17 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                     }))
                     .into_any_element(),
             ))
-            .when(active && app.taskbar_hover_preview, |d| {
-                let option_row = |title: &'static str, control: AnyElement| {
+            .when(active && app.taskbar_hover_preview, |d_el| {
+                let option_row = |title: &'static str, bar: HeroModifiedBar, control: AnyElement| {
                     h_flex()
+                        .relative()
                         .w_full()
                         .justify_between()
                         .items_center()
                         .gap_3()
                         .py_2()
                         .when(rtl, |r| r.flex_row_reverse())
+                        .child(bar.edge_offset(px(-12.)))
                         .child(
                             div()
                                 .text_xs()
@@ -173,7 +182,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                         )
                         .child(control)
                 };
-                d.child(
+                d_el.child(
                     v_flex()
                         .w_full()
                         .when(!rtl, |p| p.pl(px(26.)))
@@ -190,6 +199,11 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                                 .border_color(hero.separator.opacity(0.50))
                                 .child(option_row(
                                     s.preview_layout_title,
+                                    mod_dot(
+                                        "mod-preview-layout",
+                                        app.taskbar_preview_layout != d.taskbar_preview_layout,
+                                        s,
+                                    ),
                                     HeroToggleButtonGroup::new("preview-layout-group")
                                         .sm()
                                         .item(
@@ -245,6 +259,11 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                                 .child(HeroSeparator::horizontal().opacity(0.45))
                                 .child(option_row(
                                     s.preview_size_title,
+                                    mod_dot(
+                                        "mod-preview-size",
+                                        app.taskbar_preview_size != d.taskbar_preview_size,
+                                        s,
+                                    ),
                                     HeroToggleButtonGroup::new("preview-size-group")
                                         .sm()
                                         .item(
@@ -316,6 +335,11 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                                 .child(HeroSeparator::horizontal().opacity(0.45))
                                 .child(option_row(
                                     s.preview_delay_title,
+                                    mod_dot(
+                                        "mod-preview-delay",
+                                        app.taskbar_preview_delay != d.taskbar_preview_delay,
+                                        s,
+                                    ),
                                     HeroToggleButtonGroup::new("preview-delay-group")
                                         .sm()
                                         .item(
@@ -371,6 +395,11 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                                 .child(HeroSeparator::horizontal().opacity(0.45))
                                 .child(option_row(
                                     s.preview_media_title,
+                                    mod_dot(
+                                        "mod-preview-media",
+                                        app.taskbar_preview_media != d.taskbar_preview_media,
+                                        s,
+                                    ),
                                     HeroSwitch::new("taskbar-preview-media")
                                         .sm()
                                         .checked(app.taskbar_preview_media)
@@ -382,6 +411,11 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                                 .child(HeroSeparator::horizontal().opacity(0.45))
                                 .child(option_row(
                                     s.preview_pin_button_title,
+                                    mod_dot(
+                                        "mod-preview-pin",
+                                        app.taskbar_preview_pin_button != d.taskbar_preview_pin_button,
+                                        s,
+                                    ),
                                     HeroSwitch::new("taskbar-preview-pin")
                                         .sm()
                                         .checked(app.taskbar_preview_pin_button)
@@ -393,6 +427,11 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                                 .child(HeroSeparator::horizontal().opacity(0.45))
                                 .child(option_row(
                                     s.preview_animate_title,
+                                    mod_dot(
+                                        "mod-preview-animate",
+                                        app.taskbar_preview_animate != d.taskbar_preview_animate,
+                                        s,
+                                    ),
                                     HeroSwitch::new("taskbar-preview-animate")
                                         .sm()
                                         .checked(app.taskbar_preview_animate)
@@ -409,6 +448,11 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
             "bell",
             s.surface_notif_title,
             s.replace_notif_menu_desc,
+            mod_dot(
+                "mod-notif-menus",
+                app.notification_center_menus != d.notification_center_menus,
+                s,
+            ),
             HeroSwitch::new("notification-center-menus")
                 .sm()
                 .checked(app.notification_center_menus)
@@ -422,6 +466,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
             "text-field-focus",
             s.surface_edit_box_title,
             s.replace_edit_box_menu_desc,
+            mod_dot("mod-edit-box-menus", app.edit_box_menus != d.edit_box_menus, s),
             HeroSwitch::new("edit-box-menus")
                 .sm()
                 .checked(app.edit_box_menus)
@@ -435,6 +480,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
             "window-frame",
             s.surface_explorer_bar_title,
             s.replace_explorer_bar_menu_desc,
+            mod_dot("mod-explorer-bar-menus", app.explorer_bar_menus != d.explorer_bar_menus, s),
             HeroSwitch::new("explorer-bar-menus")
                 .sm()
                 .checked(app.explorer_bar_menus)
@@ -472,6 +518,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                 } else {
                     s.replace_win11_menu_desc_uninstalled
                 },
+                None,
                 HeroSwitch::new("enable-lynxmenu")
                     .checked(app.enabled)
                     .disabled(!app.installed)
@@ -487,6 +534,11 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                 .expanded(app.general_surfaces_expanded)
                 .accessibility_label(s.additional_surfaces_title)
                 .trailing_meta(format!("{enabled_surfaces} / 6"))
+                .edge_indicator(mod_dot(
+                    "mod-general-surfaces",
+                    general_surfaces_modified(app),
+                    s,
+                ))
                 .rounded_bottom(px(crate::ui_tweaks::SETTINGS_CARD_RADIUS_PX))
                 .on_toggle(cx.listener(|this, next, _, cx| {
                     this.toggle_general_surfaces_expanded(*next, cx);
@@ -533,8 +585,13 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                 .content(surfaces_panel),
         );
 
-    let edit_mode_section = section_block(
+    let edit_mode_section = section_block_mod(
         s.show_edit_button_title,
+        Some(mod_inline(
+            "mod-edit-button-mode",
+            app.edit_button_mode != d.edit_button_mode,
+            s,
+        )),
         HeroRadioGroup::new("edit-button-mode")
             .columns(2)
             .child(
@@ -622,6 +679,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                     "rocket-2",
                     s.auto_startup_title,
                     s.auto_startup_desc,
+                    Some(mod_dot("mod-auto-startup", app.auto_startup != d.auto_startup, s)),
                     HeroSwitch::new("auto-startup")
                         .checked(app.auto_startup)
                         .on_change(cx.listener(|this, next, _, cx| {
@@ -635,6 +693,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                     "minimize",
                     s.start_in_tray_title,
                     s.start_in_tray_desc,
+                    Some(mod_dot("mod-start-in-tray", app.start_in_tray != d.start_in_tray, s)),
                     HeroSwitch::new("start-in-tray")
                         .checked(app.start_in_tray)
                         .on_change(cx.listener(|this, next, _, cx| {
@@ -648,6 +707,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                     "square-top-down",
                     s.close_to_tray_title,
                     s.close_to_tray_desc,
+                    Some(mod_dot("mod-close-to-tray", app.close_to_tray != d.close_to_tray, s)),
                     HeroSwitch::new("close-to-tray")
                         .checked(app.close_to_tray)
                         .on_change(cx.listener(|this, next, _, cx| {
@@ -668,6 +728,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                     "global",
                     s.language_title,
                     s.language_desc,
+                    Some(mod_dot("mod-language", app.language_pref != d.language, s)),
                     HeroSelect::new(&app.language_select).w(rems(13.5)),
                     theme,
                     rtl,
@@ -680,6 +741,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                         "align-right",
                         s.rtl_layout_title,
                         s.rtl_layout_desc,
+                        Some(mod_dot("mod-rtl-layout", app.rtl_layout != d.rtl_layout, s)),
                         HeroSwitch::new("rtl-layout")
                             .checked(app.rtl_layout)
                             .on_change(cx.listener(|this, next, _, cx| {

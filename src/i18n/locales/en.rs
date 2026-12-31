@@ -900,4 +900,5 @@ pub(in crate::i18n) const EN: Strings = Strings {
     inst_task_remove_reg: "Removing Windows registration",
     inst_task_remove_data: "Removing saved settings",
     inst_dll_locked_note: "A file is currently in use by File Explorer and will finish updating after Explorer restarts.",
+    modified_from_default: "Changed from default",
 };

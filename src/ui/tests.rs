@@ -513,3 +513,41 @@ fn updates_page_status_and_search_cover_all_states() {
     let hits = super::search_settings_entries("automatic", Language::English);
     assert!(hits.iter().any(|h| h.target == SearchTarget::Page(AppPage::Updates)));
 }
+
+#[test]
+fn modified_helpers_match_extra_features_defaults() {
+    use super::modified::*;
+    let d = crate::config::ExtraFeatures::default();
+    assert!(!extra_clipboard_modified(&d));
+    assert!(!extra_view_modified(&d));
+    assert!(!extra_selection_modified(&d));
+    assert!(!extra_attributes_modified(&d));
+    assert!(!extra_folder_size_modified(&d));
+    assert!(!extra_utilities_modified(&d));
+    assert!(!extra_taskbar_modified(&d));
+    assert!(!go_to_surfaces_modified(&d));
+    assert!(!go_to_custom_modified(&d));
+    assert!(!go_to_builtins_modified(&d));
+
+    let mut m = d.clone();
+    m.copy_file_hash = true;
+    assert!(extra_clipboard_modified(&m));
+    m.view_toggles_desktop = true;
+    assert!(extra_view_modified(&m));
+    m.quick_select_style = crate::config::SelectMenuStyle::Inline;
+    assert!(extra_selection_modified(&m));
+    m.file_attributes_size = true;
+    assert!(extra_attributes_modified(&m));
+    m.folder_size_show_items = false;
+    assert!(extra_folder_size_modified(&m));
+    m.util_unblock_file = true;
+    assert!(extra_utilities_modified(&m));
+    m.taskbar_power_group = true;
+    assert!(extra_taskbar_modified(&m));
+    m.go_to_desktop = true;
+    assert!(go_to_surfaces_modified(&m));
+    m.go_to_hide_missing = true;
+    assert!(go_to_custom_modified(&m));
+    m.go_to_hidden_builtins.push("downloads".into());
+    assert!(go_to_builtins_modified(&m));
+}

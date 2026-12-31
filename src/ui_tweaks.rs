@@ -58,6 +58,30 @@ pub const TOGGLE_GROUP_ANIM_MS: u64 = 120;
 /// Animation duration (ms) for directional Settings sub-page enter transitions.
 pub const SUBPAGE_TRANSITION_MS: u64 = 180;
 
+/// Width (px) for the calm vertical modified-from-default edge/header bar.
+pub const MODIFIED_BAR_WIDTH_PX: f32 = 2.5;
+
+/// Resting height (px) for the vertical modified bar on settings rows (clears 16px card corners).
+pub const MODIFIED_BAR_ROW_HEIGHT_PX: f32 = 22.0;
+
+/// Resting height (px) for the inline vertical modified bar beside section/block titles.
+pub const MODIFIED_BAR_HEADER_HEIGHT_PX: f32 = 12.0;
+
+/// Resting accent opacity for the modified bar in dark mode.
+pub const MODIFIED_BAR_REST_OPACITY_DARK: f32 = 0.58;
+
+/// Resting accent opacity for the modified bar in light mode.
+pub const MODIFIED_BAR_REST_OPACITY_LIGHT: f32 = 0.62;
+
+/// Hover accent opacity for the modified bar.
+pub const MODIFIED_BAR_HOVER_OPACITY: f32 = 0.92;
+
+/// Enter animation duration (ms) when a setting leaves its default value.
+pub const MODIFIED_BAR_ENTER_MS: u64 = 190;
+
+/// Exit animation duration (ms) when a setting returns to its default value.
+pub const MODIFIED_BAR_EXIT_MS: u64 = 140;
+
 /// Sidebar expanded width (px) in the Settings window.
 pub const SIDEBAR_WIDTH_PX: f32 = 260.0;
 

@@ -229,6 +229,7 @@ pub(super) fn render_updates_page(app: &LynxMenuApp, cx: &mut Context<LynxMenuAp
         .into_any_element()
     });
 
+    let d = default_cfg();
     let auto_card = section_block(
         s.update_section_auto,
         HeroCard::new()
@@ -238,6 +239,11 @@ pub(super) fn render_updates_page(app: &LynxMenuApp, cx: &mut Context<LynxMenuAp
                 app.auto_check_updates,
                 s.update_auto_check_title,
                 s.update_auto_check_desc,
+                Some(mod_dot(
+                    "mod-auto-check-updates",
+                    app.auto_check_updates != d.auto_check_updates,
+                    s,
+                )),
                 HeroSwitch::new("auto-check-updates")
                     .checked(app.auto_check_updates)
                     .on_change(cx.listener(|this, next, _, cx| {
@@ -251,6 +257,11 @@ pub(super) fn render_updates_page(app: &LynxMenuApp, cx: &mut Context<LynxMenuAp
                 app.auto_download_updates,
                 s.update_auto_download_title,
                 s.update_auto_download_desc,
+                Some(mod_dot(
+                    "mod-auto-download-updates",
+                    app.auto_download_updates != d.auto_download_updates,
+                    s,
+                )),
                 HeroSwitch::new("auto-download-updates")
                     .checked(app.auto_download_updates)
                     .on_change(cx.listener(|this, next, _, cx| {

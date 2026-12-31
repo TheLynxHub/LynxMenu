@@ -900,4 +900,5 @@ pub(in crate::i18n) const DE: Strings = Strings {
     inst_task_remove_reg: "Windows-Registrierung wird entfernt",
     inst_task_remove_data: "Gespeicherte Einstellungen werden entfernt",
     inst_dll_locked_note: "Eine Datei wird vom Explorer verwendet und nach einem Neustart aktualisiert.",
+    modified_from_default: "Vom Standardwert geändert",
 };

@@ -900,4 +900,5 @@ pub(in crate::i18n) const JA: Strings = Strings {
     inst_task_remove_reg: "Windows の登録を削除しています",
     inst_task_remove_data: "保存済みの設定を削除しています",
     inst_dll_locked_note: "エクスプローラーが使用中のファイルは再起動後に更新されます。",
+    modified_from_default: "既定値から変更済み",
 };

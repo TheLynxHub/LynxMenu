@@ -19,6 +19,7 @@ pub mod kbd;
 pub mod link;
 pub mod list_box;
 pub mod meter;
+pub mod modified_bar;
 pub mod progress_bar;
 pub mod radio_group;
 pub mod scroll_shadow;
@@ -68,6 +69,7 @@ pub use link::{HeroLink, HeroLinkColor};
 pub use list_box::{HeroListBox, HeroListBoxItem, HeroListBoxSection};
 #[allow(unused_imports)]
 pub use meter::{HeroMeter, HeroMeterColor, HeroMeterSize};
+pub use modified_bar::HeroModifiedBar;
 #[allow(unused_imports)]
 pub use progress_bar::{HeroProgressBar, HeroProgressColor, HeroProgressSize};
 #[allow(unused_imports)]

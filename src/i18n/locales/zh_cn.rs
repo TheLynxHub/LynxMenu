@@ -900,4 +900,5 @@ pub(in crate::i18n) const ZH_CN: Strings = Strings {
     inst_task_remove_reg: "正在移除 Windows 注册项",
     inst_task_remove_data: "正在移除已保存的设置",
     inst_dll_locked_note: "有文件正被资源管理器占用，重启资源管理器后将完成更新。",
+    modified_from_default: "已偏离默认值",
 };
