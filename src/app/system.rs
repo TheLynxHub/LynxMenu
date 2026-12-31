@@ -70,6 +70,7 @@ impl LynxMenuApp {
     }
 
     pub(super) fn apply_loaded_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = registry::sync_auto_startup(self.config.auto_startup);
         let _ = registry::sync_debug_logging(self.config.debug_logging);
         let _ = registry::sync_edit_box_menus(self.config.edit_box_menus);
         self.language_pref = self.config.language;
@@ -139,6 +140,8 @@ impl LynxMenuApp {
         self.explorer_bar_menus = self.config.explorer_bar_menus;
         self.edit_box_menus = self.config.edit_box_menus;
         self.extra_features = self.config.extra_features.clone();
+        self.go_to_editing_idx = None;
+        self.go_to_adding_link = false;
         self.sync_extra_view_toggles();
         self.sync_extra_quick_select();
         self.sync_extra_file_attrs();
@@ -171,6 +174,11 @@ impl LynxMenuApp {
             self.installed && self.enabled && self.taskbar_hover_preview,
         );
         let _ = registry::sync_taskbar_hover_preview(self.taskbar_hover_preview);
+        if !self.taskbar_hover_preview
+            && let Some(preview) = self.preview_window.as_ref()
+        {
+            taskbar_preview::hide(preview, cx);
+        }
         taskbar_menu::set_hover_preview_delay_ms(self.taskbar_preview_delay.millis());
         self.sync_preview_options(cx);
         taskbar_menu::set_notification_center_active(
@@ -203,6 +211,7 @@ impl LynxMenuApp {
             popup_menu::set_menu_profile(handle, profile, cx);
             popup_menu::sync_popup_theme(handle, cx);
         }
+        self.sync_popup_update_ready(cx);
         self.diagnostics = registry::collect_diagnostics();
         self.diagnostics.accent_palette = match self.adapt_accent_custom_color {
             Some(rgb) => Some(registry::WindowsAccentPalette::from_rgb(rgb)),
@@ -355,7 +364,6 @@ impl LynxMenuApp {
             return;
         }
         self.config = imported;
-        let _ = registry::sync_auto_startup(self.config.auto_startup);
         self.apply_loaded_config(window, cx);
         self.push_toast(
             HeroToast::success(self.language.strings().notif_settings_imported),

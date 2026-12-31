@@ -643,7 +643,7 @@ pub struct Config {
     pub taskbar_preview_animate: bool,
     #[serde(default)]
     pub notification_center_menus: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub edit_box_menus: bool,
     #[serde(default = "default_true")]
     pub explorer_bar_menus: bool,
@@ -905,42 +905,20 @@ impl Config {
         })
     }
 
-    /// Restores user preferences to defaults while keeping profiles and exclusions intact.
+    /// Restores all preferences to defaults while keeping profiles, exclusions, and window size intact.
     pub fn reset_preferences(&mut self) -> Result<(), String> {
-        let defaults = Self::default();
-        self.language = defaults.language;
-        self.rtl_layout = defaults.rtl_layout;
-        self.font = defaults.font;
-        self.icon_pack = defaults.icon_pack;
-        self.solar_icon_style = defaults.solar_icon_style;
-        self.solar_duotone_color = defaults.solar_duotone_color;
-        self.solar_duotone_custom_color = defaults.solar_duotone_custom_color;
-        self.theme = defaults.theme;
-        self.menu_theme = defaults.menu_theme;
-        self.adapt_accent = defaults.adapt_accent;
-        self.adapt_accent_custom_color = defaults.adapt_accent_custom_color;
-        self.window_opacity = defaults.window_opacity;
-        self.menu_opacity = defaults.menu_opacity;
-        self.settings_content_width = defaults.settings_content_width;
-        self.menu_density = defaults.menu_density;
-        self.quick_bar_icon_only = defaults.quick_bar_icon_only;
-        self.hotkey_hint_style = defaults.hotkey_hint_style;
-        self.menu_animation = defaults.menu_animation;
-        self.animation_speed = defaults.animation_speed;
-        self.edit_button_mode = defaults.edit_button_mode;
-        self.taskbar_menus = defaults.taskbar_menus;
-        self.taskbar_app_menus = defaults.taskbar_app_menus;
-        self.notification_center_menus = defaults.notification_center_menus;
-        self.edit_box_menus = defaults.edit_box_menus;
-        self.explorer_bar_menus = defaults.explorer_bar_menus;
-        self.extra_features = defaults.extra_features;
-        self.start_in_tray = defaults.start_in_tray;
-        self.close_to_tray = defaults.close_to_tray;
-        self.debug_logging = defaults.debug_logging;
-        self.auto_check_updates = defaults.auto_check_updates;
-        self.auto_download_updates = defaults.auto_download_updates;
-        self.skipped_update_version = defaults.skipped_update_version;
-        self.save()
+        self.reset_preferences_to_path(&config_path())
+    }
+
+    pub fn reset_preferences_to_path(&mut self, path: &Path) -> Result<(), String> {
+        *self = Self {
+            active_profile: std::mem::take(&mut self.active_profile),
+            profiles: std::mem::take(&mut self.profiles),
+            exclusions: std::mem::take(&mut self.exclusions),
+            settings_window_size: self.settings_window_size,
+            ..Self::default()
+        };
+        self.save_to_path(path)
     }
 
     pub fn active_menu_profile(&self) -> MenuProfile {

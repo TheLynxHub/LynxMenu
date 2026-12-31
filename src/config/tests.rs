@@ -1117,3 +1117,78 @@ fn export_and_import_roundtrip_and_rejects_invalid_files() {
     assert!(Config::parse_import_json(r#"{"version":999}"#).is_err());
     assert!(Config::parse_import_json(r#"{"version":1,"window_opacity":"loud"}"#).is_err());
 }
+
+#[test]
+fn reset_preferences_restores_all_defaults_and_preserves_user_data() {
+    let path = temp_config_path("reset_prefs");
+    let mut cfg = Config {
+        language: crate::i18n::LanguagePreference::Persian,
+        rtl_layout: false,
+        font: FontPreference::Default,
+        icon_pack: IconPack::Solar,
+        theme: ThemePreference::Dark,
+        menu_theme: MenuTheme::Lynx,
+        adapt_accent: true,
+        adapt_accent_custom_color: Some([0x11, 0x22, 0x33]),
+        window_opacity: 40,
+        menu_opacity: 30,
+        settings_content_width: SettingsContentWidth::Full,
+        menu_density: MenuDensity::Compact,
+        quick_bar_icon_only: true,
+        hotkey_hint_style: HotkeyHintStyle::Keycaps,
+        menu_animation: MenuAnimation::Fade,
+        animation_speed: AnimationSpeed::Relaxed,
+        edit_button_mode: EditButtonMode::Disabled,
+        taskbar_menus: false,
+        taskbar_app_menus: false,
+        taskbar_hover_preview: true,
+        taskbar_preview_layout: TaskbarPreviewLayout::List,
+        taskbar_preview_size: TaskbarPreviewSize::Large,
+        taskbar_preview_delay: TaskbarPreviewDelay::Fast,
+        taskbar_preview_media: false,
+        taskbar_preview_pin_button: false,
+        taskbar_preview_animate: false,
+        notification_center_menus: true,
+        edit_box_menus: false,
+        explorer_bar_menus: false,
+        auto_startup: false,
+        start_in_tray: false,
+        close_to_tray: false,
+        debug_logging: true,
+        auto_check_updates: false,
+        auto_download_updates: false,
+        skipped_update_version: Some("9.9.9".into()),
+        settings_window_size: Some([1024, 720]),
+        active_profile: "work".into(),
+        ..Config::default()
+    };
+    cfg.extra_features.go_to = true;
+    cfg.extra_features.go_to_custom_items.push(GoToCustomItem {
+        label: "Docs".into(),
+        path: r"C:\Docs".into(),
+        kind: GoToCustomKind::Folder,
+        group: String::new(),
+    });
+    cfg.exclusions.paths.push(r"C:\Temp".into());
+    let mut profile = MenuProfile::default();
+    profile.hidden_items.push("share".into());
+    cfg.profiles.insert("work".into(), profile);
+
+    let expected = Config {
+        active_profile: cfg.active_profile.clone(),
+        profiles: cfg.profiles.clone(),
+        exclusions: cfg.exclusions.clone(),
+        settings_window_size: cfg.settings_window_size,
+        ..Config::default()
+    };
+
+    cfg.reset_preferences_to_path(&path).unwrap();
+    assert_eq!(cfg, expected);
+
+    let reloaded = Config::load_from_path(&path, LegacyRegistryPrefs::default);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    assert_eq!(reloaded, expected);
+
+    let missing_edit_box: Config = serde_json::from_str("{}").unwrap();
+    assert!(missing_edit_box.edit_box_menus);
+}
