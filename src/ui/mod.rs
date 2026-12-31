@@ -44,6 +44,7 @@ mod go_to;
 mod menu_tools;
 mod modified;
 mod nav;
+mod new_items;
 mod system;
 mod updates;
 #[cfg(test)]
@@ -62,6 +63,10 @@ pub(crate) use nav::{
     SystemSubPage, search_settings_entries,
 };
 use nav::*;
+pub(crate) use new_items::{
+    NewItemLocation, has_new_in_location, has_new_in_page,
+    is_item_new as is_new_setting_item, mark_location_seen as mark_new_location_seen,
+};
 use appearance::*;
 use system::*;
 use updates::*;
@@ -327,7 +332,7 @@ fn render_sidebar(
 
     let nav_item = |id: &'static str,
                     target: AppPage,
-                    show_update_dot: bool,
+                    dot_color: Option<HeroBadgeColor>,
                     cx: &mut Context<LynxMenuApp>| {
         let selected = page == target;
         let label = target.title(s);
@@ -345,7 +350,7 @@ fn render_sidebar(
             item = item
                 .tooltip(label)
                 .tooltip_shortcut(target.shortcut_label());
-            if show_update_dot {
+            if let Some(color) = dot_color {
                 let icon_color = if selected {
                     hero.accent_soft_foreground
                 } else {
@@ -353,19 +358,15 @@ fn render_sidebar(
                 };
                 item = item.leading(
                     HeroBadgeAnchor::new(icon.size(px(18.)).text_color(icon_color))
-                        .badge(HeroBadge::dot().color(HeroBadgeColor::Accent).dot_size(px(7.))),
+                        .badge(HeroBadge::dot().color(color).dot_size(px(7.))),
                 );
             } else {
                 item = item.icon(icon);
             }
         } else {
             item = item.icon(icon);
-            if show_update_dot {
-                item = item.trailing(
-                    HeroBadge::dot()
-                        .color(HeroBadgeColor::Accent)
-                        .dot_size(px(7.)),
-                );
+            if let Some(color) = dot_color {
+                item = item.trailing(HeroBadge::dot().color(color).dot_size(px(7.)));
             }
         }
         item
@@ -412,17 +413,56 @@ fn render_sidebar(
             div().w_full().px_3().child(results).into_any_element()
         }
     } else {
+        let new_dot = |target: AppPage| {
+            app.has_new_in_page(target).then_some(HeroBadgeColor::New)
+        };
+        let updates_dot = if has_update {
+            Some(HeroBadgeColor::Accent)
+        } else {
+            new_dot(AppPage::Updates)
+        };
+
         let primary_section = HeroListBoxSection::new()
-            .child(nav_item("nav-general", AppPage::General, false, cx))
-            .child(nav_item("nav-appearance", AppPage::Appearance, false, cx))
-            .child(nav_item("nav-menu-tools", AppPage::MenuTools, false, cx))
-            .child(nav_item("nav-go-to", AppPage::GoTo, false, cx));
+            .child(nav_item(
+                "nav-general",
+                AppPage::General,
+                new_dot(AppPage::General),
+                cx,
+            ))
+            .child(nav_item(
+                "nav-appearance",
+                AppPage::Appearance,
+                new_dot(AppPage::Appearance),
+                cx,
+            ))
+            .child(nav_item(
+                "nav-menu-tools",
+                AppPage::MenuTools,
+                new_dot(AppPage::MenuTools),
+                cx,
+            ))
+            .child(nav_item(
+                "nav-go-to",
+                AppPage::GoTo,
+                new_dot(AppPage::GoTo),
+                cx,
+            ));
 
         let utility_section = HeroListBoxSection::new()
             .separator_before(true)
-            .child(nav_item("nav-extensions", AppPage::Extensions, false, cx))
-            .child(nav_item("nav-system", AppPage::System, false, cx))
-            .child(nav_item("nav-updates", AppPage::Updates, has_update, cx));
+            .child(nav_item(
+                "nav-extensions",
+                AppPage::Extensions,
+                new_dot(AppPage::Extensions),
+                cx,
+            ))
+            .child(nav_item(
+                "nav-system",
+                AppPage::System,
+                new_dot(AppPage::System),
+                cx,
+            ))
+            .child(nav_item("nav-updates", AppPage::Updates, updates_dot, cx));
 
         div()
             .w_full()

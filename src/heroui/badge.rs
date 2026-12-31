@@ -18,6 +18,7 @@ pub enum HeroBadgeColor {
     Success,
     Warning,
     Danger,
+    New,
 }
 
 /// Fill style matching HeroUI v3 `badge.css`.
@@ -136,6 +137,9 @@ impl HeroBadge {
             (HeroBadgeVariant::Primary, HeroBadgeColor::Danger) => {
                 (tokens.danger, tokens.danger_foreground)
             }
+            (HeroBadgeVariant::Primary, HeroBadgeColor::New) => {
+                (tokens.new_item, tokens.new_item_foreground)
+            }
             (HeroBadgeVariant::Secondary, HeroBadgeColor::Default) => {
                 (tokens.default, tokens.default_foreground)
             }
@@ -151,6 +155,9 @@ impl HeroBadge {
             (HeroBadgeVariant::Secondary, HeroBadgeColor::Danger) => {
                 (tokens.default, tokens.danger_soft_foreground)
             }
+            (HeroBadgeVariant::Secondary, HeroBadgeColor::New) => {
+                (tokens.default, tokens.new_item_soft_foreground)
+            }
             (HeroBadgeVariant::Soft, HeroBadgeColor::Default) => {
                 (tokens.default_soft, tokens.default_soft_foreground)
             }
@@ -165,6 +172,9 @@ impl HeroBadge {
             }
             (HeroBadgeVariant::Soft, HeroBadgeColor::Danger) => {
                 (tokens.danger_soft, tokens.danger_soft_foreground)
+            }
+            (HeroBadgeVariant::Soft, HeroBadgeColor::New) => {
+                (tokens.new_item_soft, tokens.new_item_soft_foreground)
             }
         }
     }

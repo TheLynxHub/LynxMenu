@@ -172,7 +172,11 @@ pub(super) fn render_menu_tools_root(
         clipboard_count > 0,
         s.card_extra_clipboard,
         s.menu_tools_clipboard_summary,
-        Some(clipboard_meta),
+        with_new_dot(
+            Some(clipboard_meta),
+            app.has_new_in_location(NewItemLocation::MenuToolsSub(MenuToolsSubPage::Clipboard)),
+            cx,
+        ),
         Some(mod_bar_reset(
             "mod-tools-clipboard",
             extra_clipboard_modified(&app.extra_features),
@@ -196,6 +200,7 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_view_menu,
         s.menu_tools_view_summary,
         app.extra_features.view_toggles,
+        app.has_new_in_location(NewItemLocation::MenuToolsSub(MenuToolsSubPage::ViewMenu)),
         Some(mod_bar_reset(
             "mod-tools-view",
             extra_view_modified(&app.extra_features),
@@ -222,6 +227,7 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_select,
         s.menu_tools_select_summary,
         app.extra_features.quick_select,
+        app.has_new_in_location(NewItemLocation::MenuToolsSub(MenuToolsSubPage::Selection)),
         Some(mod_bar_reset(
             "mod-tools-selection",
             extra_selection_modified(&app.extra_features),
@@ -248,6 +254,7 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_attr,
         s.menu_tools_attr_summary,
         app.extra_features.file_attributes,
+        app.has_new_in_location(NewItemLocation::MenuToolsSub(MenuToolsSubPage::Attributes)),
         Some(mod_bar_reset(
             "mod-tools-attributes",
             extra_attributes_modified(&app.extra_features),
@@ -274,6 +281,7 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_folder_size,
         s.menu_tools_folder_size_summary,
         app.extra_features.folder_size,
+        app.has_new_in_location(NewItemLocation::MenuToolsSub(MenuToolsSubPage::FolderSize)),
         Some(mod_bar_reset(
             "mod-tools-folder-size",
             extra_folder_size_modified(&app.extra_features),
@@ -300,6 +308,7 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_utils,
         s.menu_tools_utils_summary,
         app.extra_features.quick_utilities,
+        app.has_new_in_location(NewItemLocation::MenuToolsSub(MenuToolsSubPage::QuickUtilities)),
         Some(mod_bar_reset(
             "mod-tools-utilities",
             extra_utilities_modified(&app.extra_features),
@@ -326,6 +335,7 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_taskbar_power,
         s.menu_tools_taskbar_summary,
         app.extra_features.taskbar_power_actions,
+        app.has_new_in_location(NewItemLocation::MenuToolsSub(MenuToolsSubPage::TaskbarPower)),
         Some(mod_bar_reset(
             "mod-tools-taskbar",
             extra_taskbar_modified(&app.extra_features),

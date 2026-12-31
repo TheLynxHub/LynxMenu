@@ -902,4 +902,5 @@ pub(in crate::i18n) const ES: Strings = Strings {
     inst_dll_locked_note: "Un archivo está en uso por el Explorador y se actualizará al reiniciarlo.",
     modified_from_default: "Cambiado del valor predeterminado",
     reset_to_default: "Restablecer a predeterminado",
+    badge_new: "Nuevo",
 };

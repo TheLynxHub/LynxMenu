@@ -141,7 +141,11 @@ pub(super) fn render_go_to_root(
         custom_count > 0,
         s.extra_go_to_custom_title,
         s.extra_go_to_custom_desc,
-        Some(custom_meta),
+        with_new_dot(
+            Some(custom_meta),
+            app.has_new_in_location(NewItemLocation::GoToSub(GoToSubPage::CustomItems)),
+            cx,
+        ),
         Some(mod_dot("mod-go-to-custom", go_to_custom_modified(&app.extra_features), s)),
         true,
         false,
@@ -157,7 +161,11 @@ pub(super) fn render_go_to_root(
         enabled_groups > 0,
         s.extra_go_to_builtins_title,
         s.go_to_builtins_nav_desc,
-        Some(builtins_meta),
+        with_new_dot(
+            Some(builtins_meta),
+            app.has_new_in_location(NewItemLocation::GoToSub(GoToSubPage::BuiltIn)),
+            cx,
+        ),
         Some(mod_bar_reset(
             "mod-go-to-builtins",
             go_to_builtins_modified(&app.extra_features),

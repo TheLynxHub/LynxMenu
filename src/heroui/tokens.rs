@@ -152,6 +152,11 @@ pub struct HeroTokens {
     pub danger_soft_foreground: Hsla,
     pub danger_soft_hover: Hsla,
 
+    pub new_item: Hsla,
+    pub new_item_foreground: Hsla,
+    pub new_item_soft: Hsla,
+    pub new_item_soft_foreground: Hsla,
+
     // Form fields
     pub field_background: Hsla,
     pub field_foreground: Hsla,
@@ -210,6 +215,9 @@ impl HeroTokens {
         let warning_foreground = eclipse;
         let danger = oklch(0.6532, 0.2328, 25.74);
         let danger_foreground = snow;
+        // Matches LynxHub `:root --color-LynxPurple`.
+        let new_item = oklch(0.636, 0.305, 319.947);
+        let new_item_foreground = snow;
 
         let segment = white;
         let segment_foreground = eclipse;
@@ -273,6 +281,10 @@ impl HeroTokens {
             danger_soft: danger.opacity(0.15),
             danger_soft_foreground: mix_weighted(danger, 70.0, foreground, 40.0),
             danger_soft_hover: danger.opacity(0.20),
+            new_item,
+            new_item_foreground,
+            new_item_soft: new_item.opacity(0.16),
+            new_item_soft_foreground: mix_weighted(new_item, 90.0, foreground, 10.0),
             field_background,
             field_foreground,
             field_placeholder: muted,
@@ -320,6 +332,9 @@ impl HeroTokens {
         let warning_foreground = eclipse;
         let danger = oklch(0.594, 0.1967, 24.63);
         let danger_foreground = snow;
+        // Matches LynxHub `.dark --color-LynxPurple`.
+        let new_item = oklch(0.581, 0.299, 307.027);
+        let new_item_foreground = snow;
 
         let segment = oklch(0.3964, 0.01, 285.93);
         let segment_foreground = foreground;
@@ -383,6 +398,10 @@ impl HeroTokens {
             danger_soft: danger.opacity(0.15),
             danger_soft_foreground: mix_weighted(danger, 80.0, foreground, 30.0),
             danger_soft_hover: danger.opacity(0.20),
+            new_item,
+            new_item_foreground,
+            new_item_soft: new_item.opacity(0.22),
+            new_item_soft_foreground: mix_weighted(new_item, 68.0, snow, 32.0),
             field_background,
             field_foreground,
             field_placeholder: muted,

@@ -902,4 +902,5 @@ pub(in crate::i18n) const FA: Strings = Strings {
     inst_dll_locked_note: "یکی از فایل‌ها توسط اکسپلورر در حال استفاده است و پس از راه‌اندازی مجدد اکسپلورر به‌روز می‌شود.",
     modified_from_default: "تغییریافته از پیش‌فرض",
     reset_to_default: "بازنشانی به پیش‌فرض",
+    badge_new: "جدید",
 };

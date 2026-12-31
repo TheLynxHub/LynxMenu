@@ -661,6 +661,10 @@ pub struct Config {
     pub skipped_update_version: Option<String>,
     #[serde(default)]
     pub settings_window_size: Option<[u32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_features_since: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen_new_items: Vec<String>,
     pub active_profile: String,
     pub profiles: BTreeMap<String, MenuProfile>,
     pub exclusions: ExclusionRules,
@@ -711,6 +715,8 @@ impl Default for Config {
             auto_download_updates: true,
             skipped_update_version: None,
             settings_window_size: None,
+            new_features_since: Some(env!("CARGO_PKG_VERSION").to_string()),
+            seen_new_items: Vec::new(),
             active_profile: "default".to_string(),
             profiles: BTreeMap::new(),
             exclusions: ExclusionRules::default(),
@@ -916,6 +922,8 @@ impl Config {
             profiles: std::mem::take(&mut self.profiles),
             exclusions: std::mem::take(&mut self.exclusions),
             settings_window_size: self.settings_window_size,
+            new_features_since: self.new_features_since.clone(),
+            seen_new_items: std::mem::take(&mut self.seen_new_items),
             ..Self::default()
         };
         self.save_to_path(path)

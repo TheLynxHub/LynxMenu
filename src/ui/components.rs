@@ -303,6 +303,42 @@ pub(super) fn title_with_mod(
         .into_any_element()
 }
 
+pub(super) fn new_item_dot() -> AnyElement {
+    HeroBadge::dot()
+        .color(HeroBadgeColor::New)
+        .dot_size(px(7.))
+        .into_any_element()
+}
+
+pub(super) fn new_item_chip(s: &'static Strings) -> AnyElement {
+    HeroChip::new(s.badge_new)
+        .color(HeroChipColor::New)
+        .variant(HeroChipVariant::Soft)
+        .sm()
+        .into_any_element()
+}
+
+pub(super) fn with_new_dot(
+    trailing: Option<AnyElement>,
+    is_new: bool,
+    cx: &App,
+) -> Option<AnyElement> {
+    if !is_new {
+        return trailing;
+    }
+    Some(match trailing {
+        Some(el) => h_flex()
+            .flex_row_dir(cx)
+            .flex_shrink_0()
+            .items_center()
+            .gap_2()
+            .child(el)
+            .child(new_item_dot())
+            .into_any_element(),
+        None => new_item_dot(),
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn nav_setting_row(
     id: impl Into<ElementId>,
@@ -488,6 +524,7 @@ pub(super) fn tool_switch_nav_row(
     title: &'static str,
     description: impl Into<SharedString>,
     checked: bool,
+    new_dot: bool,
     mod_dot: Option<HeroModifiedBar>,
     round_top: bool,
     round_bottom: bool,
@@ -615,9 +652,12 @@ pub(super) fn tool_switch_nav_row(
         )
         .child(
             h_flex()
+                .flex_row_dir(cx)
                 .flex_shrink_0()
                 .items_center()
+                .gap_2()
                 .py_2()
+                .when(new_dot, |this| this.child(new_item_dot()))
                 .child(
                     HeroSwitch::new(switch_id)
                         .checked(checked)

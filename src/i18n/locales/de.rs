@@ -902,4 +902,5 @@ pub(in crate::i18n) const DE: Strings = Strings {
     inst_dll_locked_note: "Eine Datei wird vom Explorer verwendet und nach einem Neustart aktualisiert.",
     modified_from_default: "Vom Standardwert geändert",
     reset_to_default: "Auf Standard zurücksetzen",
+    badge_new: "Neu",
 };

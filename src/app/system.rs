@@ -355,6 +355,8 @@ impl LynxMenuApp {
         if let Some(size) = self.config.settings_window_size {
             imported.settings_window_size = Some(size);
         }
+        imported.new_features_since = self.config.new_features_since.clone();
+        imported.seen_new_items = self.config.seen_new_items.clone();
         if let Err(err) = imported.save() {
             let s = self.language.strings();
             self.push_toast(

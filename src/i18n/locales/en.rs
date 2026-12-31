@@ -902,4 +902,5 @@ pub(in crate::i18n) const EN: Strings = Strings {
     inst_dll_locked_note: "A file is currently in use by File Explorer and will finish updating after Explorer restarts.",
     modified_from_default: "Changed from default",
     reset_to_default: "Reset to default",
+    badge_new: "New",
 };

@@ -902,4 +902,5 @@ pub(in crate::i18n) const JA: Strings = Strings {
     inst_dll_locked_note: "エクスプローラーが使用中のファイルは再起動後に更新されます。",
     modified_from_default: "既定値から変更済み",
     reset_to_default: "既定値に戻す",
+    badge_new: "新着",
 };

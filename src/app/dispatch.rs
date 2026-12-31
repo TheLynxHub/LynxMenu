@@ -125,6 +125,9 @@ impl LynxMenuApp {
                         app.install_ready_update(cx);
                     } else {
                         app.window_visible = true;
+                        if app.active_page != ui::AppPage::Updates {
+                            app.dismiss_active_new_items();
+                        }
                         app.active_page = ui::AppPage::Updates;
                         app.sync_profiling_state();
                         cx.notify();
@@ -133,6 +136,9 @@ impl LynxMenuApp {
                 }
                 ID_CHECK_UPDATES => {
                     app.window_visible = true;
+                    if app.active_page != ui::AppPage::Updates {
+                        app.dismiss_active_new_items();
+                    }
                     app.active_page = ui::AppPage::Updates;
                     app.sync_profiling_state();
                     show_main_window(app.main_window, app.main_hwnd_raw, cx);

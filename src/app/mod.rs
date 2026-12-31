@@ -694,6 +694,7 @@ impl LynxMenuApp {
         let weak_close = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             let _ = weak_close.update(cx, |app, _| {
+                app.dismiss_active_new_items();
                 app.flush_window_size_save(Some(window));
                 if !force_quit_cb.load(Ordering::Acquire) && close_flag_cb.load(Ordering::Acquire) {
                     app.window_visible = false;

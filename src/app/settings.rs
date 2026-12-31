@@ -648,6 +648,11 @@ impl LynxMenuApp {
     }
 
     pub(crate) fn reveal_go_to_settings(&mut self, cx: &mut Context<Self>) {
+        if self.active_page != ui::AppPage::GoTo
+            || self.go_to_subpage != Some(ui::GoToSubPage::CustomItems)
+        {
+            self.dismiss_active_new_items();
+        }
         self.active_page = ui::AppPage::GoTo;
         self.appearance_subpage = None;
         self.menu_tools_subpage = None;

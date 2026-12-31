@@ -1,11 +1,80 @@
 use super::*;
 
 impl LynxMenuApp {
+    pub(crate) fn active_new_item_location(&self) -> ui::NewItemLocation {
+        match self.active_page {
+            ui::AppPage::Appearance => self
+                .appearance_subpage
+                .map_or(ui::NewItemLocation::Page(ui::AppPage::Appearance), ui::NewItemLocation::AppearanceSub),
+            ui::AppPage::MenuTools => self
+                .menu_tools_subpage
+                .map_or(ui::NewItemLocation::Page(ui::AppPage::MenuTools), ui::NewItemLocation::MenuToolsSub),
+            ui::AppPage::GoTo => self
+                .go_to_subpage
+                .map_or(ui::NewItemLocation::Page(ui::AppPage::GoTo), ui::NewItemLocation::GoToSub),
+            ui::AppPage::System => self
+                .system_subpage
+                .map_or(ui::NewItemLocation::Page(ui::AppPage::System), ui::NewItemLocation::SystemSub),
+            page => ui::NewItemLocation::Page(page),
+        }
+    }
+
+    pub(crate) fn dismiss_active_new_items(&mut self) {
+        let loc = self.active_new_item_location();
+        let mut changed = ui::mark_new_location_seen(
+            loc,
+            self.config.new_features_since.as_deref(),
+            &mut self.config.seen_new_items,
+        );
+        if self.active_page == ui::AppPage::General && self.general_surfaces_expanded {
+            changed |= ui::mark_new_location_seen(
+                ui::NewItemLocation::GeneralSurfaces,
+                self.config.new_features_since.as_deref(),
+                &mut self.config.seen_new_items,
+            );
+        }
+        if changed {
+            let _ = self.config.save();
+        }
+    }
+
+    pub(crate) fn has_new_in_page(&self, page: ui::AppPage) -> bool {
+        ui::has_new_in_page(
+            page,
+            self.config.new_features_since.as_deref(),
+            &self.config.seen_new_items,
+        )
+    }
+
+    pub(crate) fn has_new_in_location(&self, location: ui::NewItemLocation) -> bool {
+        ui::has_new_in_location(
+            location,
+            self.config.new_features_since.as_deref(),
+            &self.config.seen_new_items,
+        )
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn is_setting_new(&self, id: &str) -> bool {
+        ui::is_new_setting_item(
+            id,
+            self.config.new_features_since.as_deref(),
+            &self.config.seen_new_items,
+        )
+    }
+
     pub(crate) fn select_page(&mut self, page: ui::AppPage, cx: &mut Context<Self>) {
-        let cleared_subpage = self.appearance_subpage.take().is_some()
-            | self.menu_tools_subpage.take().is_some()
-            | self.go_to_subpage.take().is_some()
-            | self.system_subpage.take().is_some();
+        let cleared_subpage = self.appearance_subpage.is_some()
+            || self.menu_tools_subpage.is_some()
+            || self.go_to_subpage.is_some()
+            || self.system_subpage.is_some();
+        if self.active_page != page || cleared_subpage {
+            self.dismiss_active_new_items();
+        }
+        self.appearance_subpage = None;
+        self.menu_tools_subpage = None;
+        self.go_to_subpage = None;
+        self.system_subpage = None;
         self.go_to_adding_link = false;
         self.go_to_editing_idx = None;
         if self.active_page != page {
@@ -35,6 +104,9 @@ impl LynxMenuApp {
     ) {
         let page_changed = self.active_page != ui::AppPage::Appearance;
         let sub_changed = self.appearance_subpage != subpage;
+        if page_changed || sub_changed {
+            self.dismiss_active_new_items();
+        }
         self.active_page = ui::AppPage::Appearance;
         self.appearance_subpage = subpage;
         self.menu_tools_subpage = None;
@@ -57,6 +129,9 @@ impl LynxMenuApp {
     ) {
         let page_changed = self.active_page != ui::AppPage::MenuTools;
         let sub_changed = self.menu_tools_subpage != subpage;
+        if page_changed || sub_changed {
+            self.dismiss_active_new_items();
+        }
         self.active_page = ui::AppPage::MenuTools;
         self.menu_tools_subpage = subpage;
         self.appearance_subpage = None;
@@ -79,6 +154,9 @@ impl LynxMenuApp {
     ) {
         let page_changed = self.active_page != ui::AppPage::GoTo;
         let sub_changed = self.go_to_subpage != subpage;
+        if page_changed || sub_changed {
+            self.dismiss_active_new_items();
+        }
         self.active_page = ui::AppPage::GoTo;
         self.go_to_subpage = subpage;
         self.appearance_subpage = None;
@@ -103,6 +181,9 @@ impl LynxMenuApp {
     ) {
         let page_changed = self.active_page != ui::AppPage::System;
         let sub_changed = self.system_subpage != subpage;
+        if page_changed || sub_changed {
+            self.dismiss_active_new_items();
+        }
         self.active_page = ui::AppPage::System;
         self.system_subpage = subpage;
         self.appearance_subpage = None;
@@ -123,20 +204,24 @@ impl LynxMenuApp {
 
     pub(crate) fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_page == ui::AppPage::Appearance && self.appearance_subpage.is_some() {
+            self.dismiss_active_new_items();
             self.appearance_subpage = None;
             self.focus_handle.focus(window, cx);
             cx.notify();
         } else if self.active_page == ui::AppPage::MenuTools && self.menu_tools_subpage.is_some() {
+            self.dismiss_active_new_items();
             self.menu_tools_subpage = None;
             self.focus_handle.focus(window, cx);
             cx.notify();
         } else if self.active_page == ui::AppPage::GoTo && self.go_to_subpage.is_some() {
+            self.dismiss_active_new_items();
             self.go_to_subpage = None;
             self.go_to_adding_link = false;
             self.go_to_editing_idx = None;
             self.focus_handle.focus(window, cx);
             cx.notify();
         } else if self.active_page == ui::AppPage::System && self.system_subpage.is_some() {
+            self.dismiss_active_new_items();
             self.system_subpage = None;
             self.focus_handle.focus(window, cx);
             cx.notify();
@@ -218,6 +303,9 @@ impl LynxMenuApp {
         cx: &mut Context<Self>,
     ) {
         if self.general_surfaces_expanded != expanded {
+            if !expanded {
+                self.dismiss_active_new_items();
+            }
             self.general_surfaces_expanded = expanded;
             cx.notify();
         }

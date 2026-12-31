@@ -439,7 +439,11 @@ pub(super) fn render_appearance_root(
         false,
         s.menu_theme_title,
         s.menu_theme_desc,
-        Some(menu_theme_value),
+        with_new_dot(
+            Some(menu_theme_value),
+            app.has_new_in_location(NewItemLocation::AppearanceSub(AppearanceSubPage::MenuTheme)),
+            cx,
+        ),
         Some(mod_bar_reset(
             "mod-menu-theme-nav",
             app.menu_theme != d.menu_theme,
@@ -462,7 +466,11 @@ pub(super) fn render_appearance_root(
         false,
         s.card_icons,
         appearance_icons_summary(app.icon_pack, app.solar_icon_style, s),
-        Some(mini_icons_preview),
+        with_new_dot(
+            Some(mini_icons_preview),
+            app.has_new_in_location(NewItemLocation::AppearanceSub(AppearanceSubPage::Icons)),
+            cx,
+        ),
         Some(mod_bar_reset(
             "mod-icons-nav",
             appearance_icons_modified(app),
@@ -485,7 +493,11 @@ pub(super) fn render_appearance_root(
         false,
         s.layout_motion_title,
         appearance_layout_summary(app.menu_density, app.menu_animation, app.animation_speed, s),
-        None,
+        with_new_dot(
+            None,
+            app.has_new_in_location(NewItemLocation::AppearanceSub(AppearanceSubPage::LayoutMotion)),
+            cx,
+        ),
         Some(mod_bar_reset(
             "mod-layout-nav",
             appearance_layout_modified(app),
@@ -909,25 +921,39 @@ pub(super) fn render_appearance_root(
                                 .min_w_0()
                                 .gap_0p5()
                                 .when(rtl, |this| this.items_end().text_right())
-                                .child(title_with_mod(
-                                    div()
-                                        .text_sm()
-                                        .font_medium()
-                                        .text_color(hero.foreground)
-                                        .child(crate::i18n::rtl_text(s.content_width_title, rtl)),
-                                    Some(mod_inline_reset(
-                                        "mod-content-width",
-                                        app.settings_content_width != d.settings_content_width,
-                                        s,
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.set_settings_content_width(
-                                                d.settings_content_width,
-                                                cx,
-                                            );
-                                        }),
-                                    )),
-                                    rtl,
-                                ))
+                                .child(
+                                    h_flex()
+                                        .flex_row_dir(cx)
+                                        .items_center()
+                                        .gap_2()
+                                        .child(title_with_mod(
+                                            div()
+                                                .text_sm()
+                                                .font_medium()
+                                                .text_color(hero.foreground)
+                                                .child(crate::i18n::rtl_text(
+                                                    s.content_width_title,
+                                                    rtl,
+                                                )),
+                                            Some(mod_inline_reset(
+                                                "mod-content-width",
+                                                app.settings_content_width
+                                                    != d.settings_content_width,
+                                                s,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.set_settings_content_width(
+                                                        d.settings_content_width,
+                                                        cx,
+                                                    );
+                                                }),
+                                            )),
+                                            rtl,
+                                        ))
+                                        .when(
+                                            app.is_setting_new("settings_content_width"),
+                                            |row| row.child(new_item_chip(s)),
+                                        ),
+                                )
                                 .child(
                                     div()
                                         .text_xs()

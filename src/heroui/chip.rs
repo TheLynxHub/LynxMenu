@@ -18,6 +18,7 @@ pub enum HeroChipColor {
     Success,
     Warning,
     Danger,
+    New,
 }
 
 /// Fill style matching HeroUI v3 `chip.css`.
@@ -103,6 +104,9 @@ impl HeroChip {
             (HeroChipVariant::Primary, HeroChipColor::Default) => {
                 (tokens.default, tokens.default_foreground)
             }
+            (HeroChipVariant::Primary, HeroChipColor::New) => {
+                (tokens.new_item, tokens.new_item_foreground)
+            }
             (HeroChipVariant::Soft, HeroChipColor::Accent) => {
                 (tokens.accent_soft, tokens.accent_soft_foreground)
             }
@@ -118,6 +122,9 @@ impl HeroChip {
             (HeroChipVariant::Soft, HeroChipColor::Default) => {
                 (tokens.default_soft, tokens.default_soft_foreground)
             }
+            (HeroChipVariant::Soft, HeroChipColor::New) => {
+                (tokens.new_item_soft, tokens.new_item_soft_foreground)
+            }
             (HeroChipVariant::Secondary, c) => {
                 let fg = match c {
                     HeroChipColor::Default => tokens.default_foreground,
@@ -125,6 +132,7 @@ impl HeroChip {
                     HeroChipColor::Success => tokens.success_soft_foreground,
                     HeroChipColor::Warning => tokens.warning_soft_foreground,
                     HeroChipColor::Danger => tokens.danger_soft_foreground,
+                    HeroChipColor::New => tokens.new_item_soft_foreground,
                 };
                 (tokens.default, fg)
             }
@@ -135,6 +143,7 @@ impl HeroChip {
                     HeroChipColor::Success => tokens.success_soft_foreground,
                     HeroChipColor::Warning => tokens.warning_soft_foreground,
                     HeroChipColor::Danger => tokens.danger_soft_foreground,
+                    HeroChipColor::New => tokens.new_item_soft_foreground,
                 };
                 (gpui_kit::transparent_black(), fg)
             }

@@ -66,6 +66,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
     let sub_surface_row = |icon_slug: &'static str,
                            title: &'static str,
                            desc: &'static str,
+                           is_new: bool,
                            bar: HeroModifiedBar,
                            control: AnyElement|
      -> AnyElement {
@@ -99,11 +100,18 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                             .gap_0p5()
                             .when(rtl, |this| this.items_end().text_right())
                             .child(
-                                div()
-                                    .text_sm()
-                                    .font_medium()
-                                    .text_color(hero.foreground)
-                                    .child(crate::i18n::rtl_text(title, rtl)),
+                                h_flex()
+                                    .flex_row_dir(cx)
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_medium()
+                                            .text_color(hero.foreground)
+                                            .child(crate::i18n::rtl_text(title, rtl)),
+                                    )
+                                    .when(is_new, |row| row.child(new_item_chip(s))),
                             )
                             .child(
                                 div()
@@ -122,6 +130,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
             "monitor",
             s.surface_taskbar_title,
             s.replace_taskbar_menu_desc,
+            false,
             mod_bar_reset(
                 "mod-taskbar-menus",
                 app.taskbar_menus != d.taskbar_menus,
@@ -143,6 +152,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
             "app-window",
             s.surface_taskbar_apps_title,
             s.replace_taskbar_apps_menu_desc,
+            app.is_setting_new("taskbar_app_menus"),
             mod_bar_reset(
                 "mod-taskbar-app-menus",
                 app.taskbar_app_menus != d.taskbar_app_menus,
@@ -166,6 +176,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                 "gallery-wide",
                 s.surface_taskbar_preview_title,
                 s.replace_taskbar_preview_desc,
+                app.is_setting_new("taskbar_hover_preview"),
                 mod_bar_reset(
                     "mod-taskbar-preview",
                     taskbar_preview_modified(app),
@@ -505,6 +516,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
             "bell",
             s.surface_notif_title,
             s.replace_notif_menu_desc,
+            false,
             mod_bar_reset(
                 "mod-notif-menus",
                 app.notification_center_menus != d.notification_center_menus,
@@ -526,6 +538,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
             "text-field-focus",
             s.surface_edit_box_title,
             s.replace_edit_box_menu_desc,
+            false,
             mod_bar_reset(
                 "mod-edit-box-menus",
                 app.edit_box_menus != d.edit_box_menus,
@@ -547,6 +560,7 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
             "window-frame",
             s.surface_explorer_bar_title,
             s.replace_explorer_bar_menu_desc,
+            false,
             mod_bar_reset(
                 "mod-explorer-bar-menus",
                 app.explorer_bar_menus != d.explorer_bar_menus,
@@ -638,14 +652,27 @@ pub(super) fn render_general_page(app: &LynxMenuApp, cx: &Context<LynxMenuApp>) 
                                 .gap_0p5()
                                 .when(rtl, |this| this.items_end().text_right())
                                 .child(
-                                    div()
-                                        .text_sm()
-                                        .font_medium()
-                                        .text_color(hero.foreground)
-                                        .child(crate::i18n::rtl_text(
-                                            s.additional_surfaces_title,
-                                            rtl,
-                                        )),
+                                    h_flex()
+                                        .flex_row_dir(cx)
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_medium()
+                                                .text_color(hero.foreground)
+                                                .child(crate::i18n::rtl_text(
+                                                    s.additional_surfaces_title,
+                                                    rtl,
+                                                )),
+                                        )
+                                        .when(
+                                            !app.general_surfaces_expanded
+                                                && app.has_new_in_location(
+                                                    NewItemLocation::GeneralSurfaces,
+                                                ),
+                                            |row| row.child(new_item_dot()),
+                                        ),
                                 )
                                 .child(
                                     div()
