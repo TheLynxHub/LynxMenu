@@ -662,7 +662,9 @@ pub fn apply_to_gpui_theme(theme: &mut Theme) {
     theme.border = hero.border;
     theme.input = hero.border;
     theme.ring = hero.focus;
-    theme.overlay = hero.backdrop;
+    // Clear gpui-component's full-window dialog scrim so TitleBar stays untouched;
+    // `src/ui/mod.rs` draws `hero.backdrop` below the title bar instead.
+    theme.overlay = gpui_kit::transparent_black();
 
     // `popup_menu.rs` reads `group_box` in dark mode and `popover` in light mode.
     // Light `--overlay` is pure white (matching `popover`), and dark `popover` only

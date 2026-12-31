@@ -175,35 +175,32 @@ impl HeroAlertDialog {
             let close_for_confirm = on_close.clone();
 
             let content = v_flex()
+                .relative()
                 .w_full()
+                .p_6()
                 .child(
-                    h_flex()
-                        .flex_row_dir(cx)
-                        .w_full()
-                        .justify_between()
-                        .items_start()
-                        .child(
-                            div()
-                                .size_10()
-                                .flex_shrink_0()
-                                .rounded_full()
-                                .bg(icon_bg)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon.size(px(20.)).text_color(icon_fg)),
-                        )
-                        .child(
-                            HeroCloseButton::new((id.clone(), "close"))
-                                .ghost()
-                                .sm()
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    if let Some(cb) = close_for_x.as_ref() {
-                                        cb(window, cx);
-                                    }
-                                }),
-                        ),
+                    HeroCloseButton::new((id.clone(), "close"))
+                        .md()
+                        .absolute()
+                        .top_4()
+                        .inset_e(px(16.), cx)
+                        .on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            if let Some(cb) = close_for_x.as_ref() {
+                                cb(window, cx);
+                            }
+                        }),
+                )
+                .child(
+                    div()
+                        .size_10()
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(icon_bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon.size(px(20.)).text_color(icon_fg)),
                 )
                 .child(
                     div()
@@ -222,7 +219,7 @@ impl HeroAlertDialog {
                             .mt_2()
                             .w_full()
                             .text_sm()
-                            .line_height(relative(1.45))
+                            .line_height(relative(1.43))
                             .text_color(tokens.muted)
                             .text_start(cx)
                             .child(crate::i18n::rtl_paragraph(body.clone(), rtl)),
@@ -232,7 +229,6 @@ impl HeroAlertDialog {
                     h_flex()
                         .flex_row_dir(cx)
                         .mt_5()
-                        .pb_1()
                         .w_full()
                         .flex_wrap()
                         .items_center()
@@ -272,10 +268,9 @@ impl HeroAlertDialog {
                 .w(px(400.))
                 .bg(tokens.overlay)
                 .rounded(tokens.radius.xxxl)
-                .border_color(tokens.border.opacity(0.65))
-                .pt_6()
-                .pb_5()
-                .px_6()
+                .border_0()
+                .shadow(tokens.overlay_shadow())
+                .p_0()
                 .close_button(false)
                 .overlay_closable(dismissable)
                 .keyboard(true)

@@ -7,8 +7,8 @@ use gpui_kit::base::{
     LogicalStyledExt as _, Scrollbar, ScrollbarPlacement, StyledExt as _, motion::transition,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Theme, TitleBar, dialog::Dialog, h_flex, slider::SliderState,
-    tooltip::Tooltip, v_flex,
+    ActiveTheme as _, Icon, Theme, TitleBar, WindowExt as _, dialog::Dialog, h_flex,
+    slider::SliderState, tooltip::Tooltip, v_flex,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, Context, ElementId, Entity,
@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use crate::heroui::{
     HeroAlert, HeroAlertDialog, HeroBadge, HeroBadgeAnchor, HeroBadgeColor, HeroBreadcrumbItem, HeroBreadcrumbs, HeroButton, HeroCard, HeroCheckbox, HeroCheckboxCard,
-    HeroCheckboxGroup, HeroChip, HeroChipColor, HeroChipVariant, HeroColorPicker,
+    HeroCheckboxGroup, HeroChip, HeroChipColor, HeroChipVariant, HeroCloseButton, HeroColorPicker,
     HeroColorSwatchPicker, HeroDescriptionList, HeroDisclosure, HeroKbd, HeroLink, HeroListBox,
     HeroListBoxItem, HeroListBoxSection, HeroMeter, HeroMeterColor, HeroMotion, HeroProgressBar,
     HeroProgressColor, HeroRadioCard, HeroRadioGroup, HeroScrollShadow, HeroSearchField,
@@ -80,6 +80,14 @@ pub(crate) fn render_app(
         window,
         cx,
     );
+    let dialog_open = window.has_active_dialog(cx);
+    let backdrop_t = transition(
+        "lynx-dialog-backdrop",
+        if dialog_open { 1.0_f32 } else { 0.0_f32 },
+        HeroMotion::out(if dialog_open { 150 } else { 100 }),
+        window,
+        cx,
+    );
     let theme = cx.theme();
     let hero = HeroTokens::for_theme(theme);
     let rtl = app.is_rtl();
@@ -126,13 +134,22 @@ pub(crate) fn render_app(
         .child(render_title_bar(app, inactive_t, cx))
         .child(
             h_flex()
+                .relative()
                 .items_stretch()
                 .flex_1()
                 .min_h_0()
                 .opacity(1.0 - 0.03 * inactive_t)
                 .when(rtl, |this| this.flex_row_reverse())
                 .child(render_sidebar(app, window, cx))
-                .child(render_main_pane(app, window, cx)),
+                .child(render_main_pane(app, window, cx))
+                .when(backdrop_t > 0.001, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .bg(hero.backdrop.opacity(hero.backdrop.a * backdrop_t)),
+                    )
+                }),
         )
         .child(app.toast_host.clone())
 }

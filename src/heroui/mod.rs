@@ -115,7 +115,7 @@ mod tests {
             assert_eq!(theme.primary, hero.accent);
             assert_eq!(theme.border, hero.border);
             assert_eq!(theme.ring, hero.focus);
-            assert_eq!(theme.overlay, hero.backdrop);
+            assert_eq!(theme.overlay, gpui_kit::transparent_black());
             if hero.is_dark {
                 assert_eq!(theme.popover, hero.overlay);
             }

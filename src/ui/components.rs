@@ -758,12 +758,46 @@ pub(crate) fn build_shortcuts_dialog(
             window_opacity,
         ));
 
+    let close_entity = app_entity.clone();
+    let header = h_flex()
+        .flex_row_dir(cx)
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_base()
+                .font_weight(FontWeight::MEDIUM)
+                .line_height(relative(1.4))
+                .text_color(hero.foreground)
+                .text_start(cx)
+                .child(crate::i18n::rtl_text(s.page_shortcuts_title, rtl)),
+        )
+        .child(
+            HeroCloseButton::new("shortcuts-dialog-close")
+                .md()
+                .on_click(move |_, window, cx| {
+                    window.close_dialog(cx);
+                    close_entity.update(cx, |this, cx| {
+                        this.shortcuts_dialog_id = None;
+                        this.focus_handle.focus(window, cx);
+                    });
+                }),
+        );
+
     dialog
         .centered()
         .w(px(580.))
         .bg(hero.overlay)
         .rounded(hero.radius.xxxl)
-        .title(s.page_shortcuts_title)
+        .border_0()
+        .shadow(hero.overlay_shadow())
+        .p_6()
+        .close_button(false)
+        .title(header)
         .child(body)
 }
 
