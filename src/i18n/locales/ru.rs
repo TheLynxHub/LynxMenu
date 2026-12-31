@@ -901,4 +901,5 @@ pub(in crate::i18n) const RU: Strings = Strings {
     inst_task_remove_data: "Удаление сохранённых настроек",
     inst_dll_locked_note: "Файл занят проводником и обновится после его перезапуска.",
     modified_from_default: "Отличается от значения по умолчанию",
+    reset_to_default: "Сбросить к значению по умолчанию",
 };

@@ -239,10 +239,13 @@ pub(super) fn render_updates_page(app: &LynxMenuApp, cx: &mut Context<LynxMenuAp
                 app.auto_check_updates,
                 s.update_auto_check_title,
                 s.update_auto_check_desc,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-auto-check-updates",
                     app.auto_check_updates != d.auto_check_updates,
                     s,
+                    cx.listener(move |this, _, _, cx| {
+                        this.toggle_auto_check_updates(d.auto_check_updates, cx);
+                    }),
                 )),
                 HeroSwitch::new("auto-check-updates")
                     .checked(app.auto_check_updates)
@@ -257,10 +260,13 @@ pub(super) fn render_updates_page(app: &LynxMenuApp, cx: &mut Context<LynxMenuAp
                 app.auto_download_updates,
                 s.update_auto_download_title,
                 s.update_auto_download_desc,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-auto-download-updates",
                     app.auto_download_updates != d.auto_download_updates,
                     s,
+                    cx.listener(move |this, _, _, cx| {
+                        this.toggle_auto_download_updates(d.auto_download_updates, cx);
+                    }),
                 )),
                 HeroSwitch::new("auto-download-updates")
                     .checked(app.auto_download_updates)

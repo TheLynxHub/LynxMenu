@@ -901,4 +901,5 @@ pub(in crate::i18n) const AR: Strings = Strings {
     inst_task_remove_data: "إزالة الإعدادات المحفوظة",
     inst_dll_locked_note: "هناك ملف قيد الاستخدام من قِبل مستكشف الملفات وسيكتمل تحديثه بعد إعادة تشغيله.",
     modified_from_default: "مغيّر عن الإعداد الافتراضي",
+    reset_to_default: "إعادة الضبط إلى الافتراضي",
 };

@@ -1502,4 +1502,188 @@ impl LynxMenuApp {
             );
         }
     }
+
+    pub(crate) fn reset_taskbar_preview(&mut self, cx: &mut Context<Self>) {
+        let d = config::Config::default();
+        self.toggle_taskbar_hover_preview(d.taskbar_hover_preview, cx);
+        self.set_taskbar_preview_layout(d.taskbar_preview_layout, cx);
+        self.set_taskbar_preview_size(d.taskbar_preview_size, cx);
+        self.set_taskbar_preview_delay(d.taskbar_preview_delay, cx);
+        self.toggle_taskbar_preview_media(d.taskbar_preview_media, cx);
+        self.toggle_taskbar_preview_pin_button(d.taskbar_preview_pin_button, cx);
+        self.toggle_taskbar_preview_animate(d.taskbar_preview_animate, cx);
+    }
+
+    pub(crate) fn reset_general_surfaces(&mut self, cx: &mut Context<Self>) {
+        let d = config::Config::default();
+        self.toggle_taskbar_menus(d.taskbar_menus, cx);
+        self.toggle_taskbar_app_menus(d.taskbar_app_menus, cx);
+        self.reset_taskbar_preview(cx);
+        self.toggle_notification_center_menus(d.notification_center_menus, cx);
+        self.toggle_edit_box_menus(d.edit_box_menus, cx);
+        self.toggle_explorer_bar_menus(d.explorer_bar_menus, cx);
+    }
+
+    pub(crate) fn reset_adapt_accent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let d = config::Config::default();
+        self.adapt_accent_custom_color = d.adapt_accent_custom_color;
+        self.config.adapt_accent_custom_color = d.adapt_accent_custom_color;
+        self.adapt_accent_picker.update(cx, |p, cx| {
+            p.set_color(crate::ui_tweaks::LYNX_BLUE_RGB, window, cx);
+        });
+        self.toggle_adapt_accent(d.adapt_accent, cx);
+    }
+
+    pub(crate) fn reset_solar_duotone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let d = config::Config::default();
+        self.solar_duotone_custom_color = d.solar_duotone_custom_color;
+        self.config.solar_duotone_custom_color = d.solar_duotone_custom_color;
+        self.solar_duotone_picker.update(cx, |p, cx| {
+            p.set_color(d.solar_duotone_custom_color, window, cx);
+        });
+        if let Some(handle) = self.popup_window.as_ref() {
+            popup_menu::set_solar_duotone_custom_color(handle, d.solar_duotone_custom_color, cx);
+        }
+        self.set_solar_duotone_color(d.solar_duotone_color, cx);
+    }
+
+    pub(crate) fn reset_appearance_icons(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let d = config::Config::default();
+        self.set_icon_pack(d.icon_pack, cx);
+        self.set_solar_icon_style(d.solar_icon_style, cx);
+        self.reset_solar_duotone(window, cx);
+    }
+
+    pub(crate) fn reset_appearance_layout(&mut self, cx: &mut Context<Self>) {
+        let d = config::Config::default();
+        self.set_menu_density(d.menu_density, cx);
+        self.toggle_quick_bar_icon_only(d.quick_bar_icon_only, cx);
+        self.set_hotkey_hint_style(d.hotkey_hint_style, cx);
+        self.set_menu_animation(d.menu_animation, cx);
+        self.set_animation_speed(d.animation_speed, cx);
+    }
+
+    pub(crate) fn reset_extra_copy_path(&mut self, cx: &mut Context<Self>) {
+        let d = config::ExtraFeatures::default();
+        self.toggle_extra_copy_path_submenu(d.copy_path_submenu, cx);
+        self.set_extra_copy_path_default(d.copy_path_default, cx);
+        self.toggle_extra_copy_path_dev_formats(d.copy_path_dev_formats, cx);
+    }
+
+    pub(crate) fn reset_extra_clipboard(&mut self, cx: &mut Context<Self>) {
+        let d = config::ExtraFeatures::default();
+        self.reset_extra_copy_path(cx);
+        self.toggle_extra_copy_relative_path(d.copy_relative_path, cx);
+        self.toggle_extra_copy_file_hash(d.copy_file_hash, cx);
+        self.toggle_extra_copy_file_contents(d.copy_file_contents, cx);
+    }
+
+    pub(crate) fn reset_extra_view(&mut self, cx: &mut Context<Self>) {
+        let d = config::ExtraFeatures::default();
+        self.toggle_extra_view_toggles(d.view_toggles, cx);
+        self.toggle_extra_view_system_files(d.view_toggles_system_files, cx);
+        self.toggle_extra_view_desktop(d.view_toggles_desktop, cx);
+        self.toggle_extra_view_checkboxes(d.view_toggles_checkboxes, cx);
+    }
+
+    pub(crate) fn reset_extra_selection(&mut self, cx: &mut Context<Self>) {
+        let d = config::ExtraFeatures::default();
+        self.toggle_extra_quick_select(d.quick_select, cx);
+        self.set_extra_quick_select_style(d.quick_select_style, cx);
+        self.toggle_extra_quick_select_same_type(d.quick_select_same_type, cx);
+        self.toggle_extra_quick_select_desktop(d.quick_select_desktop, cx);
+    }
+
+    pub(crate) fn reset_extra_attributes(&mut self, cx: &mut Context<Self>) {
+        let d = config::ExtraFeatures::default();
+        self.toggle_extra_file_attributes(d.file_attributes, cx);
+        self.toggle_extra_file_attributes_dates(d.file_attributes_dates, cx);
+        self.toggle_extra_file_attributes_touch(d.file_attributes_touch, cx);
+        self.toggle_extra_file_attributes_size(d.file_attributes_size, cx);
+    }
+
+    pub(crate) fn reset_extra_folder_size_details(&mut self, cx: &mut Context<Self>) {
+        let d = config::ExtraFeatures::default();
+        self.toggle_extra_folder_size_show_size(d.folder_size_show_size, cx);
+        self.toggle_extra_folder_size_show_files(d.folder_size_show_files, cx);
+        self.toggle_extra_folder_size_show_folders(d.folder_size_show_folders, cx);
+        self.toggle_extra_folder_size_show_items(d.folder_size_show_items, cx);
+    }
+
+    pub(crate) fn reset_extra_folder_size(&mut self, cx: &mut Context<Self>) {
+        let d = config::ExtraFeatures::default();
+        self.toggle_extra_folder_size(d.folder_size, cx);
+        self.set_extra_folder_size_style(d.folder_size_style, cx);
+        self.reset_extra_folder_size_details(cx);
+    }
+
+    pub(crate) fn reset_extra_utilities(&mut self, cx: &mut Context<Self>) {
+        let d = config::ExtraFeatures::default();
+        self.toggle_extra_quick_utilities(d.quick_utilities, cx);
+        self.toggle_extra_util_change_ext(d.util_change_ext, cx);
+        self.toggle_extra_util_new_templates(d.util_new_templates, cx);
+        self.toggle_extra_util_folder_options(d.util_folder_options, cx);
+        self.toggle_extra_util_take_ownership(d.util_take_ownership, cx);
+        self.toggle_extra_util_reg_dll(d.util_reg_dll, cx);
+        self.toggle_extra_util_unblock_file(d.util_unblock_file, cx);
+    }
+
+    pub(crate) fn reset_extra_taskbar_window(&mut self, cx: &mut Context<Self>) {
+        let d = config::ExtraFeatures::default();
+        self.toggle_extra_taskbar_window_actions(d.taskbar_window_actions, cx);
+        self.toggle_extra_taskbar_window_submenu(d.taskbar_window_submenu, cx);
+    }
+
+    pub(crate) fn reset_extra_taskbar_restart(&mut self, cx: &mut Context<Self>) {
+        let d = config::ExtraFeatures::default();
+        self.toggle_extra_taskbar_restart_explorer(d.taskbar_restart_explorer, cx);
+        self.toggle_extra_taskbar_restart_explorer_always(d.taskbar_restart_explorer_always, cx);
+    }
+
+    pub(crate) fn reset_extra_taskbar(&mut self, cx: &mut Context<Self>) {
+        let d = config::ExtraFeatures::default();
+        self.toggle_extra_taskbar_power_actions(d.taskbar_power_actions, cx);
+        self.reset_extra_taskbar_window(cx);
+        self.reset_extra_taskbar_restart(cx);
+        self.toggle_extra_taskbar_power_group(d.taskbar_power_group, cx);
+    }
+
+    pub(crate) fn reset_go_to_surfaces(&mut self, cx: &mut Context<Self>) {
+        let d = config::ExtraFeatures::default();
+        self.toggle_extra_go_to_explorer(d.go_to_explorer, cx);
+        self.toggle_extra_go_to_desktop(d.go_to_desktop, cx);
+        self.toggle_extra_go_to_taskbar(d.go_to_taskbar, cx);
+        self.toggle_extra_go_to_items(d.go_to_items, cx);
+    }
+
+    pub(crate) fn reset_go_to_builtins(&mut self, cx: &mut Context<Self>) {
+        let d = config::ExtraFeatures::default();
+        self.toggle_extra_go_to_drives(d.go_to_drives, cx);
+        self.toggle_extra_go_to_quick_access(d.go_to_quick_access, cx);
+        self.toggle_extra_go_to_folders(d.go_to_folders, cx);
+        self.toggle_extra_go_to_settings(d.go_to_settings, cx);
+        self.toggle_extra_go_to_tools(d.go_to_tools, cx);
+        if !self.extra_features.go_to_hidden_builtins.is_empty() {
+            self.extra_features.go_to_hidden_builtins.clear();
+            self.config.extra_features.go_to_hidden_builtins.clear();
+            let _ = self.config.save();
+            self.sync_extra_go_to();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn reset_go_to_group(
+        &mut self,
+        group_idx: usize,
+        defs: &'static [shell_go_to::BuiltinDef],
+        cx: &mut Context<Self>,
+    ) {
+        let d = config::ExtraFeatures::default();
+        match group_idx {
+            0 => self.toggle_extra_go_to_folders(d.go_to_folders, cx),
+            1 => self.toggle_extra_go_to_settings(d.go_to_settings, cx),
+            _ => self.toggle_extra_go_to_tools(d.go_to_tools, cx),
+        }
+        self.show_all_go_to_builtins_in_group(defs, cx);
+    }
 }

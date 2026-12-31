@@ -921,4 +921,5 @@ pub struct Strings {
     pub inst_task_remove_data: &'static str,
     pub inst_dll_locked_note: &'static str,
     pub modified_from_default: &'static str,
+    pub reset_to_default: &'static str,
 }

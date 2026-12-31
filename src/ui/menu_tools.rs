@@ -173,10 +173,13 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_clipboard,
         s.menu_tools_clipboard_summary,
         Some(clipboard_meta),
-        Some(mod_dot(
+        Some(mod_bar_reset(
             "mod-tools-clipboard",
             extra_clipboard_modified(&app.extra_features),
             s,
+            cx.listener(|this, _, _, cx| {
+                this.reset_extra_clipboard(cx);
+            }),
         )),
         true,
         false,
@@ -193,10 +196,13 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_view_menu,
         s.menu_tools_view_summary,
         app.extra_features.view_toggles,
-        Some(mod_dot(
+        Some(mod_bar_reset(
             "mod-tools-view",
             extra_view_modified(&app.extra_features),
             s,
+            cx.listener(|this, _, _, cx| {
+                this.reset_extra_view(cx);
+            }),
         )),
         false,
         false,
@@ -216,10 +222,13 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_select,
         s.menu_tools_select_summary,
         app.extra_features.quick_select,
-        Some(mod_dot(
+        Some(mod_bar_reset(
             "mod-tools-selection",
             extra_selection_modified(&app.extra_features),
             s,
+            cx.listener(|this, _, _, cx| {
+                this.reset_extra_selection(cx);
+            }),
         )),
         false,
         false,
@@ -239,10 +248,13 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_attr,
         s.menu_tools_attr_summary,
         app.extra_features.file_attributes,
-        Some(mod_dot(
+        Some(mod_bar_reset(
             "mod-tools-attributes",
             extra_attributes_modified(&app.extra_features),
             s,
+            cx.listener(|this, _, _, cx| {
+                this.reset_extra_attributes(cx);
+            }),
         )),
         false,
         false,
@@ -262,10 +274,13 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_folder_size,
         s.menu_tools_folder_size_summary,
         app.extra_features.folder_size,
-        Some(mod_dot(
+        Some(mod_bar_reset(
             "mod-tools-folder-size",
             extra_folder_size_modified(&app.extra_features),
             s,
+            cx.listener(|this, _, _, cx| {
+                this.reset_extra_folder_size(cx);
+            }),
         )),
         false,
         false,
@@ -285,10 +300,13 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_utils,
         s.menu_tools_utils_summary,
         app.extra_features.quick_utilities,
-        Some(mod_dot(
+        Some(mod_bar_reset(
             "mod-tools-utilities",
             extra_utilities_modified(&app.extra_features),
             s,
+            cx.listener(|this, _, _, cx| {
+                this.reset_extra_utilities(cx);
+            }),
         )),
         false,
         true,
@@ -308,10 +326,13 @@ pub(super) fn render_menu_tools_root(
         s.card_extra_taskbar_power,
         s.menu_tools_taskbar_summary,
         app.extra_features.taskbar_power_actions,
-        Some(mod_dot(
+        Some(mod_bar_reset(
             "mod-tools-taskbar",
             extra_taskbar_modified(&app.extra_features),
             s,
+            cx.listener(|this, _, _, cx| {
+                this.reset_extra_taskbar(cx);
+            }),
         )),
         true,
         app.taskbar_menus,
@@ -440,10 +461,17 @@ pub(super) fn render_menu_tools_clipboard_subpage(
                                             s.extra_copy_path_default_title,
                                             rtl,
                                         )),
-                                    Some(mod_inline(
+                                    Some(mod_inline_reset(
                                         "mod-copy-path-default",
                                         fmt != d.copy_path_default,
                                         s,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.set_extra_copy_path_default(
+                                                crate::config::ExtraFeatures::default()
+                                                    .copy_path_default,
+                                                cx,
+                                            );
+                                        }),
                                     )),
                                     rtl,
                                 ))
@@ -536,12 +564,15 @@ pub(super) fn render_menu_tools_clipboard_subpage(
                 copy_path_on,
                 s.extra_copy_path_title,
                 s.extra_copy_path_desc,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-copy-path-submenu",
                     copy_path_on != d.copy_path_submenu
                         || fmt != d.copy_path_default
                         || app.extra_features.copy_path_dev_formats != d.copy_path_dev_formats,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.reset_extra_copy_path(cx);
+                    }),
                 )),
                 HeroSwitch::new("extra-copy-path-submenu")
                     .checked(copy_path_on)
@@ -567,10 +598,16 @@ pub(super) fn render_menu_tools_clipboard_subpage(
                 app.extra_features.copy_relative_path,
                 s.extra_copy_relative_title,
                 s.extra_copy_relative_desc,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-copy-relative-path",
                     app.extra_features.copy_relative_path != d.copy_relative_path,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_copy_relative_path(
+                            crate::config::ExtraFeatures::default().copy_relative_path,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-copy-relative-path")
                     .checked(app.extra_features.copy_relative_path)
@@ -586,10 +623,16 @@ pub(super) fn render_menu_tools_clipboard_subpage(
                 app.extra_features.copy_file_hash,
                 s.extra_copy_hash_title,
                 s.extra_copy_hash_desc,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-copy-file-hash",
                     app.extra_features.copy_file_hash != d.copy_file_hash,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_copy_file_hash(
+                            crate::config::ExtraFeatures::default().copy_file_hash,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-copy-file-hash")
                     .checked(app.extra_features.copy_file_hash)
@@ -605,10 +648,16 @@ pub(super) fn render_menu_tools_clipboard_subpage(
                 app.extra_features.copy_file_contents,
                 s.extra_copy_contents_title,
                 s.extra_copy_contents_desc,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-copy-file-contents",
                     app.extra_features.copy_file_contents != d.copy_file_contents,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_copy_file_contents(
+                            crate::config::ExtraFeatures::default().copy_file_contents,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-copy-file-contents")
                     .checked(app.extra_features.copy_file_contents)
@@ -649,7 +698,17 @@ pub(super) fn render_menu_tools_view_subpage(
         enabled,
         s.extra_view_toggles_title,
         s.extra_view_toggles_desc,
-        Some(mod_dot("mod-view-toggles", enabled != d.view_toggles, s)),
+        Some(mod_bar_reset(
+            "mod-view-toggles",
+            enabled != d.view_toggles,
+            s,
+            cx.listener(|this, _, _, cx| {
+                this.toggle_extra_view_toggles(
+                    crate::config::ExtraFeatures::default().view_toggles,
+                    cx,
+                );
+            }),
+        )),
         HeroSwitch::new("extra-view-toggles-sub")
             .checked(enabled)
             .on_change(cx.listener(|this, next, _, cx| {
@@ -667,10 +726,16 @@ pub(super) fn render_menu_tools_view_subpage(
                 s.extra_view_system_files_title,
                 s.extra_view_system_files_desc,
                 enabled,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-view-system-files",
                     app.extra_features.view_toggles_system_files != d.view_toggles_system_files,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_view_system_files(
+                            crate::config::ExtraFeatures::default().view_toggles_system_files,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-view-system-files")
                     .checked(app.extra_features.view_toggles_system_files)
@@ -686,10 +751,16 @@ pub(super) fn render_menu_tools_view_subpage(
                 s.extra_view_desktop_title,
                 s.extra_view_desktop_desc,
                 enabled,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-view-desktop",
                     app.extra_features.view_toggles_desktop != d.view_toggles_desktop,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_view_desktop(
+                            crate::config::ExtraFeatures::default().view_toggles_desktop,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-view-desktop")
                     .checked(app.extra_features.view_toggles_desktop)
@@ -705,10 +776,16 @@ pub(super) fn render_menu_tools_view_subpage(
                 s.extra_view_checkboxes_title,
                 s.extra_view_checkboxes_desc,
                 enabled,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-view-checkboxes",
                     app.extra_features.view_toggles_checkboxes != d.view_toggles_checkboxes,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_view_checkboxes(
+                            crate::config::ExtraFeatures::default().view_toggles_checkboxes,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-view-checkboxes")
                     .checked(app.extra_features.view_toggles_checkboxes)
@@ -750,7 +827,17 @@ pub(super) fn render_menu_tools_selection_subpage(
         enabled,
         s.extra_select_title,
         s.extra_select_desc,
-        Some(mod_dot("mod-quick-select", enabled != d.quick_select, s)),
+        Some(mod_bar_reset(
+            "mod-quick-select",
+            enabled != d.quick_select,
+            s,
+            cx.listener(|this, _, _, cx| {
+                this.toggle_extra_quick_select(
+                    crate::config::ExtraFeatures::default().quick_select,
+                    cx,
+                );
+            }),
+        )),
         HeroSwitch::new("extra-quick-select-sub")
             .checked(enabled)
             .on_change(cx.listener(|this, next, _, cx| {
@@ -762,7 +849,17 @@ pub(super) fn render_menu_tools_selection_subpage(
 
     let layout_section = section_block_mod(
         s.extra_select_style_title,
-        Some(mod_inline("mod-quick-select-style", style != d.quick_select_style, s)),
+        Some(mod_inline_reset(
+            "mod-quick-select-style",
+            style != d.quick_select_style,
+            s,
+            cx.listener(|this, _, _, cx| {
+                this.set_extra_quick_select_style(
+                    crate::config::ExtraFeatures::default().quick_select_style,
+                    cx,
+                );
+            }),
+        )),
         HeroRadioGroup::new("extra-quick-select-style")
             .columns(2)
             .child(
@@ -813,10 +910,16 @@ pub(super) fn render_menu_tools_selection_subpage(
                 s.extra_select_same_type_title,
                 s.extra_select_same_type_desc,
                 enabled,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-quick-select-same-type",
                     app.extra_features.quick_select_same_type != d.quick_select_same_type,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_quick_select_same_type(
+                            crate::config::ExtraFeatures::default().quick_select_same_type,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-quick-select-same-type")
                     .checked(app.extra_features.quick_select_same_type)
@@ -832,10 +935,16 @@ pub(super) fn render_menu_tools_selection_subpage(
                 s.extra_select_desktop_title,
                 s.extra_select_desktop_desc,
                 enabled,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-quick-select-desktop",
                     app.extra_features.quick_select_desktop != d.quick_select_desktop,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_quick_select_desktop(
+                            crate::config::ExtraFeatures::default().quick_select_desktop,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-quick-select-desktop")
                     .checked(app.extra_features.quick_select_desktop)
@@ -877,7 +986,17 @@ pub(super) fn render_menu_tools_attributes_subpage(
         enabled,
         s.extra_attr_title,
         s.extra_attr_desc,
-        Some(mod_dot("mod-file-attributes", enabled != d.file_attributes, s)),
+        Some(mod_bar_reset(
+            "mod-file-attributes",
+            enabled != d.file_attributes,
+            s,
+            cx.listener(|this, _, _, cx| {
+                this.toggle_extra_file_attributes(
+                    crate::config::ExtraFeatures::default().file_attributes,
+                    cx,
+                );
+            }),
+        )),
         HeroSwitch::new("extra-file-attributes-sub")
             .checked(enabled)
             .on_change(cx.listener(|this, next, _, cx| {
@@ -895,10 +1014,16 @@ pub(super) fn render_menu_tools_attributes_subpage(
                 s.extra_attr_dates_title,
                 s.extra_attr_dates_desc,
                 enabled,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-attr-dates",
                     app.extra_features.file_attributes_dates != d.file_attributes_dates,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_file_attributes_dates(
+                            crate::config::ExtraFeatures::default().file_attributes_dates,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-file-attributes-dates")
                     .checked(app.extra_features.file_attributes_dates)
@@ -914,10 +1039,16 @@ pub(super) fn render_menu_tools_attributes_subpage(
                 s.extra_attr_touch_title,
                 s.extra_attr_touch_desc,
                 enabled,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-attr-touch",
                     app.extra_features.file_attributes_touch != d.file_attributes_touch,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_file_attributes_touch(
+                            crate::config::ExtraFeatures::default().file_attributes_touch,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-file-attributes-touch")
                     .checked(app.extra_features.file_attributes_touch)
@@ -933,10 +1064,16 @@ pub(super) fn render_menu_tools_attributes_subpage(
                 s.extra_attr_size_title,
                 s.extra_attr_size_desc,
                 enabled,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-attr-size",
                     app.extra_features.file_attributes_size != d.file_attributes_size,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_file_attributes_size(
+                            crate::config::ExtraFeatures::default().file_attributes_size,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-file-attributes-size")
                     .checked(app.extra_features.file_attributes_size)
@@ -978,7 +1115,17 @@ pub(super) fn render_menu_tools_folder_size_subpage(
         enabled,
         s.extra_folder_size_title,
         s.extra_folder_size_desc,
-        Some(mod_dot("mod-folder-size", enabled != d.folder_size, s)),
+        Some(mod_bar_reset(
+            "mod-folder-size",
+            enabled != d.folder_size,
+            s,
+            cx.listener(|this, _, _, cx| {
+                this.toggle_extra_folder_size(
+                    crate::config::ExtraFeatures::default().folder_size,
+                    cx,
+                );
+            }),
+        )),
         HeroSwitch::new("extra-folder-size-sub")
             .checked(enabled)
             .on_change(cx.listener(|this, next, _, cx| {
@@ -990,7 +1137,17 @@ pub(super) fn render_menu_tools_folder_size_subpage(
 
     let layout_section = section_block_mod(
         s.extra_select_style_title,
-        Some(mod_inline("mod-folder-size-style", style != d.folder_size_style, s)),
+        Some(mod_inline_reset(
+            "mod-folder-size-style",
+            style != d.folder_size_style,
+            s,
+            cx.listener(|this, _, _, cx| {
+                this.set_extra_folder_size_style(
+                    crate::config::ExtraFeatures::default().folder_size_style,
+                    cx,
+                );
+            }),
+        )),
         HeroRadioGroup::new("extra-folder-size-style")
             .columns(2)
             .child(
@@ -1035,10 +1192,13 @@ pub(super) fn render_menu_tools_folder_size_subpage(
 
     let details_section = section_block_mod(
         s.folder_size_details_title,
-        Some(mod_inline(
+        Some(mod_inline_reset(
             "mod-folder-size-details",
             extra_folder_size_details_modified(&app.extra_features),
             s,
+            cx.listener(|this, _, _, cx| {
+                this.reset_extra_folder_size_details(cx);
+            }),
         )),
         HeroCheckboxGroup::new("extra-folder-size-details")
             .columns(2)
@@ -1123,7 +1283,17 @@ pub(super) fn render_menu_tools_utilities_subpage(
         enabled,
         s.extra_utils_title,
         s.extra_utils_desc,
-        Some(mod_dot("mod-quick-utilities", enabled != d.quick_utilities, s)),
+        Some(mod_bar_reset(
+            "mod-quick-utilities",
+            enabled != d.quick_utilities,
+            s,
+            cx.listener(|this, _, _, cx| {
+                this.toggle_extra_quick_utilities(
+                    crate::config::ExtraFeatures::default().quick_utilities,
+                    cx,
+                );
+            }),
+        )),
         HeroSwitch::new("extra-quick-utilities-sub")
             .checked(enabled)
             .on_change(cx.listener(|this, next, _, cx| {
@@ -1141,10 +1311,16 @@ pub(super) fn render_menu_tools_utilities_subpage(
                 s.extra_util_change_ext_title,
                 s.extra_util_change_ext_desc,
                 enabled,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-util-change-ext",
                     app.extra_features.util_change_ext != d.util_change_ext,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_util_change_ext(
+                            crate::config::ExtraFeatures::default().util_change_ext,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-util-change-ext")
                     .checked(app.extra_features.util_change_ext)
@@ -1160,10 +1336,16 @@ pub(super) fn render_menu_tools_utilities_subpage(
                 s.extra_util_new_templates_title,
                 s.extra_util_new_templates_desc,
                 enabled,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-util-new-templates",
                     app.extra_features.util_new_templates != d.util_new_templates,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_util_new_templates(
+                            crate::config::ExtraFeatures::default().util_new_templates,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-util-new-templates")
                     .checked(app.extra_features.util_new_templates)
@@ -1179,10 +1361,16 @@ pub(super) fn render_menu_tools_utilities_subpage(
                 s.extra_util_folder_options_title,
                 s.extra_util_folder_options_desc,
                 enabled,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-util-folder-options",
                     app.extra_features.util_folder_options != d.util_folder_options,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_util_folder_options(
+                            crate::config::ExtraFeatures::default().util_folder_options,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-util-folder-options")
                     .checked(app.extra_features.util_folder_options)
@@ -1198,10 +1386,16 @@ pub(super) fn render_menu_tools_utilities_subpage(
                 s.extra_util_unblock_file_title,
                 s.extra_util_unblock_file_desc,
                 enabled,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-util-unblock-file",
                     app.extra_features.util_unblock_file != d.util_unblock_file,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_util_unblock_file(
+                            crate::config::ExtraFeatures::default().util_unblock_file,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-util-unblock-file")
                     .checked(app.extra_features.util_unblock_file)
@@ -1226,10 +1420,16 @@ pub(super) fn render_menu_tools_utilities_subpage(
                 s.extra_util_take_ownership_title,
                 s.extra_util_take_ownership_desc,
                 enabled,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-util-take-ownership",
                     app.extra_features.util_take_ownership != d.util_take_ownership,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_util_take_ownership(
+                            crate::config::ExtraFeatures::default().util_take_ownership,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-util-take-ownership")
                     .checked(app.extra_features.util_take_ownership)
@@ -1245,10 +1445,16 @@ pub(super) fn render_menu_tools_utilities_subpage(
                 s.extra_util_reg_dll_title,
                 s.extra_util_reg_dll_desc,
                 enabled,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-util-reg-dll",
                     app.extra_features.util_reg_dll != d.util_reg_dll,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_util_reg_dll(
+                            crate::config::ExtraFeatures::default().util_reg_dll,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-util-reg-dll")
                     .checked(app.extra_features.util_reg_dll)
@@ -1309,7 +1515,17 @@ pub(super) fn render_menu_tools_taskbar_subpage(
         enabled,
         s.extra_tb_power_title,
         s.extra_tb_power_desc,
-        Some(mod_dot("mod-tb-power", enabled != d.taskbar_power_actions, s)),
+        Some(mod_bar_reset(
+            "mod-tb-power",
+            enabled != d.taskbar_power_actions,
+            s,
+            cx.listener(|this, _, _, cx| {
+                this.toggle_extra_taskbar_power_actions(
+                    crate::config::ExtraFeatures::default().taskbar_power_actions,
+                    cx,
+                );
+            }),
+        )),
         HeroSwitch::new("extra-taskbar-power-actions-sub")
             .checked(enabled)
             .on_change(cx.listener(|this, next, _, cx| {
@@ -1328,11 +1544,14 @@ pub(super) fn render_menu_tools_taskbar_subpage(
             s.extra_tb_window_actions_title,
             s.extra_tb_window_actions_desc,
             enabled,
-            Some(mod_dot(
+            Some(mod_bar_reset(
                 "mod-tb-window-actions",
                 app.extra_features.taskbar_window_actions != d.taskbar_window_actions
                     || app.extra_features.taskbar_window_submenu != d.taskbar_window_submenu,
                 s,
+                cx.listener(|this, _, _, cx| {
+                    this.reset_extra_taskbar_window(cx);
+                }),
             )),
             HeroSwitch::new("extra-taskbar-window-actions")
                 .checked(app.extra_features.taskbar_window_actions)
@@ -1372,12 +1591,15 @@ pub(super) fn render_menu_tools_taskbar_subpage(
             s.extra_tb_restart_explorer_title,
             s.extra_tb_restart_explorer_desc,
             enabled,
-            Some(mod_dot(
+            Some(mod_bar_reset(
                 "mod-tb-restart-explorer",
                 app.extra_features.taskbar_restart_explorer != d.taskbar_restart_explorer
                     || app.extra_features.taskbar_restart_explorer_always
                         != d.taskbar_restart_explorer_always,
                 s,
+                cx.listener(|this, _, _, cx| {
+                    this.reset_extra_taskbar_restart(cx);
+                }),
             )),
             HeroSwitch::new("extra-taskbar-restart-explorer")
                 .checked(app.extra_features.taskbar_restart_explorer)
@@ -1413,10 +1635,16 @@ pub(super) fn render_menu_tools_taskbar_subpage(
         s.extra_tb_power_group_title,
         s.extra_tb_power_group_desc,
         enabled,
-        Some(mod_dot(
+        Some(mod_bar_reset(
             "mod-tb-power-group",
             app.extra_features.taskbar_power_group != d.taskbar_power_group,
             s,
+            cx.listener(|this, _, _, cx| {
+                this.toggle_extra_taskbar_power_group(
+                    crate::config::ExtraFeatures::default().taskbar_power_group,
+                    cx,
+                );
+            }),
         )),
         HeroSwitch::new("extra-taskbar-power-group")
             .checked(app.extra_features.taskbar_power_group)

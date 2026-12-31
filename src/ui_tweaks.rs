@@ -76,6 +76,9 @@ pub const MODIFIED_BAR_REST_OPACITY_LIGHT: f32 = 0.62;
 /// Hover accent opacity for the modified bar.
 pub const MODIFIED_BAR_HOVER_OPACITY: f32 = 0.92;
 
+/// Diameter (px) of the floating circular reset button revealed when hovering a resettable bar.
+pub const MODIFIED_BAR_RESET_SIZE_PX: f32 = 18.0;
+
 /// Enter animation duration (ms) when a setting leaves its default value.
 pub const MODIFIED_BAR_ENTER_MS: u64 = 190;
 

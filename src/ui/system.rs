@@ -476,7 +476,14 @@ pub(super) fn render_system_root(
                     "programming",
                     s.trace_logging_title,
                     s.trace_logging_desc,
-                    Some(mod_dot("mod-debug-logging", app.debug_logging != d.debug_logging, s)),
+                    Some(mod_bar_reset(
+                        "mod-debug-logging",
+                        app.debug_logging != d.debug_logging,
+                        s,
+                        cx.listener(move |this, _, _, cx| {
+                            this.toggle_debug_logging(d.debug_logging, cx);
+                        }),
+                    )),
                     HeroSwitch::new("debug-logging")
                         .checked(app.debug_logging)
                         .on_change(cx.listener(|this, next, _, cx| {

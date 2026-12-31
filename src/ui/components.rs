@@ -264,13 +264,24 @@ pub(super) fn mod_dot(
     HeroModifiedBar::row(id, modified, s.modified_from_default)
 }
 
-/// Creates a compact inline vertical modified-from-default bar placed before a title.
-pub(super) fn mod_inline(
+/// Creates a resettable vertical modified-from-default bar for a settings row.
+pub(super) fn mod_bar_reset(
     id: impl Into<ElementId>,
     modified: bool,
     s: &'static Strings,
+    on_reset: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> HeroModifiedBar {
-    HeroModifiedBar::inline(id, modified, s.modified_from_default)
+    HeroModifiedBar::row(id, modified, s.reset_to_default).on_reset(on_reset)
+}
+
+/// Creates a resettable inline vertical modified-from-default bar before a section/block title.
+pub(super) fn mod_inline_reset(
+    id: impl Into<ElementId>,
+    modified: bool,
+    s: &'static Strings,
+    on_reset: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+) -> HeroModifiedBar {
+    HeroModifiedBar::inline(id, modified, s.reset_to_default).on_reset(on_reset)
 }
 
 /// Renders a title element preceded inline (RTL-aware) by an optional [`HeroModifiedBar`].

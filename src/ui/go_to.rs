@@ -158,10 +158,13 @@ pub(super) fn render_go_to_root(
         s.extra_go_to_builtins_title,
         s.go_to_builtins_nav_desc,
         Some(builtins_meta),
-        Some(mod_dot(
+        Some(mod_bar_reset(
             "mod-go-to-builtins",
             go_to_builtins_modified(&app.extra_features),
             s,
+            cx.listener(|this, _, _, cx| {
+                this.reset_go_to_builtins(cx);
+            }),
         )),
         false,
         true,
@@ -180,7 +183,14 @@ pub(super) fn render_go_to_root(
             go_to_on,
             s.extra_go_to_title,
             s.extra_go_to_desc,
-            Some(mod_dot("mod-go-to-master", go_to_on != d.go_to, s)),
+            Some(mod_bar_reset(
+                "mod-go-to-master",
+                go_to_on != d.go_to,
+                s,
+                cx.listener(|this, _, _, cx| {
+                    this.toggle_extra_go_to(crate::config::ExtraFeatures::default().go_to, cx);
+                }),
+            )),
             HeroSwitch::new("extra-go-to")
                 .checked(go_to_on)
                 .on_change(cx.listener(|this, next, _, cx| {
@@ -297,10 +307,13 @@ pub(super) fn render_go_to_root(
     }
     let surfaces_section = section_block_mod(
         s.go_to_section_surfaces,
-        Some(mod_inline(
+        Some(mod_inline_reset(
             "mod-go-to-surfaces",
             go_to_surfaces_modified(&app.extra_features),
             s,
+            cx.listener(|this, _, _, cx| {
+                this.reset_go_to_surfaces(cx);
+            }),
         )),
         surfaces_content,
         theme,
@@ -315,10 +328,16 @@ pub(super) fn render_go_to_root(
                 app.extra_features.go_to_current_window,
                 s.extra_go_to_current_window_title,
                 s.extra_go_to_current_window_desc,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-go-to-current-window",
                     app.extra_features.go_to_current_window != d.go_to_current_window,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_go_to_current_window(
+                            crate::config::ExtraFeatures::default().go_to_current_window,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-go-to-current-window")
                     .checked(app.extra_features.go_to_current_window)
@@ -334,10 +353,16 @@ pub(super) fn render_go_to_root(
                 app.extra_features.go_to_pin_action,
                 s.extra_go_to_pin_action_title,
                 s.extra_go_to_pin_action_desc,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-go-to-pin-action",
                     app.extra_features.go_to_pin_action != d.go_to_pin_action,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_go_to_pin_action(
+                            crate::config::ExtraFeatures::default().go_to_pin_action,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-go-to-pin-action")
                     .checked(app.extra_features.go_to_pin_action)
@@ -353,10 +378,16 @@ pub(super) fn render_go_to_root(
                 app.extra_features.go_to_show_add_current,
                 s.extra_go_to_add_current_title,
                 s.extra_go_to_add_current_desc,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-go-to-add-current",
                     app.extra_features.go_to_show_add_current != d.go_to_show_add_current,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_go_to_show_add_current(
+                            crate::config::ExtraFeatures::default().go_to_show_add_current,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-go-to-show-add-current")
                     .checked(app.extra_features.go_to_show_add_current)
@@ -372,10 +403,16 @@ pub(super) fn render_go_to_root(
                 app.extra_features.go_to_show_manage,
                 s.extra_go_to_show_manage_title,
                 s.extra_go_to_show_manage_desc,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-go-to-show-manage",
                     app.extra_features.go_to_show_manage != d.go_to_show_manage,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_go_to_show_manage(
+                            crate::config::ExtraFeatures::default().go_to_show_manage,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-go-to-show-manage")
                     .checked(app.extra_features.go_to_show_manage)
@@ -952,10 +989,16 @@ pub(super) fn render_go_to_custom_subpage(
                 app.extra_features.go_to_hide_missing,
                 s.extra_go_to_hide_missing_title,
                 s.extra_go_to_hide_missing_desc,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-go-to-hide-missing",
                     app.extra_features.go_to_hide_missing != d.go_to_hide_missing,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_go_to_hide_missing(
+                            crate::config::ExtraFeatures::default().go_to_hide_missing,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-go-to-hide-missing")
                     .checked(app.extra_features.go_to_hide_missing)
@@ -1012,10 +1055,16 @@ pub(super) fn render_go_to_builtin_subpage(
                 app.extra_features.go_to_drives,
                 s.extra_go_to_drives_title,
                 s.extra_go_to_drives_desc,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-go-to-drives",
                     app.extra_features.go_to_drives != d.go_to_drives,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_go_to_drives(
+                            crate::config::ExtraFeatures::default().go_to_drives,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-go-to-drives")
                     .checked(app.extra_features.go_to_drives)
@@ -1031,10 +1080,16 @@ pub(super) fn render_go_to_builtin_subpage(
                 app.extra_features.go_to_quick_access,
                 s.extra_go_to_quick_access_title,
                 s.extra_go_to_quick_access_desc,
-                Some(mod_dot(
+                Some(mod_bar_reset(
                     "mod-go-to-quick-access",
                     app.extra_features.go_to_quick_access != d.go_to_quick_access,
                     s,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_extra_go_to_quick_access(
+                            crate::config::ExtraFeatures::default().go_to_quick_access,
+                            cx,
+                        );
+                    }),
                 )),
                 HeroSwitch::new("extra-go-to-quick-access")
                     .checked(app.extra_features.go_to_quick_access)
@@ -1180,7 +1235,14 @@ pub(super) fn render_go_to_builtin_subpage(
                 group_on,
                 title,
                 desc,
-                Some(mod_dot(("mod-go-to-group", group_idx), group_modified, s)),
+                Some(mod_bar_reset(
+                    ("mod-go-to-group", group_idx),
+                    group_modified,
+                    s,
+                    cx.listener(move |this, _, _, cx| {
+                        this.reset_go_to_group(group_idx, defs, cx);
+                    }),
+                )),
                 switch,
                 theme,
                 rtl,

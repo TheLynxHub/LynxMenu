@@ -901,4 +901,5 @@ pub(in crate::i18n) const TR: Strings = Strings {
     inst_task_remove_data: "Kaydedilen ayarlar kaldırılıyor",
     inst_dll_locked_note: "Bir dosya Gezgin tarafından kullanılıyor ve yeniden başlatıldığında güncellenecek.",
     modified_from_default: "Varsayılandan değiştirildi",
+    reset_to_default: "Varsayılana sıfırla",
 };

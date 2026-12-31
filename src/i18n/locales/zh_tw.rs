@@ -901,4 +901,5 @@ pub(in crate::i18n) const ZH_TW: Strings = Strings {
     inst_task_remove_data: "移除已儲存的設定",
     inst_dll_locked_note: "檔案正由檔案總管使用中，重新啟動檔案總管後會完成更新。",
     modified_from_default: "已偏離預設值",
+    reset_to_default: "重設為預設值",
 };
