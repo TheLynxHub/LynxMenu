@@ -324,23 +324,25 @@ fn width_and_row_y_account_for_top_command_bar() {
     assert_eq!(icon_only_cmp.top_bar_height, TOP_BAR_HEIGHT_COMPACT_ICON_ONLY);
     assert_eq!(
         row_logical_y(&actions, &items, 0, icon_only_std, false),
-        MENU_PAD_Y + TOP_BAR_HEIGHT_ICON_ONLY + SEP_HEIGHT + ROW_GAP
+        MENU_PAD_Y + TOP_BAR_HEIGHT_ICON_ONLY + ROW_GAP + SEP_HEIGHT + ROW_GAP
     );
     assert_eq!(
         row_logical_y(&actions, &items, 0, icon_only_cmp, false),
         MenuMetrics::COMPACT.menu_pad_y
             + TOP_BAR_HEIGHT_COMPACT_ICON_ONLY
+            + MenuMetrics::COMPACT.row_gap
             + SEP_HEIGHT
             + MenuMetrics::COMPACT.row_gap
     );
     assert_eq!(
         row_logical_y(&actions, &items, 0, MenuMetrics::STANDARD, false),
-        MENU_PAD_Y + TOP_BAR_HEIGHT + SEP_HEIGHT + ROW_GAP
+        MENU_PAD_Y + TOP_BAR_HEIGHT + ROW_GAP + SEP_HEIGHT + ROW_GAP
     );
     assert_eq!(
         row_logical_y(&actions, &items, 0, MenuMetrics::COMPACT, false),
         MenuMetrics::COMPACT.menu_pad_y
             + MenuMetrics::COMPACT.top_bar_height
+            + MenuMetrics::COMPACT.row_gap
             + SEP_HEIGHT
             + MenuMetrics::COMPACT.row_gap
     );

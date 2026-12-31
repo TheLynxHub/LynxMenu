@@ -17,7 +17,8 @@ use windows::Win32::Foundation::HWND;
 use directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
 pub use directx_renderer::D3D11Renderer;
 pub use liquid_glass::{
-    GlassBackdrop, GlassLayer, clear_glass_layer, set_glass_layer, update_glass_interaction,
+    GlassBackdrop, GlassLayer, clear_glass_layer, set_glass_layer, update_glass_cursor,
+    update_glass_interaction, update_glass_pill,
 };
 
 /// Text rendering preferences used by the D3D11 glyph shaders.

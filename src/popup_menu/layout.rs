@@ -534,7 +534,7 @@ pub(super) fn top_bar_total_height(top_actions: &[TopAction], metrics: MenuMetri
     if top_actions.is_empty() {
         0.0
     } else {
-        metrics.top_bar_height + metrics.sep_height
+        metrics.top_bar_height + metrics.row_gap + metrics.sep_height
     }
 }
 

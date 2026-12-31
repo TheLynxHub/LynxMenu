@@ -216,7 +216,6 @@ struct PanelReadyData {
     top_bar_at_bottom: bool,
     items: Vec<MenuEntry>,
     images: Vec<Option<Arc<RenderImage>>>,
-    panel_w_px: i32,
     highlighted: Option<usize>,
     open_child_row: Option<usize>,
     needs_scroll: bool,
@@ -314,7 +313,6 @@ impl PanelSnapshot {
                         top_bar_at_bottom: level == 0 && flip.flip_y,
                         items: panel.items.clone(),
                         images: panel.images.clone(),
-                        panel_w_px: panel.rect.2,
                         highlighted: panel.highlighted,
                         open_child_row: levels.get(level + 1).and_then(|child| child.parent_row),
                         edit_mode: is_edit,
@@ -372,7 +370,6 @@ pub struct MenuPanelView {
     pub(super) was_visible: bool,
     pub(super) last_version: u64,
     pub(super) last_glass_cursor: Option<(f32, f32)>,
-    pub(super) last_glass_pill: Option<[f32; 5]>,
     pub(super) _subscriptions: Vec<Subscription>,
 }
 
@@ -475,7 +472,6 @@ impl MenuPanelView {
             was_visible: false,
             last_version: 0,
             last_glass_cursor: None,
-            last_glass_pill: None,
             _subscriptions: subscriptions,
         }
     }
@@ -548,51 +544,13 @@ impl MenuPanelView {
         }
     }
 
-    fn sync_glass_interaction(&mut self, snapshot: &PanelSnapshot, style: &PanelStyle, window: &Window) {
-        let is_hidden = matches!(snapshot, PanelSnapshot::Hidden);
-        let glass_hover_pill = if style.glass_style
-            == Some(crate::liquid_glass::GlassStyle::LiquidGlass)
-            && let PanelSnapshot::Ready(data) = snapshot
-            && !data.edit_mode
-            && let Some(row_idx) = data.highlighted
-        {
-            let scale = window.scale_factor().max(0.5);
-            let pad_x = crate::liquid_glass::GlassStyle::LiquidGlass.pad_x();
-            let pad_top = crate::liquid_glass::GlassStyle::LiquidGlass.pad_top();
-            let row_y = row_logical_y(
-                &data.top_actions,
-                &data.items,
-                row_idx,
-                style.metrics,
-                data.top_bar_at_bottom,
-            );
-            let scroll_y = f32::from(self.scroll.offset().y);
-            let panel_logical_w = (data.panel_w_px as f32) / scale;
-            let pill_x = (pad_x + style.metrics.row_margin_x) * scale;
-            let pill_y = (pad_top + row_y + scroll_y) * scale;
-            let pill_w = (panel_logical_w - style.metrics.row_margin_x * 2.0).max(0.0) * scale;
-            let pill_h = style.metrics.row_height * scale;
-            let pill_r = style
-                .metrics
-                .item_radius
-                .min(style.metrics.row_height * 0.5)
-                * scale;
-            Some([pill_x, pill_y, pill_w, pill_h, pill_r])
-        } else {
-            None
-        };
-        if is_hidden {
+    fn sync_glass_interaction(&mut self, snapshot: &PanelSnapshot, style: &PanelStyle) {
+        if matches!(snapshot, PanelSnapshot::Hidden) {
             self.last_glass_cursor = None;
-            self.last_glass_pill = None;
-        } else if style.glass_style == Some(crate::liquid_glass::GlassStyle::LiquidGlass)
-            && self.last_glass_pill != glass_hover_pill
-        {
-            self.last_glass_pill = glass_hover_pill;
-            crate::liquid_glass::update_panel_glass_interaction(
-                self.hwnd_raw,
-                self.last_glass_cursor,
-                self.last_glass_pill,
-            );
+            crate::liquid_glass::update_panel_glass_interaction(self.hwnd_raw, None, None);
+        } else if style.glass_style == Some(crate::liquid_glass::GlassStyle::LiquidGlass) {
+            // Clear before body prepaint; the active row's layout canvas writes its exact bounds.
+            crate::liquid_glass::update_panel_glass_pill(self.hwnd_raw, None);
         }
     }
 
@@ -682,7 +640,7 @@ impl Render for MenuPanelView {
             snapshot,
             PanelSnapshot::Ready(ref data) if data.needs_scroll
         );
-        self.sync_glass_interaction(&snapshot, &style, window);
+        self.sync_glass_interaction(&snapshot, &style);
 
         let body = match snapshot {
             PanelSnapshot::Hidden => div().size_full().into_any_element(),
@@ -1103,10 +1061,9 @@ impl Render for MenuPanelView {
                             });
                             if moved_enough {
                                 this.last_glass_cursor = Some((nx, ny));
-                                crate::liquid_glass::update_panel_glass_interaction(
+                                crate::liquid_glass::update_panel_glass_cursor(
                                     this.hwnd_raw,
                                     this.last_glass_cursor,
-                                    this.last_glass_pill,
                                 );
                                 window.refresh();
                             }

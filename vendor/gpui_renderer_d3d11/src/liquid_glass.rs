@@ -90,6 +90,26 @@ pub fn update_glass_interaction(hwnd_raw: isize, cursor_pos: [f32; 3], hover_pil
     }
 }
 
+/// Updates only the live cursor position without modifying the hovered glass pill.
+pub fn update_glass_cursor(hwnd_raw: isize, cursor_pos: [f32; 3]) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    if let Some(layer) = GLASS_LAYERS.lock().get_mut(&hwnd_raw) {
+        layer.cursor_pos = cursor_pos;
+    }
+}
+
+/// Updates only the hovered glass pill geometry without modifying the live cursor position.
+pub fn update_glass_pill(hwnd_raw: isize, hover_pill: [f32; 5]) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    if let Some(layer) = GLASS_LAYERS.lock().get_mut(&hwnd_raw) {
+        layer.hover_pill = hover_pill;
+    }
+}
+
 /// Removes the glass layer for `hwnd_raw` so CPU and GPU backdrop memory are freed immediately.
 pub fn clear_glass_layer(hwnd_raw: isize) {
     if hwnd_raw == 0 {

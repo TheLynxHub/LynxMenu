@@ -390,6 +390,27 @@ pub fn update_panel_glass_interaction(
     gpui_renderer_d3d11::update_glass_interaction(hwnd_raw, cursor, pill);
 }
 
+/// Updates only the live cursor coordinates in the GPU glass shader.
+pub fn update_panel_glass_cursor(hwnd_raw: isize, cursor_pos_px: Option<(f32, f32)>) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let cursor = match cursor_pos_px {
+        Some((x, y)) => [x, y, 1.0],
+        None => [0.0, 0.0, 0.0],
+    };
+    gpui_renderer_d3d11::update_glass_cursor(hwnd_raw, cursor);
+}
+
+/// Updates only the hovered-item pill geometry in the GPU glass shader using actual laid-out
+/// row bounds in physical window pixels.
+pub fn update_panel_glass_pill(hwnd_raw: isize, hover_pill_px: Option<[f32; 5]>) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    gpui_renderer_d3d11::update_glass_pill(hwnd_raw, hover_pill_px.unwrap_or([0.0; 5]));
+}
+
 /// Releases the GPU glass layer for `hwnd_raw`.
 pub fn clear_panel_glass_layer(hwnd_raw: isize) {
     gpui_renderer_d3d11::clear_glass_layer(hwnd_raw);

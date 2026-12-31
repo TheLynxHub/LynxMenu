@@ -51,6 +51,7 @@ struct ItemRowData<'a> {
     mnemonic: Option<char>,
     cached_image: Option<&'a Arc<RenderImage>>,
     is_highlighted: bool,
+    track_glass_pill: bool,
     is_quick_pressed: bool,
     is_quick_dragging: bool,
 }
@@ -64,9 +65,47 @@ struct SubmenuRowData<'a> {
     mnemonic: Option<char>,
     cached_image: Option<&'a Arc<RenderImage>>,
     is_highlighted: bool,
+    track_glass_pill: bool,
     is_quick_pressed: bool,
     is_quick_dragging: bool,
     is_drop_into: bool,
+}
+
+/// Reports the row's exact post-layout window bounds to the Liquid Glass shader so the glossy
+/// hover pill stays locked to the row across all fractional DPI scales and scroll offsets.
+fn attach_glass_pill_tracker(
+    row: gpui_kit::Stateful<gpui_kit::Div>,
+    hwnd_raw: isize,
+    style: &PanelStyle,
+    enabled: bool,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    if !enabled || style.glass_style != Some(crate::liquid_glass::GlassStyle::LiquidGlass) {
+        return row;
+    }
+    let pill_r_logical = style
+        .metrics
+        .item_radius
+        .min(style.metrics.row_height * 0.5);
+    row.relative().child(
+        gpui_kit::canvas(
+            move |bounds, window, _| {
+                let scale = window.scale_factor().max(0.5);
+                crate::liquid_glass::update_panel_glass_pill(
+                    hwnd_raw,
+                    Some([
+                        f32::from(bounds.origin.x) * scale,
+                        f32::from(bounds.origin.y) * scale,
+                        f32::from(bounds.size.width) * scale,
+                        f32::from(bounds.size.height) * scale,
+                        pill_r_logical * scale,
+                    ]),
+                );
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0(),
+    )
 }
 
 fn flush_bento_card(
@@ -190,6 +229,7 @@ impl MenuPanelView {
                             mnemonic,
                             cached_image,
                             is_highlighted,
+                            track_glass_pill: is_highlighted && !disabled,
                             is_quick_pressed,
                             is_quick_dragging,
                         },
@@ -260,6 +300,8 @@ impl MenuPanelView {
                             mnemonic,
                             cached_image,
                             is_highlighted,
+                            track_glass_pill: args.highlighted == Some(idx)
+                                || (args.highlighted.is_none() && args.open_child_row == Some(idx)),
                             is_quick_pressed,
                             is_quick_dragging,
                             is_drop_into,
@@ -344,6 +386,7 @@ impl MenuPanelView {
             mnemonic,
             cached_image,
             is_highlighted,
+            track_glass_pill,
             is_quick_pressed,
             is_quick_dragging,
         } = row_data;
@@ -594,6 +637,7 @@ impl MenuPanelView {
             row
         };
         if !disabled && !is_quick_pressed && !is_quick_dragging {
+            let row = attach_glass_pill_tracker(row, self.hwnd_raw, style, track_glass_pill);
             crate::ui_tweaks::animated_hover_surface(
                 row,
                 hover_surface_id(
@@ -630,6 +674,7 @@ impl MenuPanelView {
             mnemonic,
             cached_image,
             is_highlighted,
+            track_glass_pill,
             is_quick_pressed,
             is_quick_dragging,
             is_drop_into,
@@ -870,6 +915,7 @@ impl MenuPanelView {
         };
         let row = row.child(sub_left).child(sub_right);
         if can_open && !is_quick_pressed && !is_quick_dragging && !is_drop_into {
+            let row = attach_glass_pill_tracker(row, self.hwnd_raw, style, track_glass_pill);
             crate::ui_tweaks::animated_hover_surface(
                 row,
                 hover_surface_id("menu-sub-hover", style.appear_seq, idx as u64),
