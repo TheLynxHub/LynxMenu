@@ -80,6 +80,48 @@ pub struct ScreenBackdrop {
 }
 
 impl ScreenBackdrop {
+    /// Computes the physical capture rectangle `(x, y, width, height)` for `panel_rect_px`,
+    /// clamped to `monitor_bounds`.
+    pub fn capture_bounds_for_panel(
+        panel_rect_px: (i32, i32, i32, i32),
+        style: GlassStyle,
+        scale: f32,
+        monitor_bounds: RECT,
+        extra_growth_headroom: bool,
+    ) -> (i32, i32, i32, i32) {
+        let scale = scale.max(0.5);
+        let pad_x = (style.pad_x() * scale).round() as i32;
+        let pad_top = (style.pad_top() * scale).round() as i32;
+        let pad_bottom = (style.pad_bottom() * scale).round() as i32;
+        // Refraction + Dual-Kawase blur safety border around the visible glass window.
+        let refract_margin = (26.0 * scale).round() as i32;
+        let (grow_x_left, grow_x_right, top, bottom) = if extra_growth_headroom {
+            // Cover full vertical column so InstantMenu -> hydrated shell menus never stretch
+            // top/bottom edge pixels without needing a hide/recapture flicker during hydration.
+            (
+                (120.0 * scale).round() as i32,
+                (160.0 * scale).round() as i32,
+                monitor_bounds.top,
+                monitor_bounds.bottom,
+            )
+        } else {
+            (
+                0,
+                0,
+                (panel_rect_px.1 - pad_top - refract_margin).max(monitor_bounds.top),
+                (panel_rect_px.1 + panel_rect_px.3 + pad_bottom + refract_margin
+                    + (36.0 * scale).round() as i32)
+                    .min(monitor_bounds.bottom),
+            )
+        };
+
+        let left = (panel_rect_px.0 - pad_x - refract_margin - grow_x_left)
+            .max(monitor_bounds.left);
+        let right = (panel_rect_px.0 + panel_rect_px.2 + pad_x + refract_margin + grow_x_right)
+            .min(monitor_bounds.right);
+        (left, top, right - left, bottom - top)
+    }
+
     /// Captures a tight desktop rectangle covering `panel_rect_px` plus shadow/refraction margins
     /// and modest headroom for shell hydration growth, clamped to `monitor_bounds`.
     pub fn capture_for_panel(
@@ -89,31 +131,14 @@ impl ScreenBackdrop {
         monitor_bounds: RECT,
         extra_growth_headroom: bool,
     ) -> Option<Self> {
-        let scale = scale.max(0.5);
-        let pad_x = (style.pad_x() * scale).round() as i32;
-        let pad_top = (style.pad_top() * scale).round() as i32;
-        let pad_bottom = (style.pad_bottom() * scale).round() as i32;
-        // Refraction + Dual-Kawase blur safety border around the visible glass window.
-        let refract_margin = (26.0 * scale).round() as i32;
-        let grow_x = if extra_growth_headroom {
-            (48.0 * scale).round() as i32
-        } else {
-            0
-        };
-        let grow_bottom = if extra_growth_headroom {
-            (120.0 * scale).round() as i32
-        } else {
-            (36.0 * scale).round() as i32
-        };
-
-        let left = (panel_rect_px.0 - pad_x - refract_margin).max(monitor_bounds.left);
-        let top = (panel_rect_px.1 - pad_top - refract_margin).max(monitor_bounds.top);
-        let right = (panel_rect_px.0 + panel_rect_px.2 + pad_x + refract_margin + grow_x)
-            .min(monitor_bounds.right);
-        let bottom =
-            (panel_rect_px.1 + panel_rect_px.3 + pad_bottom + refract_margin + grow_bottom)
-                .min(monitor_bounds.bottom);
-        Self::capture_rect(left, top, right - left, bottom - top)
+        let (x, y, w, h) = Self::capture_bounds_for_panel(
+            panel_rect_px,
+            style,
+            scale,
+            monitor_bounds,
+            extra_growth_headroom,
+        );
+        Self::capture_rect(x, y, w, h)
     }
 
     /// Returns `true` if this capture already covers the full window bounds of `panel_rect_px`
@@ -425,5 +450,40 @@ mod tests {
         );
         assert_eq!(GlassStyle::LiquidGlass.shader_id(), 0);
         assert_eq!(GlassStyle::Spatial.shader_id(), 1);
+    }
+
+    #[test]
+    fn growth_headroom_covers_short_to_tall_and_widened_menus() {
+        let monitor = RECT {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        let initial = (300, 600, 260, 280);
+        let (x, y, w, h) = ScreenBackdrop::capture_bounds_for_panel(
+            initial,
+            GlassStyle::LiquidGlass,
+            1.0,
+            monitor,
+            true,
+        );
+        let backdrop = ScreenBackdrop {
+            inner: Arc::new(GlassBackdrop {
+                id: 2,
+                origin_x: x,
+                origin_y: y,
+                width: w as u32,
+                height: h as u32,
+                bgra: Vec::new(),
+                avg_luma: 0.5,
+            }),
+        };
+        // Full vertical hydration from short menu (y=600..880) to tall/wider menu (y=16..1424, w=405).
+        assert!(backdrop.covers_panel((300, 16, 405, 1408), GlassStyle::LiquidGlass, 1.0, monitor));
+        // Shifting left when widening near right edge is also covered within headroom.
+        assert!(backdrop.covers_panel((200, 16, 405, 1408), GlassStyle::LiquidGlass, 1.0, monitor));
+        // Extreme horizontal jump beyond headroom correctly reports uncovered so caller re-captures.
+        assert!(!backdrop.covers_panel((600, 16, 405, 1408), GlassStyle::LiquidGlass, 1.0, monitor));
     }
 }

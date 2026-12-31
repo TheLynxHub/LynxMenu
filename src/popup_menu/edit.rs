@@ -164,7 +164,8 @@ impl PopupCoordinator {
             self.hide_panels_from(from, cx);
         }
         for (lvl, x, y, w, h, s) in to_show {
-            self.queue_show_panel(lvl, x, y, w, h, s, false, cx);
+            let reactivate = self.ensure_backdrop_covers(lvl, (x, y, w, h), s);
+            self.queue_show_panel(lvl, x, y, w, h, s, reactivate, cx);
         }
         cx.notify();
     }

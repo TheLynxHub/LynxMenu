@@ -748,10 +748,12 @@ impl PopupCoordinator {
             self.hide_panels_from(from, cx);
         }
         if let Some((x, y, w, h, s)) = reposition_level0 {
-            self.queue_show_panel(0, x, y, w, h, s, false, cx);
+            let reactivate = self.ensure_backdrop_covers(0, (x, y, w, h), s);
+            self.queue_show_panel(0, x, y, w, h, s, reactivate, cx);
         }
         if let Some((x, y, w, h, s)) = reposition_level1 {
-            self.queue_show_panel(1, x, y, w, h, s, false, cx);
+            let reactivate = self.ensure_backdrop_covers(1, (x, y, w, h), s);
+            self.queue_show_panel(1, x, y, w, h, s, reactivate, cx);
         }
         for norm in auto_fill_lazy {
             if self.lazy_requested.insert(norm.clone())
@@ -907,6 +909,69 @@ impl PopupCoordinator {
             drop(guard);
         })
         .detach();
+    }
+
+    /// Ensures the optical glass backdrop for `level` covers `rect`; hides that panel briefly
+    /// before re-capturing only if a resize/flip escaped the initial capture headroom.
+    /// Returns `true` if the hidden panel was foreground and must be reactivated on re-show.
+    pub(super) fn ensure_backdrop_covers(
+        &mut self,
+        level: usize,
+        rect: (i32, i32, i32, i32),
+        scale: f32,
+    ) -> bool {
+        let Some(style) = crate::liquid_glass::GlassStyle::from_menu_theme(self.menu_theme) else {
+            return false;
+        };
+        let (_, full, _) = monitor_bounds_and_scale(rect.0, rect.1);
+        let existing = match &self.mode {
+            SessionMode::Ready { levels, .. } => levels
+                .get(level)
+                .and_then(|lvl| lvl.backdrop.as_ref())
+                .or(if level == 0 {
+                    self.backdrop.as_ref()
+                } else {
+                    None
+                }),
+            SessionMode::Hidden => None,
+        };
+        if existing.is_some_and(|b| b.covers_panel(rect, style, scale, full)) {
+            return false;
+        }
+        let mut reactivate = false;
+        if let Some(slot) = self.panels.get(level).and_then(|s| s.as_ref())
+            && slot.hwnd_raw != 0
+        {
+            let hwnd = HWND(slot.hwnd_raw as *mut _);
+            if unsafe { IsWindowVisible(hwnd).as_bool() } {
+                let fg = unsafe { GetForegroundWindow() }.0 as isize;
+                reactivate = fg == slot.hwnd_raw && !NO_ACTIVATE_POPUP.load(Ordering::Acquire);
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+            }
+        }
+        if reactivate {
+            self._blur_task = None;
+        }
+        let Some(fresh) = crate::liquid_glass::ScreenBackdrop::capture_for_panel(
+            rect,
+            style,
+            scale,
+            full,
+            level == 0,
+        ) else {
+            return reactivate;
+        };
+        if level == 0 {
+            self.backdrop = Some(fresh.clone());
+        }
+        if let SessionMode::Ready { levels, .. } = &mut self.mode
+            && let Some(lvl) = levels.get_mut(level)
+        {
+            lvl.backdrop = Some(fresh);
+        }
+        reactivate
     }
 
     pub(super) fn hide_panels_from(&self, from_level: usize, cx: &Context<Self>) {
